@@ -754,6 +754,20 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             for split, block_ids in self._split_epoch_blocks.items()
         }
 
+    def net_demand_extrema(self, profile_plan: ResolvedProfilePlan, *, split: str):
+        """Return exact per-agent minima/maxima for a target mapping and split.
+
+        Ownership and scales come from ``profile_plan``; source rows refer to
+        this reader's bank. Fit observation statistics on ``split='train'``.
+        Stable device summation uses float32 and bounded host memory.
+        """
+        split = self._validate_split(split)
+        return agent_net_demand_profile_extrema(
+            self._signal_data, profile_plan,
+            [(int(block) * self.episode_length, (int(block) + 1) * self.episode_length)
+             for block in self._split_epoch_blocks[split]],
+        )
+
     def _build_normalization_stats(self) -> dict[str, dict[str, chex.Array]]:
         """Fit tariff, net-demand and temperature extrema on training episodes only."""
         training_block_ids = self._split_epoch_blocks["train"]
@@ -767,17 +781,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         import_max = np.full(num_price_profiles, -np.inf, dtype=np.float32)
         export_min = np.full(num_price_profiles, np.inf, dtype=np.float32)
         export_max = np.full(num_price_profiles, -np.inf, dtype=np.float32)
-        net_min, net_max = agent_net_demand_profile_extrema(
-            self._signal_data,
-            self.profile_plan,
-            [
-                (
-                    int(block_id) * self.episode_length,
-                    (int(block_id) + 1) * self.episode_length,
-                )
-                for block_id in training_block_ids
-            ],
-        )
+        net_min, net_max = self.net_demand_extrema(self.profile_plan, split="train")
         heat_pump_plan = next(
             (
                 group

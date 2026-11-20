@@ -36,13 +36,18 @@ from sageflex.networks.Network_3ph_pf_jax import (
 from sageflex.networks.precision import require_power_flow_x64
 
 
-def _feeder_node_maps(case, network_name):
-    """Parse the IEEE8500 copy count and map its shared source/HV conductors."""
-    num_feeders = 1 if network_name == 'ieee8500' else int(network_name.removeprefix('ieee8500_multi_'))
-    original = np.arange(len(case['node_names']))
+def feeder_node_maps(node_names, num_feeders):
+    """Map original IEEE8500 nodes to joined nodes, including source and HV.
+
+    Returns integer indices shaped ``(num_feeders, len(node_names))``. The
+    first three nodes are the shared slack source. To map a non-slack meter
+    index ``i`` on feeder ``f``, use ``maps[f, i + 3] - 3``.
+    This is a build-time NumPy operation; it does not construct a solver.
+    """
+    original = np.arange(len(node_names))
     if num_feeders == 1:
         return original[None, :]
-    hv = np.flatnonzero(np.char.startswith(case['node_names'], 'HVMV_SUB_HSB.'))
+    hv = np.flatnonzero(np.char.startswith(node_names, 'HVMV_SUB_HSB.'))
     private = np.setdiff1d(original, np.r_[0:3, hv])
     maps = []
     for feeder in range(num_feeders):
@@ -59,7 +64,8 @@ def _join_feeders(case, admittance, branch_current, network_name):
     Merging N source/HV stamps gives the shared reactor impedance Z/N.
     No transformer, regulator, capacitor or downstream line is rescaled.
     """
-    node_maps = _feeder_node_maps(case, network_name)
+    num_feeders = 1 if network_name == 'ieee8500' else int(network_name.removeprefix('ieee8500_multi_'))
+    node_maps = feeder_node_maps(case['node_names'], num_feeders)
     num_feeders = len(node_maps)
     if num_feeders == 1:
         return case, admittance, branch_current

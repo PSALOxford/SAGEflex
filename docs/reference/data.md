@@ -207,3 +207,13 @@ before. Tariff extrema are calculated once per source and then gathered by
 assignment. Net demand retains float32 device sums per owner before computing
 extrema, using bounded owner/time blocks instead of a full agents-by-timeline
 matrix. Neither optimization changes source data or episode membership.
+
+For a custom device-to-profile mapping, call
+`GrainEpisodeProvider.net_demand_extrema(profile_plan, split="train")`.
+It returns two float32 arrays shaped `(num_agents,)`: minimum and maximum net
+demand in kW over that split. The plan specifies the source rows, device owners
+and physical scales. The function sums devices in their stable order before
+finding extrema. It prepares the mapping once for the split, not once per day.
+Use the training split for observation normalization; never copy another
+feeder's extrema when its device capacities differ. This is a host-side
+operation, not a function to call inside `jit`.
