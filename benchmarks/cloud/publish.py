@@ -7,8 +7,6 @@ import shutil
 import time
 
 
-METHODS = ('gradmap', 'ippo', 'fixed')
-LIVE_NAMES = ('result.json', 'metrics.jsonl', 'training.log', 'gpu-memory.csv')
 ROOT_NAMES = ('workflow.json', 'setup-and-hardware.log', 'training.log', 'gpu-memory.csv',
               'nvidia-smi-full.txt', 'dependency-input.sha256', 'jax-hardware.json',
               'cudss-ieee13.json', 'same-input-gate.json', 'cache-install.json',
@@ -95,55 +93,33 @@ def publish_once(output, instance_id, entries, seen):
     workflow = read_json(workflow_path)
     for name in ROOT_NAMES:
         publish(name)
-    if workflow_path.exists():
-        if workflow is None:
-            return False
-        methods = workflow[0]['methods']
-        if not isinstance(methods, list) or any(method not in METHODS for method in methods):
-            raise ValueError('Unknown workflow method directory.')
-        layouts = [(method, method + '/') for method in methods]
-    else:
-        layouts = [('gradmap', '')]  # Explicit legacy single-method root layout.
-
+    if workflow is None:
+        return False
     complete = []
-    for method, prefix in layouts:
-        for name in ('config.py', 'protocol.json', *LIVE_NAMES):
-            publish(prefix + name)
-        if method == 'fixed':
-            publish(prefix + 'controls.json')
-        marker_path = contained_file(output, prefix + 'result.json')
-        report = read_json(marker_path)
-        if report is None:
-            complete.append(False)
+    for method in workflow[0]["methods"]:
+        method_root = output / method
+        if method == "fixed":
+            report = read_json(method_root / "result.json")
+            for name in ("config.py", "controls.json", "result.json", "final-test.json"):
+                publish(f"{method}/{name}")
+            complete.append(report is not None and report[0]["phase"] == "complete")
             continue
-        phase = report[0].get('phase')
-        marker = (marker_path, report[1])
-        method_complete = phase == 'complete'
-        if method != 'fixed' and phase in ('evaluation', 'complete'):
-            sidecar = read_json(contained_file(output, prefix + 'learner-final.json'))
-            checkpoint_sha = None if sidecar is None else sidecar[0].get('checkpoint_sha256')
-            policy_sha = report[0].get('final_policy_sha256')
-            if checkpoint_sha and sidecar[1][2] <= marker[1][2]:
-                publish(prefix + 'learner-final.json', marker=marker)
-                publish(prefix + 'learner-final.msgpack', marker=marker, expected_sha=checkpoint_sha)
-            if policy_sha:
-                publish(prefix + 'final-policy.msgpack', marker=marker, expected_sha=policy_sha)
-            publish(prefix + 'normalization.npz', marker=marker)
-        if phase == 'complete':
-            publish(prefix + 'final-test.json', marker=marker)
-            required = ['config.py', 'result.json', 'final-test.json']
-            required += (['controls.json'] if method == 'fixed' else
-                ['protocol.json', 'learner-final.json', 'learner-final.msgpack',
-                 'normalization.npz', 'final-policy.msgpack'])
-            method_complete = all(
-                contained_file(output, prefix + name).is_file()
-                and seen.get(prefix + name) == signature(contained_file(output, prefix + name))
-                for name in required)
-        complete.append(method_complete)
+        bundles = sorted((method_root / "runs").glob("*"))
+        complete.append(bool(bundles))
+        for bundle in bundles:
+            # Keep the whole native bundle, including sidecar arrays and copied
+            # project source. A list of selected legacy filenames is insufficient.
+            for path in sorted(bundle.rglob("*")):
+                if path.is_file() and not path.name.endswith(".tmp"):
+                    publish(path.relative_to(output).as_posix())
+            metadata = read_json(bundle / "metadata.json")
+            complete.append(metadata is not None
+                            and metadata[0]["details"]["status"] == "completed"
+                            and (bundle / "evaluation.json").is_file())
     temporary_index = output / 'artifact-index.tmp'
     temporary_index.write_text(json.dumps(dict(instance_id=instance_id, files=list(entries.values()))) + '\n')
     temporary_index.replace(output / 'artifact-index.json')
-    return bool(complete) and all(complete) and (workflow is None or workflow[0].get('phase') == 'complete')
+    return bool(complete) and all(complete) and workflow[0].get('phase') == 'complete'
 
 
 def main():

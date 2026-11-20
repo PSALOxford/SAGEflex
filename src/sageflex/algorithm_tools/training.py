@@ -960,7 +960,7 @@ def _create_bundle(
             "data_storage": runtime.episode_provider.data_storage,
             "source_config_path": source_config_path,
             "data_assignments": to_json_value(
-                runtime.episode_provider.data_assignments
+                runtime.episode_provider.data_assignments, compact=True
             ),
         },
         config_text=config_text,

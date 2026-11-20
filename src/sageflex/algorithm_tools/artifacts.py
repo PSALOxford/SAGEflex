@@ -11,6 +11,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 import hashlib
+import gzip
+import io
 import json
 import os
 from pathlib import Path
@@ -30,7 +32,7 @@ if TYPE_CHECKING:
 type EpisodeId = int | str
 T = TypeVar("T")
 
-RUN_BUNDLE_VERSION = "1.0.0"
+RUN_BUNDLE_VERSION = "1.1.0"
 CHECKPOINT_FORMAT_VERSION = "1.0.0"
 POLICY_FORMAT_VERSION = "1.0.0"
 METRIC_SCHEMA_VERSION = "1.0.0"
@@ -215,6 +217,103 @@ def fingerprint_json(value: Any) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
 
+class ArtifactReference(dict):
+    """Small JSON identity with a lossless host payload.
+
+    The payload is not part of the dictionary. Hashing and comparisons use
+    only the descriptor; run creation writes each distinct payload once.
+    """
+
+    def __init__(self, descriptor, payload):
+        super().__init__(__sageflex_artifact__=descriptor)
+        self.payload = payload
+
+
+def sequence_document(sequence, encode=lambda entry: entry):
+    """Keep small sequences inline; stream large ordered sequences as JSONL."""
+    if len(sequence) < 2048:
+        return [encode(entry) for entry in sequence]
+
+    payload = io.BytesIO()
+    digest = hashlib.sha256()
+    with gzip.GzipFile(fileobj=payload, mode="wb", compresslevel=1, mtime=0) as stream:
+        for entry in sequence:
+            line = canonical_json(encode(entry)) + b"\n"
+            digest.update(line)
+            stream.write(line)
+    checksum = digest.hexdigest()
+    return ArtifactReference(
+        dict(encoding="jsonl.gz", count=len(sequence), sha256=checksum,
+             path=f"arrays/{checksum}.jsonl.gz"), payload.getvalue(),
+    )
+
+
+def array_document(array):
+    """Describe a host array without expanding its elements into Python objects."""
+    array = np.asarray(array)
+    if array.size < 2048:
+        return array.tolist()
+    array = np.ascontiguousarray(array)
+    checksum = hashlib.sha256(memoryview(array).cast("B")).hexdigest()
+    descriptor = dict(encoding="npy", dtype=array.dtype.str, shape=list(array.shape),
+                      sha256=checksum)
+    # Include shape and dtype in the filename, not only the raw byte hash.
+    descriptor["path"] = f"arrays/{fingerprint_json(descriptor)}.npy"
+    return ArtifactReference(descriptor, array)
+
+
+def _write_artifact_payloads(directory, document):
+    if isinstance(document, ArtifactReference):
+        descriptor = document["__sageflex_artifact__"]
+        path = directory / descriptor["path"]
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if descriptor["encoding"] == "npy":
+                np.save(path, document.payload, allow_pickle=False)
+            else:
+                path.write_bytes(document.payload)
+    elif isinstance(document, Mapping):
+        for field in document.values():
+            _write_artifact_payloads(directory, field)
+    elif isinstance(document, (list, tuple)):
+        for field in document:
+            _write_artifact_payloads(directory, field)
+
+
+def _verify_artifact_payloads(directory, document, checked):
+    if isinstance(document, dict) and set(document) == {"__sageflex_artifact__"}:
+        descriptor = document["__sageflex_artifact__"]
+        relative_path = descriptor["path"]
+        identity = fingerprint_json(descriptor)
+        if identity in checked:
+            return
+        path = resolve_run_artifact(directory, relative_path, label="Array payload")
+        if descriptor["encoding"] == "npy":
+            array = np.load(path, mmap_mode="r", allow_pickle=False)
+            digest = hashlib.sha256(memoryview(array).cast("B")).hexdigest()
+            if array.dtype.str != descriptor["dtype"] or list(array.shape) != descriptor["shape"]:
+                raise ValueError(f"Array payload shape or dtype differs: {path}")
+        else:
+            checksum = hashlib.sha256()
+            count = 0
+            with gzip.open(path, "rb") as stream:
+                for line in stream:
+                    checksum.update(line)
+                    count += 1
+            digest = checksum.hexdigest()
+            if count != descriptor["count"]:
+                raise ValueError(f"Sequence payload length differs: {path}")
+        if digest != descriptor["sha256"]:
+            raise ValueError(f"Artifact payload checksum differs: {path}")
+        checked.add(identity)
+    elif isinstance(document, dict):
+        for field in document.values():
+            _verify_artifact_payloads(directory, field, checked)
+    elif isinstance(document, list):
+        for field in document:
+            _verify_artifact_payloads(directory, field, checked)
+
+
 def without_wall_times(document: Any) -> Any:
     """Exclude elapsed-time measurements from evaluation content identity."""
     if isinstance(document, dict):
@@ -280,6 +379,7 @@ def resolve_run_artifact(
 
 def write_json_document(path: str | Path, document: Mapping[str, Any]) -> None:
     """Atomically write one finite canonical JSON object with a final newline."""
+    _write_artifact_payloads(Path(path).parent, document)
     payload = canonical_json(dict(document)) + b"\n"
     _atomic_write(Path(path), payload)
 
@@ -293,16 +393,12 @@ def environment_metadata_document(metadata: EnvironmentMetadata) -> dict[str, An
     return {
         "environment_name": metadata.environment_name,
         "network_name": metadata.network_name,
-        "agent_names": list(metadata.agent_names),
-        "observation_specs": [
-            spec_document(spec) for spec in metadata.observation_specs
-        ],
-        "action_specs": [spec_document(spec) for spec in metadata.action_specs],
+        "agent_names": sequence_document(metadata.agent_names),
+        "observation_specs": sequence_document(metadata.observation_specs, spec_document),
+        "action_specs": sequence_document(metadata.action_specs, spec_document),
         "global_observation_spec": spec_document(metadata.global_observation_spec),
         "action_type": metadata.action_type,
-        "action_cardinalities": [
-            list(cardinalities) for cardinalities in metadata.action_cardinalities
-        ],
+        "action_cardinalities": sequence_document(metadata.action_cardinalities, list),
         "agent_constraint_names": list(metadata.agent_constraint_names),
         "global_constraint_names": list(metadata.global_constraint_names),
     }
@@ -625,6 +721,7 @@ class RunBundle:
             )
         }
         stored_identity = validate_run_bundle_core_documents(documents)
+        _verify_artifact_payloads(bundle_path, documents, set())
         _validate_stored_source_patch(bundle_path, documents["source.json"]["source"])
         _validate_stored_captured_files(bundle_path, documents["source.json"]["source"])
         return cls(path=bundle_path, identity=stored_identity)
@@ -634,7 +731,7 @@ class RunBundle:
         metadata_path = self.path / "metadata.json"
         metadata = _read_json(metadata_path)
         metadata["details"].update(details)
-        _atomic_write(metadata_path, canonical_json(metadata) + b"\n")
+        write_json_document(metadata_path, metadata)
 
 
 @dataclass(frozen=True, slots=True)
@@ -690,6 +787,7 @@ def save_checkpoint(path: str | Path, checkpoint: CheckpointRecord) -> None:
         "normalization": checkpoint.normalization.to_document(),
     }
     payload = _encode_frame(_CHECKPOINT_MAGIC, header, checkpoint.learner_bytes)
+    _write_artifact_payloads(Path(path).parent, header)
     _atomic_write(Path(path), payload)
 
 
@@ -755,6 +853,7 @@ def load_checkpoint(
     _assert_compatible(expected_identity, stored_identity)
     if hashlib.sha256(learner_bytes).hexdigest() != header.get("learner_sha256"):
         raise ValueError("Checkpoint learner payload hash does not match its header.")
+    _verify_artifact_payloads(checkpoint_path.parent, header["normalization"], set())
 
     normalization = NormalizationProvenance(
         parameters=header["normalization"]["parameters"],

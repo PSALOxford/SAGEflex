@@ -1,8 +1,8 @@
 # Run artifact format
 
 A run directory is the authoritative record of one experiment. Remote tracking
-is optional and never replaces it. Current bundle, metric, checkpoint, and
-policy formats are version `1.0.0`; new evaluation reports use `1.1.0`.
+is optional and never replaces it. Current bundles and evaluation reports use
+version `1.1.0`; metric, checkpoint and policy formats use `1.0.0`.
 
 :::{warning}
 Evaluate or resume only a trusted run directory. Its copied `config.py` and
@@ -20,10 +20,12 @@ runs/<timestamp>_<name>/
 ├── dataset.json
 ├── source.json
 ├── source.patch                 # present only when needed
+├── arrays/                      # large ordered metadata; NPY or JSONL.gz
 ├── metrics.jsonl
 ├── selection.json
 ├── tracking.json
 ├── checkpoints/resume_<step>.msgpack
+├── checkpoints/arrays/          # large normalization arrays, when present
 ├── policies/<selected-or-final>.msgpack
 ├── evaluation.json
 └── evaluations/<evaluation-id>.json
@@ -58,6 +60,25 @@ checkpoint still supports resume; policy artifacts alone do not.
   JAX weakly typed arrays also record `weak_type: true`. Values must be finite;
   array shape, dtype, and contents contribute to configuration identity.
   Reconstruction still executes the saved Python source, not this JSON.
+
+Large built-in numeric arrays (at least 2,048 elements) use an
+`__sageflex_artifact__` descriptor: relative `path`, `encoding`, `dtype`, `shape`
+and SHA-256 of the contiguous array bytes. The NPY payload is lossless and
+loads with `numpy.load(path, allow_pickle=False)`. Small or special-dtype
+arrays retain the explicit JSON representation above.
+
+Long ordered sequences, such as `agent_configs`, use one canonical JSON
+record per line in a compressed `.jsonl.gz` file. Their descriptors record
+the count and hash of the uncompressed lines. Device order, ownership,
+capacity and parameters are retained, not aggregated. Read these records
+with `gzip.open(path, 'rt')` and `json.loads(line)`.
+
+Run identity includes these descriptors, not machine-local paths. Opening a
+bundle verifies payload contents. Copy the entire run directory when moving
+an experiment. A standalone checkpoint with large normalization arrays also
+needs its sibling `arrays/` directory; loading checks these files before
+deserializing learner state. Resume reconstruction still uses the saved
+configuration and verified provider.
 
 `metadata.json`
 : Run identity; environment shapes; seeds; normalization; Python, JAX, backend,

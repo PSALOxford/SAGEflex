@@ -4,6 +4,8 @@ from dataclasses import dataclass, replace
 import hashlib
 import importlib
 import json
+import gzip
+import shutil
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -26,6 +28,7 @@ from sageflex.algorithm_tools.artifacts import (
     SeedRecord,
     SourceProvenance,
     append_metric,
+    array_document,
     build_run_identity,
     canonical_json,
     environment_metadata_document,
@@ -99,6 +102,53 @@ def test_config_arrays_keep_the_existing_nonfinite_parameter_rejection():
             resolved_config_document(
                 replace(config, environment_options={"impedance": array})
             )
+
+
+def test_compact_run_preserves_order_arrays_and_business_keys_after_relocation(tmp_path):
+    config = load_config('conf/hems/ippo_smoke_2node.py')
+    owners = np.arange(4096, dtype=np.int32)[::-1]
+    fleet = [dict(agent_name=f'agent_{index}', devices=[dict(
+        type='battery', capacity=3. + index / 1000)]) for index in range(2048)]
+    resolved = resolved_config_document(replace(config, agent_configs=fleet,
+        environment_options=dict(owners=owners, calibration={'artifact': 'meter-v2'})))
+    bundle = RunBundle.create(tmp_path / 'original', algorithm='ippo',
+        environment={'name': 'hems'}, shapes={'agents': len(fleet)},
+        normalization=_normalization(), resolved_config=resolved,
+        dataset=_dataset(), source=_source(), seeds=_seeds(), runtime={}, details={})
+    bundle.update_details({'meter_measurement': array_document(owners.astype(np.float32))})
+    relocated = tmp_path / 'relocated'
+    shutil.copytree(bundle.path, relocated)
+    assert RunBundle.open(relocated).identity == bundle.identity
+    details = json.loads((relocated / 'metadata.json').read_text())['details']
+    measurement = details['meter_measurement']['__sageflex_artifact__']
+    np.testing.assert_array_equal(np.load(relocated / measurement['path']), owners)
+    saved = json.loads((relocated / 'resolved_config.json').read_text())['config']
+    array_ref = saved['environment_options']['owners']['__sageflex_artifact__']
+    np.testing.assert_array_equal(np.load(relocated / array_ref['path']), owners)
+    fleet_ref = saved['agent_configs']['__sageflex_artifact__']
+    with gzip.open(relocated / fleet_ref['path'], 'rt') as stream:
+        assert [json.loads(line) for line in stream] == fleet
+    assert len((relocated / 'resolved_config.json').read_bytes()) < 20_000
+    assert fingerprint_json(resolved) != fingerprint_json(resolved_config_document(
+        replace(config, agent_configs=fleet, environment_options={
+            'owners': owners.astype(np.int64), 'calibration': {'artifact': 'meter-v2'}})))
+    reordered = replace(config, agent_configs=fleet[::-1], environment_options={
+        'owners': owners, 'calibration': {'artifact': 'meter-v2'}})
+    assert fingerprint_json(resolved) != fingerprint_json(resolved_config_document(reordered))
+    changed = np.load(relocated / array_ref['path'])
+    changed[0] += 1
+    np.save(relocated / array_ref['path'], changed)
+    with pytest.raises(ValueError, match='checksum'):
+        RunBundle.open(relocated)
+
+
+def test_large_special_dtype_keeps_explicit_values_in_config_identity():
+    config = load_config('conf/hems/ippo_smoke_2node.py')
+    array = jnp.ones(2048, dtype=jnp.bfloat16)
+    document = resolved_config_document(replace(config, environment_options={'gain': array}))
+    assert document['environment_options']['gain']['array'] == {
+        'dtype': 'bfloat16', 'shape': [2048], 'values': [1.] * 2048,
+    }
 
 
 def _normalization() -> NormalizationProvenance:
@@ -315,7 +365,7 @@ def test_run_bundle_is_published_with_versioned_canonical_documents(tmp_path, ne
         payload = (bundle.path / file_name).read_bytes()
         document = json.loads(payload)
         assert payload == canonical_json(document) + b"\n"
-        assert document["schema_version"] == "1.0.0"
+        assert document["schema_version"] == "1.1.0"
     assert (bundle.path / "config.py").read_text() == (
         "config = {'algorithm': 'ippo'}\n"
     )
@@ -334,12 +384,14 @@ def test_run_bundle_rejects_an_unknown_document_version(tmp_path):
     ):
         path = bundle.path / filename
         document = json.loads(path.read_text())
+        original_version = document["schema_version"]
         document["schema_version"] = "99.0.0"
         write_json_document(path, document)
         with pytest.raises(ValueError, match="Unsupported run format"):
             RunBundle.open(bundle.path)
-        document["schema_version"] = "1.0.0"
+        document["schema_version"] = original_version
         write_json_document(path, document)
+    assert RunBundle.open(bundle.path).identity == bundle.identity
 
 
 def test_run_identity_excludes_output_tracking_and_storage_controls():
@@ -560,6 +612,21 @@ def test_checkpoint_roundtrip_restores_host_fields_and_opaque_learner(tmp_path):
         repeat=True,
     )
     assert restored.normalization == _normalization()
+
+
+def test_checkpoint_keeps_large_normalization_payload_after_relocation(tmp_path):
+    bundle = _create_bundle(tmp_path / 'run')
+    stats = np.arange(4096, dtype=np.float32)
+    normalization = NormalizationProvenance({'net_demand_max': array_document(stats)}, (0, 1))
+    identity = replace(bundle.identity, normalization_fingerprint=fingerprint_json(normalization.to_document()))
+    checkpoint = replace(_checkpoint(bundle), identity=identity, normalization=normalization)
+    save_checkpoint(tmp_path / 'original' / 'resume.msgpack', checkpoint)
+    shutil.copytree(tmp_path / 'original', tmp_path / 'copy')
+    restored = load_checkpoint(tmp_path / 'copy' / 'resume.msgpack', expected_identity=identity,
+                              deserialize_learner=lambda payload: payload)
+    descriptor = restored.normalization.parameters['net_demand_max']['__sageflex_artifact__']
+    np.testing.assert_array_equal(np.load(tmp_path / 'copy' / descriptor['path']), stats)
+    assert restored.learner_state == b'learner-state'
 
 
 @pytest.mark.parametrize(
