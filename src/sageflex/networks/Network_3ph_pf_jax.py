@@ -13,8 +13,10 @@ from sageflex.networks.implicit import (
     DEFAULT_NATIVE_ADJOINT_REGULARIZATION, DEFAULT_NATIVE_ADJOINT_TOLERANCE,
     attach_implicit_vjp, solve_krylov_adjoint,
 )
+from sageflex.networks.fixed_admittance import factor_admittance
 from sageflex.networks.distribution_jacobian import make_distribution_adjoint
 from sageflex.networks.linear_solvers import (
+    DIRECT_LINEAR_SOLVERS,
     bind_cudss_factor_cache,
     copy_cudss_factor_to_device, load_spineax_cudss, make_sparsax_solve,
 )
@@ -769,7 +771,9 @@ class Network_3ph_jax(Network_3ph):
                 self.Y_sparse_jax.data,
             )
         if power_flow == "implicit_zbus" and linear_solver == "sparsax_klu":
-            self.solve_y_cpu = make_sparsax_solve(y_csr)
+            self.solve_fixed_y = make_sparsax_solve(y_csr)
+        elif power_flow == "implicit_zbus" and linear_solver == "native_lu":
+            self.solve_fixed_y = factor_admittance(y_csr)
 
         aaa = np.exp(1j*np.pi*2/3)
         self.vs_pattern_jax = jax.device_put(
@@ -841,8 +845,8 @@ class Network_3ph_jax(Network_3ph):
                 def solve_y(right_hand_side):
                     with jax.disable_jit(False):
                         return cudss.solve(self.y_factor, right_hand_side)
-            elif self.linear_solver == "sparsax_klu":
-                solve_y = self.solve_y_cpu
+            elif self.linear_solver in ("sparsax_klu", "native_lu"):
+                solve_y = self.solve_fixed_y
             else:
                 solve_y = lambda right_hand_side: _solve_sparse_y_native(
                     self.Y_sparse_jax,
@@ -858,7 +862,7 @@ class Network_3ph_jax(Network_3ph):
                     relative_tolerance=self.native_adjoint_tolerance,
                     regularization=self.native_adjoint_regularization,
                 )
-            if self.linear_solver in ("spineax_cudss", "sparsax_klu"):
+            if self.linear_solver in DIRECT_LINEAR_SOLVERS:
                 admittance = scipy_sparse.csr_matrix((
                     np.asarray(self.Y_sparse_jax.data),
                     np.asarray(self.Y_sparse_jax.indices),

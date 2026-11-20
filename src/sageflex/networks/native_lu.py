@@ -150,8 +150,8 @@ def _pivot_front(front, pivot_count):
 
 
 @dataclass(frozen=True, eq=False)
-class TransmissionLU:
-    """Fixed assembly maps for a general, real transmission Jacobian."""
+class SparseLU:
+    """Sparse LU for real grid equations with one or two coordinates per bus or conductor."""
 
     tree: _PivotTree | None
     dimension: int
@@ -237,11 +237,10 @@ class TransmissionLU:
             offset += len(indices) * height * (boundary_size + 1)
         return cls(_PivotTree.pack(panels, n), n, offset, bus_schur, rows, columns, tuple(row_groups))
 
-    def bus_step(self, coefficients, rhs):
-        """Return the bus-block solution and its componentwise backward-error check."""
-        estimate = self.bus_schur.solve(coefficients, rhs)
+    def _checked_solution(self, coefficients, rhs, estimate):
+        """Use wider row pivots when a bus-block solution fails any original equation."""
         if self.tree is None:
-            return estimate, jnp.bool_(True)
+            return estimate
         products = coefficients * estimate[self.columns]
         group_checks = []
         for equations, entries in self.row_groups:
@@ -250,14 +249,27 @@ class TransmissionLU:
             residual = jnp.abs(jnp.sum(terms, axis=-1) - row_rhs)
             scale = jnp.sum(jnp.abs(terms), axis=-1) + jnp.abs(row_rhs)
             group_checks.append(jnp.all(jnp.isfinite(scale) & (residual <= 1e-11 * scale)))
-        return estimate, jnp.all(jnp.stack(group_checks)) & jnp.all(jnp.isfinite(estimate))
+        accurate = jnp.all(jnp.stack(group_checks)) & jnp.all(jnp.isfinite(estimate))
+        return apply_row_pivots(self.solve_pivoted, (coefficients, rhs), estimate, ~accurate)
+
+    def prepare_repeated_rhs(self):
+        """Reuse the operating-point factors and check each bus-block solve before wider pivoting."""
+        factorize_blocks = self.bus_schur.prepare_repeated_rhs(len(self.columns))
+
+        def factorize(coefficients):
+            substitute = factorize_blocks(coefficients)
+
+            def solve_rhs(rhs):
+                estimate = substitute(rhs)
+                return self._checked_solution(coefficients, rhs, estimate)
+
+            return solve_rhs
+        return factorize
 
     def solve(self, coefficients, rhs):
         """Solve a general right-hand side, expanding the pivot search when needed."""
-        estimate, accurate = self.bus_step(coefficients, rhs)
-        if self.tree is None:
-            return estimate
-        return apply_row_pivots(self.solve_pivoted, (coefficients, rhs), estimate, ~accurate)
+        estimate = self.bus_schur.solve(coefficients, rhs)
+        return self._checked_solution(coefficients, rhs, estimate)
 
     def solve_pivoted(self, coefficients, rhs):
         """Search every active equation for a pivot in each frontal column."""
@@ -316,23 +328,23 @@ def apply_row_pivots(solve_one, inputs, estimates, needs_pivots):
         def flatten(x):
             return x.reshape((flags.size,) + x.shape[flags.ndim:])
 
-        flat_args = jax.tree.map(flatten, args)
-        flat_answers = jax.tree.map(flatten, answers)
+        flat_args = tuple(flatten(arg) for arg in args)
+        flat_answers = flatten(answers)
         def correct_all():
             indices = jnp.nonzero(flags.reshape(-1), size=flags.size)[0]
             def correct(i, current):
                 member = indices[i]
                 solved = solve_one(*(arg[member] for arg in flat_args))
-                return jax.tree.map(lambda x, y: x.at[member].set(y), current, solved)
+                return current.at[member].set(solved)
             return jax.lax.fori_loop(0, jnp.count_nonzero(flags), correct, flat_answers)
         solved = jax.lax.cond(jnp.any(flags), correct_all, lambda: flat_answers)
-        return jax.tree.map(lambda x, original: x.reshape(original.shape), solved, answers)
+        return solved.reshape(answers.shape)
 
     @repair.def_vmap
     def repair_batch(size, batched, args, answers, flags):
         def expand(x, mapped):
             return x if mapped else jnp.broadcast_to(x, (size,) + x.shape)
         operands = jax.tree.map(expand, (args, answers, flags), tuple(batched))
-        return repair(*operands), jax.tree.map(lambda _: True, answers)
+        return repair(*operands), True
 
     return repair(inputs, estimates, needs_pivots)

@@ -10,10 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from sageflex.networks.linear_solvers import (
-    TRANSMISSION_LINEAR_SOLVERS,
-    require_sparse_linear_solver,
-)
+from sageflex.networks.linear_solvers import require_sparse_linear_solver
 from sageflex.networks.implicit import (
     DEFAULT_NATIVE_ADJOINT_REGULARIZATION, DEFAULT_NATIVE_ADJOINT_TOLERANCE,
 )
@@ -171,7 +168,6 @@ class TransmissionNetwork:
         transmission_linear_solver = require_sparse_linear_solver(
             transmission_linear_solver,
             "transmission_linear_solver",
-            TRANSMISSION_LINEAR_SOLVERS,
         )
         if case is None:
             case = load_transmission_case(case_name)
@@ -597,9 +593,7 @@ class TransmissionNetwork:
             finite &= jnp.all(jnp.isfinite(line_current))
         # Compute slack injection from the solved voltages, not specified P/Q.
         complex_voltage = voltage * jnp.exp(1j * angle)
-        bus_current = self.solver.Ybus_real_sparse @ complex_voltage + 1j * (
-            self.solver.Ybus_imag_sparse @ complex_voltage
-        )
+        bus_current = self.solver.ybus @ complex_voltage
         slack_power = (
             self.base_mva
             * complex_voltage[self.slack_idx]

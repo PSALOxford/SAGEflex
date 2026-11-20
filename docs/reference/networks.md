@@ -339,8 +339,9 @@ Distribution experiments use one Z-bus equation with two representations:
 `explicit_zbus` stores the dense inverse, while `implicit_zbus` retains sparse
 Y and performs a linear solve at each fixed-point step. The latter does not
 retain dense Z after construction. `distribution_linear_solver` selects
-`native_gmres`, `native_bicgstab`, optional `spineax_cudss` (NVIDIA CUDA 13),
-or `sparsax_klu` (CPU, installed with SAGEflex). Both direct choices require `implicit_zbus`.
+`native_gmres`, `native_bicgstab`, `native_lu` (standard JAX), optional
+`spineax_cudss` (NVIDIA CUDA 13), or `sparsax_klu` (CPU, installed with
+SAGEflex). The three direct solvers require `implicit_zbus`.
 `sparsax_klu` is also available for transmission NR through
 `transmission_linear_solver`; explicitly select `JAX_PLATFORMS=cpu`.
 No device selection or solver fallback is automatic.
@@ -354,8 +355,17 @@ empty rows. The earlier sparse-Y path used unregularized Y. The active
 coefficients are unchanged in float64 for the tested missing-phase models;
 this is not an adaptive regularization or support for arbitrary islands.
 KLU solves complex forward Y through its equivalent sparse real block matrix.
-Both KLU and cuDSS solve the **complete distribution adjoint matrix**, not an
-outer split iteration with direct `Y.H` sub-solves. At the converged voltage,
+`native_lu` partitions the conductor graph at construction. Pivoted local
+factorizations give sparse maps for eliminating and recovering the interior
+voltages. It reuses these maps and the separator factors for each right-hand
+side with that admittance. Different loads and voltages can share these
+factors. Changes to line parameters, taps or shunts require rebuilding the
+admittance factors. The forward and transpose substitutions check each
+original complex equation. A rejected member uses wider row pivots on the
+original matrix. A small dense separator uses pivoted LU directly.
+
+All three direct backends solve the **complete distribution adjoint matrix**.
+At the converged voltage,
 AD of the forward current equation gives local wye/delta derivative blocks:
 
 ```{math}
@@ -370,8 +380,9 @@ checks: its adjoint is recovered as `lambda = g + C.T @ mu`. This equals
 `Y_real.T @ mu` but avoids cancellation between large terms. NaN clearing
 applies to `lambda`, not to `mu` before this coordinate conversion.
 
-CPU KLU adds one residual correction by solving the same complete matrix;
-it is linear iterative refinement, not a load-current split iteration. cuDSS
+CPU KLU and native LU apply one step of linear iterative refinement using
+the same complete Jacobian. Native LU reuses each operating point's numerical
+Schur factors for the adjoint and correction. cuDSS
 analyzes a new batch layout once, then refactorizes the complete matrix with
 the current operating-point coefficients on each reverse call.
 No adjoint Jacobian is assembled or factored by an ordinary forward call.
@@ -493,9 +504,9 @@ precomputes a low-degree elimination schedule from the case connectivity.
 Each Newton update assembles its own numerical Jacobian. Independent bus
 blocks form a Schur complement, followed by a pivoted dense solve. A
 componentwise backward-error check after bus elimination detects members
-that need a pivot outside the local block. Each such member resumes Newton
-from its last accepted iterate with sparse frontal row pivoting. Only accepted
-updates count toward the iteration limit. The transpose solve uses the
+that need a pivot outside the local block. Sparse LU solves that member's
+linear system with wider row pivots at the same voltage. The shared Newton
+loop then applies damping and counts one update. The transpose solve uses the
 Jacobian at the converged root. The solver returns empty factor state.
 Pass bus-ordered `initial_voltage_pu` and `initial_angle_rad` to `solve_pf` to
 start each member from its own PQ magnitudes and non-slack angles. Each omitted

@@ -8,6 +8,7 @@ import numpy as np
 from scipy import sparse
 
 from sageflex.networks.linear_solvers import load_sparsax, make_cudss_refactor_solve
+from sageflex.networks.native_lu import SparseLU
 
 
 def make_distribution_adjoint(
@@ -23,7 +24,7 @@ def make_distribution_adjoint(
     complete KCL solve; this equals ``Y_real.T @ mu`` without its cancellation.
     ``solver_context`` contains forward convergence and the numerical factor_cache.
     No Jacobian is assembled or factored until the callback runs in reverse
-    mode. Both backends solve the complete 2N-dimensional system directly.
+    mode. Each direct backend solves the complete 2N-dimensional system.
     """
     size = admittance.shape[0]
     num_blocks = size // phases_per_block
@@ -63,6 +64,9 @@ def make_distribution_adjoint(
     factor_cache = None
     if linear_solver == 'sparsax_klu':
         backend = load_sparsax()
+    elif linear_solver == 'native_lu':
+        conductors = np.tile(np.arange(size, dtype=np.int32), 2)
+        refactor_adjoint = SparseLU.from_pattern(rows_host, columns_host, conductors).prepare_repeated_rhs()
     else:
         direct_solve, factor_cache = make_cudss_refactor_solve(offsets, columns, 2 * size, device_id)
 
@@ -86,6 +90,8 @@ def make_distribution_adjoint(
         if linear_solver == 'sparsax_klu':
             def solve_rhs(right_hand_side):
                 return backend.lu_solve(rows, columns, coefficients, right_hand_side)
+        elif linear_solver == 'native_lu':
+            solve_rhs = refactor_adjoint(coefficients)
         else:
             def solve_rhs(right_hand_side):
                 with jax.disable_jit(False):
@@ -101,7 +107,7 @@ def make_distribution_adjoint(
 
         kcl_adjoint = solve_rhs(cotangent)
         adjoint = represented_adjoint(kcl_adjoint, cotangent)
-        if linear_solver == 'sparsax_klu':
+        if linear_solver in ('sparsax_klu', 'native_lu'):
             can_refine = (forward_is_converged & jnp.all(jnp.isfinite(kcl_adjoint))
                           & jnp.all(jnp.isfinite(adjoint)))
             # One direct linear refinement, not a load-current split iteration.

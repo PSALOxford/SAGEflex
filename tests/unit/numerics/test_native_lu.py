@@ -8,7 +8,7 @@ import scipy.sparse as sp
 
 from sageflex.networks import TransmissionNetwork
 from sageflex.networks.linear_solvers import load_spineax_cudss
-from sageflex.networks.native_lu import TransmissionLU
+from sageflex.networks.native_lu import SparseLU
 from sageflex.networks.transmission_nr_sparse import TransmissionNRSparse
 
 
@@ -40,6 +40,25 @@ def test_independent_starts_preserve_setpoints_and_convergence_counts():
     np.testing.assert_allclose(flow.measurements.bus_angle_rad[1], va, rtol=1e-7)
 
 
+@pytest.mark.parametrize("use_vmap", [False, True])
+def test_solve_batch_matches_single_solves_with_shared_and_per_grid_guesses(use_vmap):
+    network = TransmissionNetwork.create(transmission_linear_solver="native_lu")
+    solver = network.solver
+    p, q = network.specified_power()
+    vm, va, *_ = solver.solve_with_state(p, q, convergence_tolerance=1e-10)
+    powers = jnp.stack((p, p * 1.01)), jnp.stack((q, q * 1.01))
+    magnitudes = [vm.tolist(), (vm + .015).tolist()]
+    angle = va.tolist()
+    actual = solver.solve_batch(*powers, initial_voltage_pu=magnitudes, initial_angle_rad=angle,
+                                convergence_tolerance=1e-8, use_vmap=use_vmap)
+    separate = [solver.solve_with_state(pi, qi, initial_voltage_pu=v, initial_angle_rad=angle,
+                                        convergence_tolerance=1e-8)[:4]
+                for pi, qi, v in zip(*powers, magnitudes, strict=True)]
+    for batched, singles in zip(actual, zip(*separate, strict=True), strict=True):
+        np.testing.assert_allclose(batched, np.stack(singles), atol=1e-12)
+    assert int(actual[3][0]) == 0 and int(actual[3][1]) > 0
+
+
 def test_sparse_fronts_select_pivot_rows_for_each_system():
     # The ring has multiple fronts. Opposite cyclic shifts need different
     # pivot rows even though their sparse storage and zero diagonal coincide.
@@ -49,7 +68,7 @@ def test_sparse_fronts_select_pivot_rows_for_each_system():
         np.tile(row, 3), np.r_[row, (row + 1) % n, (row - 1) % n],
     )), shape=(n, n)).tocsr()
     rows, columns = pattern.nonzero()
-    plan = TransmissionLU.from_pattern(rows, columns, row)
+    plan = SparseLU.from_pattern(rows, columns, row)
     rhs = jnp.cos(jnp.arange(n) * 0.1)
     coefficients = jnp.stack([jnp.asarray((columns == (rows + shift) % n), jnp.float64)
                               for shift in (1, -1)])
@@ -70,19 +89,19 @@ def test_finite_bus_step_with_one_inaccurate_equation_uses_wider_pivots():
     fragile[0, 0] = 1e-18
     rows, columns = regular.nonzero()
     n = regular.shape[0]
-    plan = TransmissionLU.from_pattern(rows, columns, np.arange(n))
+    plan = SparseLU.from_pattern(rows, columns, np.arange(n))
     expected = np.linspace(.75, 1.5, n)
     expected[:3] = [1.25, .875, -.375]
     coefficients = np.stack((regular.data, fragile.data))
     rhs = np.stack((regular @ expected, fragile @ expected))
 
-    estimates, accepted = jax.jit(jax.vmap(plan.bus_step))(coefficients, rhs)
+    estimates = jax.jit(jax.vmap(plan.bus_schur.solve))(coefficients, rhs)
     candidate = np.asarray(estimates[1])
     assert np.all(np.isfinite(candidate))
     residual = np.abs(fragile @ candidate - rhs[1])
     scale = abs(fragile) @ np.abs(candidate) + np.abs(rhs[1])
     np.testing.assert_array_equal(np.flatnonzero(residual > 1e-11 * scale), [1])
-    np.testing.assert_array_equal(accepted, [True, False])
+    np.testing.assert_allclose(estimates[0], expected, rtol=1e-12, atol=1e-12)
     solutions = jax.jit(jax.vmap(plan.solve))(coefficients, rhs)
     np.testing.assert_allclose(solutions, np.broadcast_to(expected, rhs.shape), rtol=1e-12, atol=1e-12)
 

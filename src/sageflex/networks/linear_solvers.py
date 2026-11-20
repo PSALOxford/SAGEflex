@@ -12,14 +12,8 @@ from jax.ref import new_ref
 import scipy.sparse as sp
 
 
-SPARSE_LINEAR_SOLVERS = (
-    "native_gmres",
-    "native_bicgstab",
-    "spineax_cudss",
-    "sparsax_klu",
-)
-
-TRANSMISSION_LINEAR_SOLVERS = (*SPARSE_LINEAR_SOLVERS, "native_lu")
+DIRECT_LINEAR_SOLVERS = ("spineax_cudss", "sparsax_klu", "native_lu")
+SPARSE_LINEAR_SOLVERS = ("native_gmres", "native_bicgstab", *DIRECT_LINEAR_SOLVERS)
 
 
 def load_sparsax() -> ModuleType:
@@ -58,14 +52,12 @@ def make_sparsax_solve(matrix: sp.csr_matrix | sp.csc_matrix) -> Callable:
     return solve
 
 
-def require_sparse_linear_solver(
-    value: object, field_name: str, solvers: tuple[str, ...] = SPARSE_LINEAR_SOLVERS,
-) -> str:
+def require_sparse_linear_solver(value: object, field_name: str) -> str:
     """Validate one researcher-visible sparse linear solver name."""
     if type(value) is not str:
         raise TypeError(f"{field_name} must be a string.")
-    if value not in solvers:
-        choices = ", ".join(repr(name) for name in solvers)
+    if value not in SPARSE_LINEAR_SOLVERS:
+        choices = ", ".join(repr(name) for name in SPARSE_LINEAR_SOLVERS)
         raise ValueError(
             f"{field_name} must be one of {choices}; received {value!r}."
         )

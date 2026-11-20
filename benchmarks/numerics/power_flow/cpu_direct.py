@@ -10,7 +10,6 @@ Run each row in a fresh process with an explicit CPU affinity/thread budget.
 import argparse
 from pathlib import Path
 import resource
-from types import SimpleNamespace
 import time
 
 import jax
@@ -90,27 +89,19 @@ def bind_candidate(network, candidate, family):
     if family == "distribution":
         model = network.feeder.pf_model
         matrix = sp.csr_matrix(model.Y_non_singular)
-        model.solve_y_cpu = fixed_complex_solve(candidate, matrix)
+        model.solve_fixed_y = fixed_complex_solve(candidate, matrix)
         model.compile_pf()
         return
     solver = network.solver
     initial_coefficients = solver._direct_jacobian_values(solver.x_free_init)
-    forward = changing_matrix_solve(
+    solver._solve_jacobian = changing_matrix_solve(
         candidate, solver.jacobian_rows, solver.jacobian_columns,
         len(solver.x_free_init), initial_coefficients,
     )
-    transpose = changing_matrix_solve(
+    solver._solve_transposed_jacobian = changing_matrix_solve(
         candidate, solver.transpose_rows, solver.transpose_columns,
         len(solver.x_free_init), initial_coefficients[solver.transpose_value_indices],
     )
-    solver.sparsax = SimpleNamespace(lu_solve=lambda rows, columns, coefficients, rhs: forward(coefficients, rhs))
-
-    def solve_transpose(apply_transpose, rhs, root, parameters, context, converged):
-        safe_root = jnp.where(converged, root, solver.x_free_init)
-        coefficients = solver._direct_jacobian_values(safe_root)
-        return transpose(coefficients[solver.transpose_value_indices], rhs)
-
-    solver._direct_transpose_solve = solve_transpose
 
 
 def main():
