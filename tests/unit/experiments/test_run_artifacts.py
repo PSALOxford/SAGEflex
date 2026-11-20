@@ -390,6 +390,28 @@ def test_run_bundle_recomputes_identity_instead_of_trusting_metadata(tmp_path):
         RunBundle.open(bundle.path)
 
 
+def test_run_bundle_preserves_old_dataset_identity_without_mapping(tmp_path):
+    bundle = _create_bundle(tmp_path / "old-run")
+    dataset_path = bundle.path / "dataset.json"
+    dataset = json.loads(dataset_path.read_text())
+    dataset["dataset"].pop("profile_mapping")
+    write_json_document(dataset_path, dataset)
+    metadata_path = bundle.path / "metadata.json"
+    metadata = json.loads(metadata_path.read_text())
+    original_hash = fingerprint_json({
+        name: dataset["dataset"][name]
+        for name in ("release_id", "content_digest", "portable", "split_episode_ids")
+    })
+    metadata["identity"]["dataset_fingerprint"] = original_hash
+    write_json_document(metadata_path, metadata)
+    assert RunBundle.open(bundle.path).identity.dataset_fingerprint == original_hash
+
+    dataset["dataset"]["profile_mapping"] = {"sha256": "a" * 64}
+    write_json_document(dataset_path, dataset)
+    with pytest.raises(ValueError, match="dataset_fingerprint"):
+        RunBundle.open(bundle.path)
+
+
 def test_machine_local_cache_key_does_not_change_scientific_identity():
     first = build_run_identity(
         "ippo", {}, {}, _normalization(), {}, _dataset(), _source()
@@ -1037,12 +1059,16 @@ def test_runtime_callables_records_the_environment_resolved_device_specs():
         SimpleNamespace(
             environment=environment,
             algorithm_definition=algorithm_definition,
+            episode_provider=_RuntimeCustomBlock(),
+            config=SimpleNamespace(episode_provider_factory=_RuntimeCustomBlock),
         )
     )
 
     assert {
         name: value for name, value in callables.items() if name.startswith("device.")
     } == {"device.project_device": _RuntimeCustomBlock}
+    assert callables["provider.type"] is _RuntimeCustomBlock
+    assert callables["provider.factory"] is _RuntimeCustomBlock
 
 
 def test_evaluation_metric_replacement_is_idempotent_and_seed_local(tmp_path):

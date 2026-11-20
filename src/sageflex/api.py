@@ -19,7 +19,6 @@ if TYPE_CHECKING:
         EnvironmentMetadata,
         Learner,
     )
-    from sageflex.data.providers import GrainEpisodeProvider
     from sageflex.env_tools.interface import SAGEflexEnv
     from sageflex.algorithm_tools.sweeps import SweepSelection
 
@@ -41,7 +40,7 @@ class ExperimentRuntime:
         Selects permitted data splits and whether to construct a learner.
     algorithm_definition : AlgorithmDefinition
         Algorithm selected by the configuration.
-    episode_provider : GrainEpisodeProvider
+    episode_provider : BaseEpisodeProvider
         Profile reader with chronological split membership.
     environment : SAGEflexEnv
         Built environment. Its reset/step operations accept JAX arrays.
@@ -60,7 +59,7 @@ class ExperimentRuntime:
     config_path: Path | None
     purpose: RuntimePurpose
     algorithm_definition: AlgorithmDefinition
-    episode_provider: GrainEpisodeProvider
+    episode_provider: BaseEpisodeProvider
     environment: SAGEflexEnv
     environment_metadata: EnvironmentMetadata
     learner: Learner | None
@@ -221,14 +220,68 @@ def build_experiment(
     ...     action_specs = runtime.environment.action_spec()
     """
     from sageflex.algorithms.api import build_environment_metadata
+
+    if purpose == "training" and config.training_device_ids is not None:
+        from sageflex.env_tools.parallel import initialize_environment_collective
+        initialize_environment_collective(config.training_device_ids)
+    config_path = config_path or getattr(config, "config_source_path", None)
+    resolved_config_path = None if config_path is None else Path(config_path).resolve()
+    episode_provider = build_episode_provider(
+        config, purpose=purpose, config_path=resolved_config_path,
+        data_path=data_path, saved_split_episode_ids=saved_split_episode_ids,
+    )
+    env = build_environment(
+        config,
+        data_split="train" if purpose == "training" else "test",
+        episode_provider=episode_provider,
+    )
+    environment_metadata = build_environment_metadata(env)
+    learner = (
+        config.algorithm.build_learner(config, env)
+        if purpose == "training"
+        else None
+    )
+    return ExperimentRuntime(
+        config=config, config_path=resolved_config_path, purpose=purpose,
+        algorithm_definition=config.algorithm, episode_provider=episode_provider,
+        environment=env, environment_metadata=environment_metadata, learner=learner,
+    )
+
+
+def build_episode_provider(
+    config: Any,
+    *,
+    purpose: RuntimePurpose,
+    config_path: str | Path | None = None,
+    data_path: str | PathLike[str] | None = None,
+    saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
+) -> BaseEpisodeProvider:
+    """Build a profile reader without constructing an environment or learner.
+
+    Arguments have the same meaning as in :func:`build_experiment`. The caller
+    owns the reader and must call ``close()`` after use. Batches contain
+    float32 source profiles with shape ``(B, source_count, episode_length)``;
+    agent/device assignments stay in the reader's static ``profile_plan``.
+
+    ``config.episode_provider_factory``, when set, constructs the reader from
+    the same arguments. Use an importable module-level function so saved runs
+    can rebuild it. A factory can call this function with a config whose
+    factory is ``None`` to construct its underlying Grain reader.
+    """
+    config_path = config_path or getattr(config, "config_source_path", None)
+    resolved_config_path = None if config_path is None else Path(config_path).resolve()
+    if config.episode_provider_factory is not None:
+        return config.episode_provider_factory(
+            config, purpose=purpose, config_path=resolved_config_path, data_path=data_path,
+            saved_split_episode_ids=saved_split_episode_ids,
+        )
+
     from sageflex.data.providers import GrainEpisodeProvider
     from sageflex.data.profile_manifest import resolve_config_data_path
     from sageflex.data.verification import require_verified_data
     from sageflex.data.assignments import build_profile_requirements
     from sageflex.networks.profiles import build_network_profile_requirements
 
-    config_path = config_path or getattr(config, "config_source_path", None)
-    resolved_config_path = None if config_path is None else Path(config_path).resolve()
     profile_assignments = deepcopy(config.profile_assignments)
     configured_data_path = (
         Path(data_path).expanduser().resolve()
@@ -239,7 +292,6 @@ def build_experiment(
         )
     )
     profile_assignments["path"] = str(configured_data_path)
-    algorithm_definition = config.algorithm
     environment_class = config.environment
     agent_spec, device_specs = (
         environment_class.agent_spec,
@@ -258,7 +310,7 @@ def build_experiment(
         profile_requirements,
         config_path=resolved_config_path,
     )
-    episode_provider = GrainEpisodeProvider(
+    return GrainEpisodeProvider(
         agent_configs=config.agent_configs,
         profile_requirements=profile_requirements,
         profile_assignments=profile_assignments,
@@ -272,28 +324,6 @@ def build_experiment(
         ),
         data_storage=config.data_storage,
         saved_split_episode_ids=saved_split_episode_ids,
-    )
-    env = build_environment(
-        config,
-        data_split="train" if purpose == "training" else "test",
-        episode_provider=episode_provider,
-    )
-    environment_metadata = build_environment_metadata(env)
-    learner = (
-        algorithm_definition.build_learner(config, env)
-        if purpose == "training"
-        else None
-    )
-
-    return ExperimentRuntime(
-        config=config,
-        config_path=resolved_config_path,
-        purpose=purpose,
-        algorithm_definition=algorithm_definition,
-        episode_provider=episode_provider,
-        environment=env,
-        environment_metadata=environment_metadata,
-        learner=learner,
     )
 
 
@@ -360,6 +390,7 @@ def evaluate(
     evaluation_seeds: tuple[int, ...] | None = None,
     mode: EvaluationMode = "independent",
     deterministic: bool = True,
+    nominal_reset: bool = False,
     max_episodes: int | None = None,
     data_path: str | PathLike[str] | None = None,
 ) -> EvaluationResult:
@@ -378,6 +409,9 @@ def evaluate(
     deterministic : bool, default True
         Use deterministic action selection. ``False`` samples the saved
         policy using each evaluation seed.
+    nominal_reset : bool, default False
+        Use the environment's nominal physical initial state without random
+        perturbation. Saved reports retain this choice for dispatch replay.
     max_episodes : int, optional
         Positive limit on chronological test episodes per seed. ``None``
         traverses the complete test split.
@@ -415,6 +449,7 @@ def evaluate(
         evaluation_seeds=evaluation_seeds,
         mode=mode,
         deterministic=deterministic,
+        nominal_reset=nominal_reset,
         max_episodes=max_episodes,
         data_path=data_path,
     )

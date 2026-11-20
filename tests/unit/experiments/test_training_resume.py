@@ -31,8 +31,15 @@ def _config_file(tmp_path: Path, create_verified_data_package) -> Path:
         encoding="utf-8",
     )
     path = tmp_path / "resume_config.py"
+    (tmp_path / "profile_reader.py").write_text(
+        "from dataclasses import replace\n"
+        "from sageflex import build_episode_provider\n"
+        "def profiles(config, **options):\n"
+        "    return build_episode_provider(replace(config, episode_provider_factory=None), **options)\n"
+    )
     path.write_text(
         BASE_CONFIG.read_text(encoding="utf-8")
+        + "\nfrom profile_reader import profiles\nconfig['episode_provider_factory'] = profiles\n"
         + "\nconfig['training_updates'] = 4\n"
         + "config['updates_per_chunk'] = 2\n"
         + "config['checkpoint_interval_chunks'] = 1\n"

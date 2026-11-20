@@ -59,6 +59,7 @@ def test_public_import_has_no_discovery_or_heavy_dependencies(tmp_path):
     assert report == {
         "exports": [
             "build_environment",
+            "build_episode_provider",
             "build_experiment",
             "evaluate",
             "load_config",

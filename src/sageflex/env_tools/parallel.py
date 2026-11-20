@@ -16,6 +16,19 @@ if TYPE_CHECKING:
     from sageflex.envs.grid_env import GridEnv
 
 
+def initialize_environment_collective(device_ids):
+    """Initialize the selected device clique before allocating a large model."""
+    devices = np.asarray([jax.local_devices()[index] for index in device_ids])
+    mesh = Mesh(devices, ("environments",), axis_types=(AxisType.Auto,))
+    partition = PartitionSpec("environments")
+    ranks = jax.device_put(np.ones(mesh.size, dtype=np.float32), NamedSharding(mesh, partition))
+    total = jax.jit(jax.shard_map(
+        lambda local: jax.lax.psum(local, "environments"), mesh=mesh,
+        in_specs=partition, out_specs=PartitionSpec(), check_vma=False,
+    ))
+    jax.block_until_ready(total(ranks))
+
+
 def environment_batch_functions(
     env: "GridEnv", training_device_ids: tuple[int, ...] | None,
 ) -> tuple[Callable[..., Any], Callable[..., Any], dict[str, Any]]:

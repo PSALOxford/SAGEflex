@@ -5,6 +5,7 @@ from __future__ import annotations
 import operator
 from types import TracebackType
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any, TypeAlias
 
 import chex
@@ -178,6 +179,51 @@ class BaseEpisodeProvider:
     profile_plan: ResolvedProfilePlan
     passive_net_max_abs_by_agent: chex.Array  # float32 (A,)
     tariff_max_abs_by_agent: chex.Array  # float32 (A,)
+    dataset_identity: DatasetIdentity
+    dataset_root: Path
+    cache_key: str
+    num_parallel_envs: int
+    episode_length: int
+    profile_cache_hit: bool
+    data_storage: str
+    compact_bytes: int
+    episode_batch_bytes: int
+    data_assignments: Any
+    assignment_summary: str
+
+    @property
+    def dataset_splits(self) -> dict[str, tuple[int, ...]]:
+        """All split IDs for saved-run identity, without held-out profiles."""
+        raise NotImplementedError
+
+    @property
+    def profile_shapes(self) -> dict[str, dict[str, tuple[int, ...]]]:
+        raise NotImplementedError
+
+    def batches(self, *, split, batch_size, seed, shuffle, repeat) -> EpisodeBatchIterator:
+        raise NotImplementedError
+
+    def restore_batches(self, snapshot: EpisodeScheduleSnapshot) -> EpisodeBatchIterator:
+        raise NotImplementedError
+
+    def get_episode(self, *, split: str, index: int) -> Episode:
+        """Return one split-relative episode and its real source metadata."""
+        return Episode(
+            profiles=self.get_episode_profiles(index, split),
+            metadata=self.get_episode_metadata(index, split),
+        )
+
+    def get_episode_profiles(self, split_index: int, split: str = "test") -> CompactEpisode:
+        """Return owned float32 source arrays shaped (source_count, T)."""
+        raise NotImplementedError
+
+    def get_episode_metadata(self, split_index: int, split: str = "test") -> EpisodeMetadata:
+        raise NotImplementedError
+
+    def contiguous(self, *, split: str, start: int, count: int) -> EpisodeBatchWithMetadata:
+        """Read a chronological window within one continuous source segment."""
+        raise NotImplementedError
+
     # ``None`` is reserved for synthetic/custom providers without a manifest.
     interval_seconds: int | None = None
 
@@ -462,7 +508,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
 
     @property
     def assignment_summary(self) -> str:
-        return format_data_assignments(self.data_assignments)
+        return format_data_assignments(self.data_assignments, max_targets=5)
 
     def begin_epoch(self) -> None:
         self._ensure_open()
@@ -592,13 +638,6 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             for group_name, group_signals in episode.items()
         }
 
-    def get_episode(self, *, split: str, index: int) -> Episode:
-        """Return one split-relative episode and its real source metadata."""
-        return Episode(
-            profiles=self.get_episode_profiles(index, split),
-            metadata=self.get_episode_metadata(index, split),
-        )
-
     def contiguous(
         self,
         *,
@@ -707,7 +746,8 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             for group_name, group_signals in self._signal_data.items()
         }
 
-    def _dataset_splits(self) -> dict[str, tuple[int, ...]]:
+    @property
+    def dataset_splits(self) -> dict[str, tuple[int, ...]]:
         """Return complete split identity only to provenance construction."""
         return {
             split: tuple(int(block_id) for block_id in block_ids)

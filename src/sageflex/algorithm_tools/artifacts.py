@@ -332,6 +332,7 @@ class DatasetProvenance:
     local_cache_key: str
     local_path: str
     split_episode_ids: Mapping[str, tuple[EpisodeId, ...]]
+    profile_mapping: Mapping[str, Any] = field(default_factory=dict)
 
     def to_document(self) -> dict[str, Any]:
         return {
@@ -344,6 +345,7 @@ class DatasetProvenance:
                 split: list(episode_ids)
                 for split, episode_ids in sorted(self.split_episode_ids.items())
             },
+            "profile_mapping": dict(self.profile_mapping),
         }
 
 
@@ -1086,12 +1088,15 @@ def _validate_normalization_split(
 
 def _portable_dataset_document(dataset: Mapping[str, Any]) -> dict[str, Any]:
     """Exclude the machine-local cache key from scientific compatibility."""
-    return {
+    identity = {
         "release_id": dataset["release_id"],
         "content_digest": dataset["content_digest"],
         "portable": dataset["portable"],
         "split_episode_ids": dataset["split_episode_ids"],
     }
+    if "profile_mapping" in dataset:
+        identity["profile_mapping"] = dataset["profile_mapping"]
+    return identity
 
 
 def _identity_config_document(config: Mapping[str, Any]) -> dict[str, Any]:

@@ -58,6 +58,7 @@ def run_evaluation(
     evaluation_seeds: Sequence[int] | None = None,
     mode: str = "independent",
     deterministic: bool = True,
+    nominal_reset: bool = False,
     max_episodes: int | None = None,
     data_path: str | PathLike[str] | None = None,
 ) -> EvaluationResult:
@@ -109,6 +110,10 @@ def run_evaluation(
             constraint_mode=config.constraint_mode,
             constraint_penalties=config.constraint_penalties,
             batch_size=config.evaluation_batch_size,
+            initial_state_arrays=(
+                runtime.environment.initial_state_arrays(use_random_perturbation=False)
+                if nominal_reset else None
+            ),
         )
         evaluation_runtime = capture_runtime_provenance()
     if file_sha256(policy_path) != selected_policy_sha256:
@@ -122,6 +127,7 @@ def run_evaluation(
         selected_policy_sha256=selected_policy_sha256,
     )
     report = to_json_value(evaluation, path="evaluation")
+    protocol["nominal_reset"] = nominal_reset
     report["schema_version"] = "1.1.0"
     report["protocol"] = protocol
     report["protocol_id"] = fingerprint_json(protocol)
@@ -554,17 +560,19 @@ def plot_dispatches(
             evaluation_seed=selected_seed,
             episode_indices=episode_indices,
             deterministic=deterministic,
+            initial_state_arrays=(
+                runtime.environment.initial_state_arrays(use_random_perturbation=False)
+                if report["protocol"].get("nominal_reset", False) else None
+            ),
         )
         for rollout in rollouts:
             episode_index = rollout.episode_index
             positions = positions_by_episode[episode_index]
-            metadata = runtime.episode_provider.get_episode_metadata(
-                episode_index, split="test"
-            )
+            source_id = runtime.episode_provider.get_split_episode_ids("test")[episode_index]
             replayed_cost = _replayed_economic_cost(rollout)
             title = (
                 f"Selected policy dispatch — test seed {selected_seed}, "
-                f"episode {episode_index}, source block {metadata.source_block_id}\n"
+                f"episode {episode_index}, source block {source_id}\n"
                 f"checkpoint {selected_step}, episode economic cost "
                 f"{replayed_cost:.2f} GBP"
             )

@@ -26,7 +26,8 @@ import jax
 import numpy as np
 
 from sageflex.algorithms.api import EnvironmentMetadata
-from sageflex.data.providers import GrainEpisodeProvider
+from sageflex.data.providers import BaseEpisodeProvider
+from sageflex.data.profile_schema import profile_plan_manifest
 from sageflex.algorithm_tools.configuration import CONFIG_MODULE_NAME
 
 from .artifacts import (
@@ -181,7 +182,7 @@ def environment_document(
 def shape_document(
     metadata: EnvironmentMetadata,
     env: Any,
-    provider: GrainEpisodeProvider,
+    provider: BaseEpisodeProvider,
     learner_batch_size: int,
 ) -> dict[str, Any]:
     """Record exact static policy, layout, and learner-input shapes."""
@@ -227,7 +228,7 @@ def shape_document(
     }
 
 
-def dataset_provenance(provider: GrainEpisodeProvider) -> DatasetProvenance:
+def dataset_provenance(provider: BaseEpisodeProvider) -> DatasetProvenance:
     """Build portable and local dataset records without conflating identities."""
     identity = provider.dataset_identity
     return DatasetProvenance(
@@ -236,12 +237,13 @@ def dataset_provenance(provider: GrainEpisodeProvider) -> DatasetProvenance:
         portable=identity.portable,
         local_cache_key=provider.cache_key,
         local_path=str(provider.dataset_root),
-        split_episode_ids=provider._dataset_splits(),
+        split_episode_ids=provider.dataset_splits,
+        profile_mapping=profile_plan_manifest(provider.profile_plan),
     )
 
 
 def normalization_provenance(
-    provider: GrainEpisodeProvider,
+    provider: BaseEpisodeProvider,
 ) -> NormalizationProvenance:
     """Copy the small train-fitted vectors once at run construction."""
     host_stats = jax.device_get(provider.get_normalization_stats("train"))
@@ -265,7 +267,10 @@ def collect_runtime_callables(runtime: Any) -> dict[str, Callable[..., Any]]:
         ),
         "environment.type": type(runtime.environment),
         "network.type": type(runtime.environment.network),
+        "provider.type": type(runtime.episode_provider),
     }
+    if runtime.config.episode_provider_factory is not None:
+        callables["provider.factory"] = runtime.config.episode_provider_factory
     for spec in runtime.environment.device_specs:
         callables[f"device.{spec.type_name}"] = spec.block_class
     return callables

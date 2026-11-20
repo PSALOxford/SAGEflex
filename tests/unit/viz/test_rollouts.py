@@ -16,6 +16,8 @@ from sageflex.api import build_experiment
 from sageflex.algorithm_tools.configuration import load_config
 from sageflex.evaluation.rollouts import collect_policy_rollout, iter_policy_rollouts
 from sageflex.evaluation.rollouts import scan_policy_episode
+from sageflex.evaluation.rollouts import iter_policy_records
+from sageflex.viz_tools.dispatch import block_mean_heatmap, build_power_bins
 from sageflex.algorithms.api import PolicyEpisodeContext
 
 
@@ -24,6 +26,36 @@ class EarlyEndHEMS(HEMS):
 
     def termination(self, previous_state, next_state, rewards, costs, constraints, power_flow_output):
         return next_state.t >= 2
+
+
+def test_device_bins_and_nonzero_day_records_match_full_replay():
+    with jax.enable_x64(True):
+        rng = np.random.default_rng(19)
+        power = rng.normal(size=(4, 29)).astype(np.float32)
+        order = rng.permutation(29)
+        groups = (order[:11], np.array([], dtype=int), order[11:])
+        summarize, counts = build_power_bins(groups, bins_per_group=4)
+        means = jax.jit(jax.vmap(summarize))(jnp.asarray(power)).T
+        expected, expected_counts = block_mean_heatmap(power[:, order], (11, 0, 18), 4)
+        np.testing.assert_allclose(means, expected, atol=1e-7)
+        np.testing.assert_array_equal(counts, expected_counts)
+    config = replace(load_config("conf/hems/ippo_smoke_2node.py"), environment=EarlyEndHEMS,
+                     action_type="continuous")
+    with build_experiment(config, purpose="evaluation") as runtime:
+        env = runtime.environment
+        policy = EpisodeAwarePolicy(tuple((name, env.action_spaces[name].shape) for name in env.agents))
+        nominal = env.initial_state_arrays(use_random_perturbation=False)
+        settings = dict(evaluation_seed=19, episode_indices=(1,), deterministic=False,
+                        initial_state_arrays=nominal)
+        full = next(iter_policy_rollouts(env, policy, **settings))
+        def record(previous, candidate, step, actions, telemetry):
+            return dict(cost=jnp.sum(step.costs.raw_agent) + step.costs.raw_global_extra,
+                        actions=actions)
+        index, compact = next(iter_policy_records(env, policy, record_step=record, **settings))
+        assert index == 1 and len(compact['cost']) == 2
+        np.testing.assert_array_equal(compact['actions'], np.concatenate(list(full.actions.values()), axis=1))
+        np.testing.assert_allclose(compact['cost'], full.time_steps.costs.raw_agent.sum(axis=1)
+                                   + full.time_steps.costs.raw_global_extra, rtol=1e-6)
 
 
 @struct.dataclass

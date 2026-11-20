@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from typing import Any
+from collections.abc import Callable
 
 from sageflex.algorithms.api import AlgorithmDefinition
 
@@ -158,6 +159,14 @@ class BaseTrainingConfig:
 
     data_storage: str = "auto"
     """Profile storage mode: ``"auto"``, ``"memory"``, or ``"disk"``."""
+
+    episode_provider_factory: Callable[..., Any] | None = None
+    """Optional module-level factory called by ``build_episode_provider``.
+
+    Receives the config and keyword arguments ``purpose``, ``config_path``,
+    ``data_path`` and ``saved_split_episode_ids``. The saved Python config
+    imports this factory again for resume and evaluation. ``None`` uses Grain.
+    """
 
     runs_directory: str = "runs"
     """Directory containing authoritative versioned run bundles."""
