@@ -162,10 +162,7 @@ class TransDistNetEnv(GridEnv):
             raise ValueError(
                 "Set power_scale on each DistributionFeeder, not transmission_power_scale."
             )
-        from sageflex.networks.linear_solvers import (
-            TRANSMISSION_LINEAR_SOLVERS,
-            require_sparse_linear_solver,
-        )
+        from sageflex.networks.linear_solvers import require_sparse_linear_solver
 
         line_limit = environment_parameters.transmission_line_mva_limit
         environment_parameters = environment_parameters.replace(
@@ -181,7 +178,6 @@ class TransDistNetEnv(GridEnv):
             transmission_linear_solver=require_sparse_linear_solver(
                 environment_parameters.transmission_linear_solver,
                 "transmission_linear_solver",
-                TRANSMISSION_LINEAR_SOLVERS,
             ),
         )
         self.transmission_case = transmission_case

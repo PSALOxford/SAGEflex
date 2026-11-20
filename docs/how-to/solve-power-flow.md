@@ -121,12 +121,30 @@ flow = jax.vmap(solve_one)(p_batch, q_batch, voltage, angle)
 print(flow.status.iterations, flow.status.residual)
 ```
 
-For large batches, `jax.lax.map` can limit how many Newton systems occupy
-device memory at once. Pass the same four batched arrays and choose the group
-size for the device and grid. For example, to solve 50 environments at a time,
-use `jax.lax.map(lambda member: solve_one(*member), (p_batch, q_batch, voltage, angle), batch_size=50)`.
-The paired benchmark in `benchmarks/numerics/power_flow/native_transmission.py`
-accepts `--batch` and `--chunk-size` for this comparison.
+Use `jax.jit(jax.vmap(solve_one))` to solve a full batch in one call. The four
+input arrays each have shape `(scenarios, buses)`. For a PEGASE 9241 timing
+with 300 independently initialized scenarios, run
+`benchmarks/numerics/power_flow/native_transmission.py` with `--batch 300`
+and an output directory. The benchmark synchronizes the full forward result.
+
+## Native sparse direct distribution solves
+
+To run distribution with standard JAX sparse direct solves on the selected
+device, construct the feeder once and use it for subsequent load scenarios.
+
+```python
+from sageflex.networks import DistributionNetwork
+
+feeder = DistributionNetwork.create(
+    network_name="ieee123",
+    distribution_power_flow="implicit_zbus",
+    distribution_linear_solver="native_lu",
+)
+flow = feeder.solve_pf()
+```
+
+The feeder reuses its fixed admittance factors. The implicit gradient uses
+the complete KCL Jacobian at the current operating point.
 
 ## CPU sparse direct solves with KLU
 
@@ -136,7 +154,7 @@ KLU is installed with SAGEflex. Run the complete CPU example with
 JAX_PLATFORMS=cpu uv run python docs/examples/solve_cpu_sparse.py
 ```
 
-Select `transmission_linear_solver="sparsax_klu"` for Newton--Raphson.
+Select `transmission_linear_solver="sparsax_klu"` for Newton--Raphson on CPU.
 For distribution, select both `distribution_power_flow="implicit_zbus"` and
 `distribution_linear_solver="sparsax_klu"`; the derivative remains `implicit`.
 These choices also work in the corresponding environment parameters.

@@ -9,7 +9,7 @@ from flax import struct
 import jax.numpy as jnp
 import numpy as np
 
-from sageflex.networks.linear_solvers import require_sparse_linear_solver
+from sageflex.networks.linear_solvers import DIRECT_LINEAR_SOLVERS, require_sparse_linear_solver
 from sageflex.networks.implicit import (
     DEFAULT_NATIVE_ADJOINT_REGULARIZATION, DEFAULT_NATIVE_ADJOINT_TOLERANCE,
 )
@@ -87,7 +87,7 @@ def require_distribution_solver_configuration(
         "distribution_linear_solver",
     )
     derivative = require_distribution_derivative(derivative)
-    if power_flow == "explicit_zbus" and linear_solver in ("spineax_cudss", "sparsax_klu"):
+    if power_flow == "explicit_zbus" and linear_solver in DIRECT_LINEAR_SOLVERS:
         raise ValueError(
             f"distribution_linear_solver={linear_solver!r} requires "
             "distribution_power_flow='implicit_zbus'; explicit_zbus already "
@@ -242,7 +242,8 @@ class DistributionNetwork:
         distribution_power_flow : {'explicit_zbus', 'implicit_zbus'}, default 'explicit_zbus'
             Retain dense Z or retain sparse Y and solve at each fixed-point step.
         distribution_linear_solver : str, default 'native_bicgstab'
-            ``native_gmres`` or ``native_bicgstab`` on CPU/GPU,
+            ``native_lu`` for a JAX-native sparse direct solve,
+            ``native_gmres`` or ``native_bicgstab`` for a Krylov solve,
             ``sparsax_klu`` on CPU, or ``spineax_cudss`` on compatible CUDA 13
             hardware. Direct solvers require ``implicit_zbus``. Dense-Z
             unrolled differentiation does not use this option.

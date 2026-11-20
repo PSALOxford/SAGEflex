@@ -23,9 +23,11 @@ from sageflex.networks.implicit import (
 )
 from sageflex.networks.distribution_jacobian import make_distribution_adjoint
 from sageflex.networks.linear_solvers import (
+    DIRECT_LINEAR_SOLVERS,
     bind_cudss_factor_cache,
     copy_cudss_factor_to_device, load_spineax_cudss, make_cudss_solve, make_sparsax_solve,
 )
+from sageflex.networks.fixed_admittance import factor_admittance
 from sageflex.networks.Network_3ph_pf_jax import (
     _complex_primal_to_real,
     _real_to_complex_primal,
@@ -228,8 +230,9 @@ class IEEE8500PowerFlow:
                 relative_tolerance=native_adjoint_tolerance,
                 regularization=native_adjoint_regularization,
             )
-        elif linear_solver == 'sparsax_klu':
-            self.solve_y = make_sparsax_solve(admittance)
+        elif linear_solver in ('sparsax_klu', 'native_lu'):
+            self.solve_y = (factor_admittance(admittance) if linear_solver == 'native_lu'
+                            else make_sparsax_solve(admittance))
             self.transpose_solve, self.adjoint_factor_cache = make_distribution_adjoint(
                 admittance, _current, phases_per_block=1, linear_solver=linear_solver,
                 return_fixed_point_adjoint=True)
@@ -309,7 +312,7 @@ class IEEE8500PowerFlow:
                 partial(_fixed_point_residual, self.solve_y), self.transpose_solve,
                 jax.lax.stop_gradient(_complex_primal_to_real(voltage)),
                 power_kVA, self.no_load,
-                (converged, self.adjoint_factor_cache) if self.linear_solver in ('sparsax_klu', 'spineax_cudss') else (), converged,
+                (converged, self.adjoint_factor_cache) if self.linear_solver in DIRECT_LINEAR_SOLVERS else (), converged,
                 adjoint_diagnostic,
             )
             voltage = _real_to_complex_primal(voltage_real)

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
+import jax.scipy.linalg as jsl
 import numpy as np
 
 
@@ -27,6 +28,18 @@ class _BusLayer:
     retained: np.ndarray
     boundary: np.ndarray
     new_coordinates: np.ndarray
+
+
+@dataclass(frozen=True)
+class _RhsLayer:
+    pivot: np.ndarray
+    retained: np.ndarray
+    target: np.ndarray
+    member: np.ndarray
+    rhs_left: np.ndarray
+    matrix_left: np.ndarray
+    matrix_weight: np.ndarray
+    matrix_target: np.ndarray
 
 
 @dataclass(frozen=True, eq=False)
@@ -175,6 +188,70 @@ class BusSchur:
             interior = weights[..., -1] - jnp.sum(weights[..., :-1] * solution[layer.boundary][:, None, :], axis=-1)
             solution = jnp.concatenate((solution, interior.reshape(-1)[layer.new_coordinates]))
         return solution[self.coordinates]
+
+    def prepare_repeated_rhs(self, coefficient_count):
+        """Bind coefficient-only elimination and substitutions for a new RHS.
+
+        The KCL adjoint and its residual correction have the same matrix.
+        Compact the RHS slots of the existing elimination plan so neither
+        substitution repeats the numerical Schur-complement updates.
+        """
+        live_rhs = np.r_[np.full(coefficient_count, -1, np.int32),
+                         np.arange(self.n, dtype=np.int32), np.int32(-1), np.int32(-1)]
+        maps = []
+        for layer in self.layers:
+            width = layer.right.shape[-1]
+            rhs_update = (layer.weight % width) == width - 1
+            retained = live_rhs[layer.retained]
+            is_rhs = retained >= 0
+            new_rhs = np.full(len(retained) + 2, -1, np.int32)
+            new_rhs[np.flatnonzero(is_rhs)] = np.arange(is_rhs.sum(), dtype=np.int32)
+            pivot = live_rhs[layer.right[..., -1]]
+            pivot = np.where(pivot >= 0, pivot, live_rhs.max() + 1)
+            weights = layer.weight[~rhs_update]
+            maps.append(_RhsLayer(
+                pivot, retained[is_rhs], new_rhs[layer.target[rhs_update]],
+                layer.weight[rhs_update] // width, layer.left[rhs_update], layer.left[~rhs_update],
+                weights // width * (width - 1) + weights % width, layer.target[~rhs_update],
+            ))
+            live_rhs = new_rhs
+        core_rhs = live_rhs[self.core_rhs]
+
+        def factorize(coefficients):
+            padding = jnp.array([1., 0.], coefficients.dtype)
+            storage = jnp.concatenate((coefficients, jnp.zeros(self.n, coefficients.dtype), padding))
+            factors = []
+            for layer, layout in zip(self.layers, maps, strict=True):
+                diagonal = storage[layer.diagonal]
+                weights = solve_bus_block(diagonal, storage[layer.right[..., :-1]])
+                left = storage[layout.matrix_left]
+                delta = -(left[:, 0] * weights[:, 0].reshape(-1)[layout.matrix_weight]
+                          + left[:, 1] * weights[:, 1].reshape(-1)[layout.matrix_weight])
+                factors.append((diagonal, weights, storage[layout.rhs_left]))
+                reduced = storage[layer.retained].at[layout.matrix_target].add(delta, indices_are_sorted=True)
+                storage = jnp.concatenate((reduced, padding))
+            if core_rhs.size:
+                core_lu = jsl.lu_factor(storage[self.core_matrix])
+
+            def solve_rhs(rhs):
+                reduced = jnp.pad(rhs, (0, 1))
+                interior_rhs = []
+                for layout, (diagonal, _, left) in zip(maps, factors, strict=True):
+                    local = solve_bus_block(diagonal, reduced[layout.pivot][..., None])[..., 0]
+                    delta = -(left[:, 0] * local[layout.member, 0] + left[:, 1] * local[layout.member, 1])
+                    next_rhs = reduced[layout.retained].at[layout.target].add(delta, indices_are_sorted=True)
+                    reduced = jnp.pad(next_rhs, (0, 1))
+                    interior_rhs.append(local)
+                core = jsl.lu_solve(core_lu, reduced[core_rhs]) if core_rhs.size else rhs[:0]
+                solution = jnp.pad(core, (1, 0))
+                for layer, (_, weights, _), local in zip(
+                    reversed(self.layers), reversed(factors), reversed(interior_rhs), strict=True,
+                ):
+                    interior = local - jnp.sum(weights * solution[layer.boundary][:, None, :], axis=-1)
+                    solution = jnp.concatenate((solution, interior.reshape(-1)[layer.new_coordinates]))
+                return solution[self.coordinates]
+            return solve_rhs
+        return factorize
 
 
 def solve_bus_block(block, rhs):
