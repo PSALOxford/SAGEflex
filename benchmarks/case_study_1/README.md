@@ -17,7 +17,7 @@ to 1 for HEMS and 15 for IEEE123. These resolved parameters are recorded;
 the six boundaries share the same multiplier within each environment.
 
 ```bash
-CUDA_VISIBLE_DEVICES=1 .venv/bin/python benchmarks/case_study_1/run.py \
+CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m benchmarks.case_study_1.run \
   --study jit --jit-network ieee123 --jit-distnet-agents 100 \
   --jit-agents 10 --jit-batches 10,60,120,240,480 --jit-seeds 42,43,44 \
   --jit-updates 10 --jit-repetitions 3 --jit-ppo-epochs 10
@@ -313,7 +313,7 @@ models serve multiple rollouts. Setup and preparation stay in EP process time.
 
 ```bash
 CUDA_VISIBLE_DEVICES=1 taskset -c 12-111 .venv/bin/python \
-  benchmarks/case_study_1/run.py --study epymarl-workers \
+  -m benchmarks.case_study_1.run --study epymarl-workers \
   --epymarl-workers 100,10 --transmission-cases case14,case118,GBnetwork \
   --agents 10,100,300,500,1000 --n-updates 30 --epymarl-timeout-sec 300 \
   --network-input-root benchmarks/case_study_1/results/2026-11-14-section32-gpu1/transmission-cpu \

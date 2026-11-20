@@ -11,8 +11,8 @@ import numpy as np
 from sageflex import build_experiment
 from sageflex.algorithms.ippo import IPPO, TrainingConfig
 
-from transnet_common import EPISODE_STEPS, HIDDEN_DIMS, PPO_EPOCHS, SEED, battery_parameters
-from transnet_env import EnvironmentParameters, TransNetEnv
+from benchmarks.case_study_1.transnet_common import EPISODE_STEPS, HIDDEN_DIMS, PPO_EPOCHS, SEED, battery_parameters
+from benchmarks.case_study_1.transnet_env import EnvironmentParameters, TransNetEnv
 
 
 def training_config(job):

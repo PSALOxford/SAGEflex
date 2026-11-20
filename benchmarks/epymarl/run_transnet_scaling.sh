@@ -7,4 +7,4 @@ REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
 cd "${REPO_ROOT}"
 
 exec "${SAGEFLEX_BENCH_PYTHON:-${REPO_ROOT}/.venv/bin/python}" \
-  benchmarks/case_study_1/run.py "$@"
+  -m benchmarks.case_study_1.run "$@"
