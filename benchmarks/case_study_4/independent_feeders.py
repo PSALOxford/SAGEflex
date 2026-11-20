@@ -14,49 +14,22 @@ from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.networks.ieee8500 import feeder_node_maps
 from benchmarks.case_study_4.repeated_profiles import repeated_profile_plan, profile_plan_manifest
 from benchmarks.case_study_4.single_device import single_device_config
-
-
-CURVE_GRIDS = {
-    'eta_1_chg': np.linspace(88,92,10), 'eta_0_chg': np.linspace(0,60,10),
-    'k_chg': np.linspace(3,10,10), 'eta_1_dis': np.linspace(88,92,10),
-    'eta_0_dis': np.linspace(20,60,10), 'k_dis': np.linspace(2.5,10,10),
-}
+from benchmarks.case_study_4.gradmap_configuration import CURVE_GRIDS, sample_controls
 
 
 def sample_feeder_devices(agents, base_scale, ratings, curves):
     """Use the archived marginal distributions with caller-owned random streams."""
-    counts = [agents//3+(index<agents%3) for index in range(3)]
     devices = []
-    for kind,count in zip(('battery','heat_pump','gen'),counts,strict=True):
-        for within_type in range(count):
-            if kind == 'battery':
-                capacity = 10.*ratings.uniform(.7,1.3)
-                power = .5*capacity
-                control = dict(type=kind,device_name=kind,capacity=capacity,max_power=power,
-                    end_soc_target=.5*capacity,use_nonlinear_efficiency=True,
-                    device_safe_clipping=True,deg_cost_coeff=.005,
-                    **{name:float(curves.choice(grid)) for name,grid in CURVE_GRIDS.items()})
-            elif kind == 'heat_pump':
-                power = 5.6*ratings.uniform(.7,1.3)
-                control = dict(type=kind,device_name=kind,p_rated=power,p_rated_ref=5.6,
-                    c_th=2.,r_th=5.,cop=2.25,theta_r=20.,end_temp_target=20.,deadband=1.,
-                    deg_cost_coeff=.005,device_safe_clipping=True)
-            else:
-                power = 5.*ratings.uniform(.7,1.3)
-                control = dict(type=kind,device_name=kind,p_max=power,p_min=.2*power,
-                    ramp_up=.5,ramp_down=.5,cost_coeff_linear=.0916,cost_coeff_quad=.01,
-                    device_safe_clipping=True)
-            # The additional control-capacity multiplier does not scale passives.
-            scaled = float(np.float32(np.float32(power)*np.float32(base_scale)))
-            solar_ratio = .5 if within_type%2 == 0 else 1.5
-            devices.append(dict(control,passive_demand_peak_kW=32.*scaled,
-                passive_solar_peak_kW=2.*scaled*solar_ratio,agents_per_feeder=agents))
+    for control, power, solar_ratio in sample_controls(agents, ratings, curves):
+        # The additional control-capacity multiplier does not scale passives.
+        scaled = float(np.float32(np.float32(power)*np.float32(base_scale)))
+        devices.append(dict(control, passive_demand_peak_kW=32.*scaled,
+            passive_solar_peak_kW=2.*scaled*solar_ratio, agents_per_feeder=agents))
     return devices
 
 
 def independent_device_config(*,feeders=120,agents_per_feeder=8500,fleet_seed=42,**settings):
     """Draw ratings, six battery coefficients and positions separately per feeder."""
-    config = single_device_config(feeders=1,agents_per_feeder=agents_per_feeder,**settings)
     base_scale = .012*100000/agents_per_feeder
     with np.load(str(files('sageflex.data').joinpath('networks/ieee8500/network.npz'))) as archive:
         placement = archive['placement'].copy(); names = archive['node_names']
@@ -72,9 +45,9 @@ def independent_device_config(*,feeders=120,agents_per_feeder=8500,fleet_seed=42
         for control,position in zip(devices,global_positions,strict=True):
             fleet.append(dict(agent_name=f'agent_{len(fleet)}',
                               devices=[dict(control,net_index=int(position))]))
-    config.update(agent_configs=fleet,
-        network_name='ieee8500' if feeders==1 else f'ieee8500_multi_{feeders}',
-        run_name=f'cs4_independent_f{feeders}_n{len(fleet)}_fleet{fleet_seed}')
+    config = single_device_config(feeders=feeders, agents_per_feeder=agents_per_feeder,
+                                  agent_configs=fleet, **settings)
+    config['run_name'] = f'cs4_independent_f{feeders}_n{len(fleet)}_fleet{fleet_seed}'
     return config
 
 
