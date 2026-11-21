@@ -20,7 +20,40 @@ electricity networks, with verified time-series data. Its built-in environments
 support home energy management, distribution networks, and coupled
 transmission-distribution studies.
 
-### Trained policy dispatch
+## Train a million agents on a million-node network
+
+**1,020,000 independent policies · 1,024,206 electrical nodes · 2 H100 GPUs**
+
+SAGEflex trained GradMAP across **120 connected IEEE8500 feeders**, with a
+separate policy for every battery, heat pump and generator: **165.24 million
+trainable parameters**. The run completed **400 fresh updates and 6,400
+episodes** on two NVIDIA H100 NVL GPUs (94 GB each).
+
+Four complete environments run in parallel; gradient accumulation gives an
+effective batch of 16 episodes. Each environment retains all agents and the
+full network. GPUs partition environments, not agents or network nodes.
+
+![120 IEEE8500 feeders connected to a shared high-voltage bus, with a zoomed view of one feeder and its device placements](docs/_static/gallery/million_agents_topology.png)
+
+*Paper Figure 11. The feeders share one high-voltage bus. Rings are a drawing
+layout, not electrical connections. Network geometry repeats; device capacities,
+battery curves and placements are sampled independently for each feeder.*
+
+![Million-agent GradMAP training: cost relative to the naive controller, voltage violations and terminal-state violations against episodes and wall time](docs/_static/gallery/million_agents_training.png)
+
+*Paper Figure 12. Raw training batches, without smoothing. Negative cost
+differences favor GradMAP over the matched naive controller. The time axis
+includes data reads and learner updates, but excludes initialization,
+compilation and checkpoint writes.*
+
+On all 31 held-out days, mean daily cost was **12.72% lower** and aggregate
+normalized constraint violation **87.85% lower** than the naive controller.
+This is one training seed on repeated network geometry; some device and
+terminal violations remain.
+[Measurement details and figure sources](docs/_static/gallery/million_agents.json)
+· [Multi-GPU experiments](benchmarks/multi_gpu/README.md).
+
+## Trained policy dispatch
 
 GradMAP on held-out profiles. Network examples use cuDSS; HEMS has no
 power-flow solver. These single-seed examples illustrate dispatch, not safety

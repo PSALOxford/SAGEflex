@@ -1,0 +1,68 @@
+{
+  "description": "README exports of paper Figures 11 and 12, using completed CS4 independent-fleet ARC job 9432180, attempt-02.",
+  "training": {
+    "source_revision": "c78a65a5",
+    "algorithm": "GradMAP with primal-dual updates",
+    "seed": 42,
+    "feeders": 120,
+    "network_template": "IEEE8500",
+    "electrical_nodes": 1024206,
+    "buses": 584882,
+    "agents": 1020000,
+    "policy_parameters": 165240000,
+    "parameter_sharing": false,
+    "gpu": "2 x NVIDIA H100 NVL, 94 GB each",
+    "cpu": "Intel Xeon Gold 5418Y",
+    "python": "3.12.12",
+    "jax": "0.11.1",
+    "jaxlib": "0.11.1",
+    "spineax": "0.0.5",
+    "power_flow": "implicit_zbus",
+    "linear_solver": "spineax_cudss",
+    "global_parallel_environments": 4,
+    "episode_batch_size": 16,
+    "fresh_updates": 400,
+    "proximal_updates_per_fresh_update": 80,
+    "sampled_episodes": 6400,
+    "training_days": 365,
+    "steps_per_episode": 96,
+    "dt_hours": 0.25,
+    "recorded_training_workflow_seconds": 35190.353103081,
+    "training_plot_time": "Cumulative measured data-read and learner-update time, excluding initialization, compilation and checkpoint writes.",
+    "training_plot_smoothing": "None; each fresh batch is shown.",
+    "cost_difference": "GradMAP minus naive, with matching episode IDs and physical random keys.",
+    "policy_sha256": "4d9574895f56380fd5869dfefa01d490bee425f773d2486b3782a8c1f0af6a95",
+    "dataset_sha256": "48d75871d0b1e3b1ea70719851d73be03b9d5f7fbb0e91a8fd9c17959f2af8f0"
+  },
+  "evaluation": {
+    "source_revision": "eecbddeecb3a0ae0db7923494375c397aad8c563",
+    "gpu": "NVIDIA RTX PRO 5000 Blackwell",
+    "cpu": "AMD EPYC 7453",
+    "linear_solver": "native_lu",
+    "held_out_days": 31,
+    "reset": "Nominal independent reset for each day; deterministic actions.",
+    "naive_controller": "Zero normalized commands with full device dynamics, not an optimized controller.",
+    "daily_cost_GBP": {"naive": 886417.5479474837, "gradmap": 773672.2983712843},
+    "aggregate_normalized_violation": {"naive": 0.36718382414865997, "gradmap": 0.04462680904287063},
+    "cost_reduction_percent": 12.71920325102579,
+    "aggregate_violation_reduction_percent": 87.846194165459,
+    "metric_definition": "Mean episode sums over 96 steps; the aggregate follows the public evaluator's ordered sum of normalized constraint magnitudes, not violation frequencies.",
+    "scope": "One training seed and repeated network geometry. Device capacities, six battery-curve coefficients and placements are independently sampled per feeder; household source assignments and weather remain shared. Some device and terminal violations remain. Training and evaluation used different solvers and source revisions; this is not a solver timing comparison."
+  },
+  "sources": {
+    "metrics": "benchmarks/multi_gpu/arc_independent180_paper/paper_metrics.json",
+    "metrics_sha256": "70133d32934af6fb1fb570f0847a554cd5262ff0acedb5191c19b26a3717c657",
+    "topology_pdf": "sageflex-paper/figures/cs4-arc/ieee8500_120_concentric.pdf",
+    "topology_pdf_sha256": "4c74611d250b447746d0a26511cf14071d8ca26c03fa381b3358058df7fb2909",
+    "training_pdf": "sageflex-paper/figures/cs4-arc/arc_gradmap_training.pdf",
+    "training_pdf_sha256": "aed261b69fc3b382b09518084daf7428afc7c0963f1967e040de6f142331f467"
+  },
+  "exports": {
+    "million_agents_topology.png": {"sha256": "4862096c9fee34c838f5912ca9ca244cabcfae98222adbf9165549af253e3977", "width": 1681, "height": 2200},
+    "million_agents_training.png": {"sha256": "5a89c143c9e3974ee0ec8e5203f0e8605c68748fce23d455a454b272a4daa3f7", "width": 1800, "height": 1506}
+  },
+  "export_commands": [
+    "pdftoppm -singlefile -scale-to 2200 -png sageflex-paper/figures/cs4-arc/ieee8500_120_concentric.pdf docs/_static/gallery/million_agents_topology",
+    "pdftoppm -singlefile -scale-to 1800 -png sageflex-paper/figures/cs4-arc/arc_gradmap_training.pdf docs/_static/gallery/million_agents_training"
+  ]
+}
