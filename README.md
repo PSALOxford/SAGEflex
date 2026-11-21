@@ -53,11 +53,7 @@ terminal violations remain.
 [Measurement details and figure sources](docs/_static/gallery/million_agents.json)
 · [Multi-GPU experiments](benchmarks/multi_gpu/README.md).
 
-## Trained policy dispatch
-
-GradMAP on held-out profiles. Network examples use cuDSS; HEMS has no
-power-flow solver. These single-seed examples illustrate dispatch, not safety
-or algorithm superiority. [Configs, commands, and measurements](docs/reproducibility/policy-gallery.md).
+## GIF Illustration
 
 | HEMS · 3 agents | IEEE13 · 10 agents |
 | --- | --- |
