@@ -64,16 +64,17 @@ check. This is a solver outcome, not proof that the operating point is
 physically infeasible. SAGEflex does not change load scale or controls to
 make the solve appear successful.
 
-The existing solver options apply. Prefer `implicit_zbus` with `sparsax_klu`
-on CPU or `spineax_cudss` on CUDA 13 to avoid storing the roughly 1.17 GB
-dense complex128 inverse. `explicit_zbus` builds that inverse on the host;
-its implicit and 20-step unrolled derivative paths remain available. This
+With `implicit_zbus`, `native_lu` uses sparse JAX factors. Other sparse
+direct options include `sparsax_klu` on CPU and `spineax_cudss` on CUDA 13.
+`explicit_zbus` builds the roughly 1.17 GB dense complex128 inverse on the
+host and supports implicit and 20-step unrolled derivatives. This
 model starts from its no-load voltage and allows at most 200 fixed-point
 iterations, as in GradMA. Its status residual is the maximum of the pu
 voltage change and row-wise relative KCL residual, both with tolerance 1e-8.
-The implicit derivative uses the same fixed-point equation. Native adjoints
-use the approximate policy described below. Sparse direct adjoints retain
-forward-convergence and finite-value checks, without a posterior residual gate.
+The implicit derivative uses the converged Z-bus root. The iterative native
+adjoints use the approximate policy described below. Native LU solves the
+complete physical KCL adjoint. The implicit differentiation boundary checks
+forward convergence and finite values.
 
 Use a sparse direct solver for this case. In bounded local probes at the
 reference load, native sparse-Y BiCGSTAB did not converge and native sparse-Y
@@ -355,14 +356,19 @@ empty rows. The earlier sparse-Y path used unregularized Y. The active
 coefficients are unchanged in float64 for the tested missing-phase models;
 this is not an adaptive regularization or support for arbitrary islands.
 KLU solves complex forward Y through its equivalent sparse real block matrix.
-`native_lu` partitions the conductor graph at construction. Pivoted local
-factorizations give sparse maps for eliminating and recovering the interior
-voltages. It reuses these maps and the separator factors for each right-hand
-side with that admittance. Different loads and voltages can share these
-factors. Changes to line parameters, taps or shunts require rebuilding the
-admittance factors. The forward and transpose substitutions check each
-original complex equation. A rejected member uses wider row pivots on the
-original matrix. A small dense separator uses pivoted LU directly.
+`native_lu` partitions the conductor graph at construction. JAX factors
+the fixed admittance and reuses the factors across right-hand sides. When
+removing junctions exposes components with identical coefficients and identical
+couplings in both directions, the solver computes the junction voltages from
+their normalized mean load. It then solves each component with its own load.
+Other components keep their own coefficients. Changes to line parameters,
+taps or shunts require rebuilding the factors.
+
+The forward and ordinary transpose solves check reconstructed voltages against
+each original complex equation. For grouped components, a failed check triggers
+a residual correction and a second check. A member that still fails uses
+row pivoting on the full physical matrix. Python and SciPy prepare the sparse
+indices and orderings. Numerical factorization and substitution use JAX.
 
 All three direct backends solve the **complete distribution adjoint matrix**.
 At the converged voltage,
@@ -374,19 +380,27 @@ J_{\mathrm{KCL}}^{\mathsf T}\mu=g,
 ```
 
 where `C` is the real load-current Jacobian and `g` is the voltage cotangent.
-Only sparse entries are assembled. ABC-slot models use this KCL adjoint
-directly. Compact IEEE8500 retains its original fixed-point residual and
-checks: its adjoint is recovered as `lambda = g + C.T @ mu`. This equals
-`Y_real.T @ mu` but avoids cancellation between large terms. NaN clearing
-applies to `lambda`, not to `mu` before this coordinate conversion.
+ABC-slot models and compact native LU use the physical KCL residual directly.
+Compact KLU and cuDSS express the same derivative in fixed-point coordinates
+as `lambda = g + C.T @ mu`. This form avoids cancellation in `Y_real.T @ mu`.
 
-CPU KLU and native LU apply one step of linear iterative refinement using
-the same complete Jacobian. Native LU reuses each operating point's numerical
-Schur factors for the adjoint and correction. cuDSS
-analyzes a new batch layout once, then refactorizes the complete matrix with
-the current operating-point coefficients on each reverse call.
-No adjoint Jacobian is assembled or factored by an ordinary forward call.
-These paths have no extra configuration switch or split-solve fallback.
+Native LU finds independent conductor domains coupled through a small set of
+junctions in the admittance graph. Domains with the same directed sparsity
+share symbolic indices. Each domain uses its own admittance coefficients,
+load derivatives and right-hand side. JAX factors the interior Jacobian once
+and solves for its right-hand side and the columns coupling it to the
+junction adjoints. A dense Schur complement gives the junction adjoints.
+Each tile gathers its own local
+currents and right-hand sides from the physical arrays. This bounds temporary
+storage while keeping each interior factorization available for all port
+right-hand sides. The solver checks every original
+equation, refines an inaccurate solution and uses full row pivoting when
+needed. Other topologies use the sparse bus-block LU and its row-pivot check.
+KLU and the bus-block path apply one linear residual correction. cuDSS uses
+its sparse numerical refactorization at each operating point. The reverse
+rule assembles the operating-point Jacobian on demand. Ordinary forward
+calls use the fixed-admittance solver. The compact feeder prepares sparse row
+coordinates at construction for KCL residuals and line-current measurements.
 
 The cuDSS cache holds the latest numerical factor ID and batch size in a
 two-integer JAX Ref, outside physical state and checkpoints. A batch-layout

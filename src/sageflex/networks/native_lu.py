@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import cached_property
 
 import jax
 import jax.numpy as jnp
@@ -77,9 +78,9 @@ class _PivotTree:
             max_height = max(max_height, pivot_limit + h - p)
             index += buses
             start += panel.entries.size
-        descriptors = tuple(np.asarray(x, np.int32) for x in (starts, offsets, heights, pivots, trailing))
-        return cls(np.concatenate([panel.entries.ravel() for panel in panels]), *descriptors,
-                   variables, boundary, max_height)
+        return cls(np.concatenate([panel.entries.ravel() for panel in panels]),
+                   np.asarray(starts, np.int32), np.asarray(offsets, np.int32), np.asarray(heights, np.int32),
+                   np.asarray(pivots, np.int32), np.asarray(trailing, np.int32), variables, boundary, max_height)
 
 
 def _front_tree(groups, row_columns):
@@ -136,16 +137,88 @@ def _bucket_size(size):
     return 1 << (int(size) - 1).bit_length() if size else 0
 
 
+def _pivot_panels(rows, columns, variable_buses, row_offsets):
+    """Assemble independent fronts in elimination-tree order."""
+    n = len(variable_buses)
+    nnz = len(columns)
+    row_columns = [columns[row_offsets[i]:row_offsets[i+1]] for i in range(n)]
+    groups = _voltage_groups(rows, columns, variable_buses)
+    bus_fronts = _front_tree(groups, row_columns)
+    # Merge neighboring bus fronts so independent small subtrees can run
+    # as dense panels. Keep a PV/PQ bus in one panel.
+    for index, front in enumerate(bus_fronts):
+        for child in sorted(front.children, key=lambda j: -bus_fronts[j].level):
+            if len(groups[index]) + len(groups[child]) <= 32:
+                groups[index] = np.concatenate((groups[child], groups[index]))
+                groups[child] = np.empty(0, np.int32)
+    fronts = _front_tree([group for group in groups if len(group)], row_columns)
+
+    buckets = defaultdict(list)
+    for index, front in enumerate(fronts):
+        pivots = len(front.variables)
+        key = (front.level, _bucket_size(pivots),
+               _bucket_size(front.row_count - pivots), _bucket_size(len(front.boundary)))
+        buckets[key].append(index)
+
+    zero, one = nnz + n, nnz + n + 1
+    offset = one + 1
+    contributions = {}
+    panels = []
+    for (_, pivots, remaining, boundary_size), indices in sorted(buckets.items()):
+        height = pivots + remaining
+        width = pivots + boundary_size + 1
+        entries = np.full((len(indices), height, width), zero, np.int32)
+        variables = np.full((len(indices), pivots), n, np.int32)
+        boundary = np.full((len(indices), boundary_size), n, np.int32)
+        for slot, index in enumerate(indices):
+            front = fronts[index]
+            k, q = len(front.variables), len(front.boundary)
+            variables[slot, :k] = front.variables
+            boundary[slot, :q] = front.boundary
+            column = dict(zip(front.variables, range(k)))
+            column.update(zip(front.boundary, range(pivots, pivots + q)))
+            # Insert identity pivots in the private workspace for smaller
+            # panels. Real uneliminated rows then always start at 'pivots'.
+            padding = np.arange(k, pivots)
+            entries[slot, padding, padding] = one
+            physical_row = np.r_[np.arange(k), np.arange(pivots, pivots + front.row_count - k)]
+            for r, original in enumerate(front.rows):
+                destinations = [column[c] for c in row_columns[original]]
+                entries[slot, physical_row[r], destinations] = np.arange(row_offsets[original], row_offsets[original+1])
+                entries[slot, physical_row[r], -1] = nnz + original
+            filled = len(front.rows)
+            for child in front.children:
+                block = contributions.pop(child)
+                child_columns = [column[c] for c in fronts[child].boundary] + [width - 1]
+                target_rows = physical_row[filled:filled + len(block)]
+                entries[slot][np.ix_(target_rows, child_columns)] = block
+                filled += len(block)
+            start = offset + (slot * height + pivots) * (boundary_size + 1)
+            contribution_rows = front.row_count - k
+            contributions[index] = (start
+                + np.arange(contribution_rows, dtype=np.int32)[:, None] * (boundary_size + 1)
+                + np.r_[np.arange(q, dtype=np.int32), np.int32(boundary_size)][None, :])
+        panels.append(_Panel(entries, variables, boundary, offset))
+        offset += len(indices) * height * (boundary_size + 1)
+    return panels, offset
+
+
+def _eliminate_columns(factors, permuted):
+    """Solve the pivot equations and pass the remaining rows to their parent."""
+    pivots = factors.shape[-1]
+    diagonal = factors[..., :pivots, :]
+    upper_rhs = jax.lax.linalg.triangular_solve(
+        diagonal, permuted[..., :pivots, :], left_side=True, lower=True, unit_diagonal=True)
+    contribution = permuted[..., pivots:, :] - factors[..., pivots:, :] @ upper_rhs
+    weights = jax.lax.linalg.triangular_solve(diagonal, upper_rhs, left_side=True)
+    return weights, contribution
+
+
 def _pivot_front(front, pivot_count):
     """Eliminate pivot columns with partial row pivoting and carry the RHS."""
     factors, _, permutation = jax.lax.linalg.lu(front[..., :pivot_count])
     right = jnp.take_along_axis(front[..., pivot_count:], permutation[..., None], axis=-2)
-    diagonal = factors[..., :pivot_count, :]
-    upper_rhs = jax.lax.linalg.triangular_solve(
-        diagonal, right[..., :pivot_count, :], left_side=True, lower=True, unit_diagonal=True,
-    )
-    contribution = right[..., pivot_count:, :] - factors[..., pivot_count:, :] @ upper_rhs
-    weights = jax.lax.linalg.triangular_solve(diagonal, upper_rhs, left_side=True)
+    weights, contribution = _eliminate_columns(factors, right)
     return jnp.concatenate((weights, contribution), axis=-2)
 
 
@@ -156,18 +229,21 @@ class SparseLU:
     tree: _PivotTree | None
     dimension: int
     workspace_size: int
-    bus_schur: BusSchur
+    variable_buses: np.ndarray
     rows: np.ndarray
     columns: np.ndarray
     row_groups: tuple[tuple[np.ndarray, np.ndarray], ...]
 
+    @cached_property
+    def bus_schur(self):
+        # Fixed-Y recovery uses only the wider pivot tree.
+        return BusSchur.from_pattern(self.rows, self.columns, self.variable_buses)
+
     @classmethod
     def from_pattern(cls, rows, columns, variable_buses):
         n = len(variable_buses)
-        nnz = len(columns)
-        bus_schur = BusSchur.from_pattern(rows, columns, variable_buses)
-        if not bus_schur.layers:
-            return cls(None, n, 0, bus_schur, rows, columns, ())
+        if n <= BusSchur.dense_limit:
+            return cls(None, n, 0, variable_buses, rows, columns, ())
         row_lengths = np.bincount(rows, minlength=n)
         row_offsets = np.r_[np.int32(0), np.cumsum(row_lengths, dtype=np.int32)]
         # Equal-length CSR rows share one reduction shape for the error check.
@@ -176,66 +252,8 @@ class SparseLU:
             equations = np.flatnonzero(row_lengths == length).astype(np.int32)
             entries = row_offsets[equations, None] + np.arange(length, dtype=np.int32)
             row_groups.append((equations, entries))
-        row_columns = [columns[row_offsets[i]:row_offsets[i+1]] for i in range(n)]
-        groups = _voltage_groups(rows, columns, variable_buses)
-        bus_fronts = _front_tree(groups, row_columns)
-        # Merge neighboring bus fronts so independent small subtrees can run
-        # as dense panels. Keep a PV/PQ bus in one panel.
-        for index, front in enumerate(bus_fronts):
-            for child in sorted(front.children, key=lambda j: -bus_fronts[j].level):
-                if len(groups[index]) + len(groups[child]) <= 32:
-                    groups[index] = np.concatenate((groups[child], groups[index]))
-                    groups[child] = np.empty(0, np.int32)
-        fronts = _front_tree([group for group in groups if len(group)], row_columns)
-
-        buckets = defaultdict(list)
-        for index, front in enumerate(fronts):
-            pivots = len(front.variables)
-            key = (front.level, _bucket_size(pivots),
-                   _bucket_size(front.row_count - pivots), _bucket_size(len(front.boundary)))
-            buckets[key].append(index)
-
-        zero, one = nnz + n, nnz + n + 1
-        offset = one + 1
-        contributions = {}
-        panels = []
-        for (_, pivots, remaining, boundary_size), indices in sorted(buckets.items()):
-            height = pivots + remaining
-            width = pivots + boundary_size + 1
-            entries = np.full((len(indices), height, width), zero, np.int32)
-            variables = np.full((len(indices), pivots), n, np.int32)
-            boundary = np.full((len(indices), boundary_size), n, np.int32)
-            for slot, index in enumerate(indices):
-                front = fronts[index]
-                k, q = len(front.variables), len(front.boundary)
-                variables[slot, :k] = front.variables
-                boundary[slot, :q] = front.boundary
-                column = dict(zip(front.variables, range(k)))
-                column.update(zip(front.boundary, range(pivots, pivots + q)))
-                # Insert identity pivots in the private workspace for smaller
-                # panels. Real uneliminated rows then always start at 'pivots'.
-                padding = np.arange(k, pivots)
-                entries[slot, padding, padding] = one
-                physical_row = np.r_[np.arange(k), np.arange(pivots, pivots + front.row_count - k)]
-                for r, original in enumerate(front.rows):
-                    destinations = [column[c] for c in row_columns[original]]
-                    entries[slot, physical_row[r], destinations] = np.arange(row_offsets[original], row_offsets[original+1])
-                    entries[slot, physical_row[r], -1] = nnz + original
-                filled = len(front.rows)
-                for child in front.children:
-                    block = contributions.pop(child)
-                    child_columns = [column[c] for c in fronts[child].boundary] + [width - 1]
-                    target_rows = physical_row[filled:filled + len(block)]
-                    entries[slot][np.ix_(target_rows, child_columns)] = block
-                    filled += len(block)
-                start = offset + (slot * height + pivots) * (boundary_size + 1)
-                contribution_rows = front.row_count - k
-                contributions[index] = (start
-                    + np.arange(contribution_rows, dtype=np.int32)[:, None] * (boundary_size + 1)
-                    + np.r_[np.arange(q, dtype=np.int32), np.int32(boundary_size)][None, :])
-            panels.append(_Panel(entries, variables, boundary, offset))
-            offset += len(indices) * height * (boundary_size + 1)
-        return cls(_PivotTree.pack(panels, n), n, offset, bus_schur, rows, columns, tuple(row_groups))
+        panels, offset = _pivot_panels(rows, columns, variable_buses, row_offsets)
+        return cls(_PivotTree.pack(panels, n), n, offset, variable_buses, rows, columns, tuple(row_groups))
 
     def _checked_solution(self, coefficients, rhs, estimate):
         """Use wider row pivots when a bus-block solution fails any original equation."""
