@@ -373,9 +373,25 @@ their normalized mean load. It then solves each component with its own load.
 Other components keep their own coefficients. Changes to line parameters,
 taps or shunts require rebuilding the factors.
 
+For small interior blocks, JAX selects the substitution operation when it
+traces a solve. The choice uses the block dimensions and the number of
+independent right-hand sides across mapped batch axes. A small workload uses
+an elementwise product and reduction. A larger workload uses matrix
+multiplication with the same factors. Each environment supplies its own load
+and voltage iterate.
+
+The default partition targets 32 interior conductors. During substitution a
+stage with more than 32 domains connected to the separator uses matrix
+multiplication. For smaller stages, a grouped factor with up to 8,192
+entries can use a reduction if the total number of entries in the stage's
+inverse and transfer factors times the mapped batch width is at most
+1,572,864. These empirical cutoffs govern execution time. The selected
+operation uses the same complex factors and the same physical row check.
+The crossover in elapsed time can vary with the device and factor shapes.
+
 The forward and ordinary transpose solves check reconstructed voltages against
-each original complex equation. For grouped components, a failed check triggers
-a residual correction and a second check. A member that still fails uses
+each original complex equation. A failed check triggers one residual correction
+and a second check for that right-hand side. A member that still fails uses
 row pivoting on the full physical matrix. Python and SciPy prepare the sparse
 indices and orderings. Numerical factorization and substitution use JAX.
 

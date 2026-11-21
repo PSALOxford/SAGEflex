@@ -37,6 +37,28 @@ def test_sparse_complex_solve_and_transpose_with_independent_rhs(diagonal):
         np.testing.assert_allclose(transpose, reference.solve(rhs.T, trans="T").T, atol=2e-10, rtol=2e-10)
 
 
+def test_scaled_feeder_transpose_checks_each_equation_for_each_load():
+    with jax.enable_x64(True):
+        rng = np.random.default_rng(3)
+        n = 33
+        feeder = sparse.diags([-.31 + .16j, 1.1 + .21j, .18 + .29j], [-1, 0, 1], shape=(n, n))
+        row_scale = sparse.diags(10. ** rng.uniform(-3, 3, n))
+        column_scale = sparse.diags(10. ** rng.uniform(-3, 3, n))
+        admittance = (row_scale @ feeder @ column_scale).tocsr()
+        voltage = rng.standard_normal((2, n)) + 1j * rng.standard_normal((2, n))
+        # Zero voltages in the second solution expose row errors hidden by a global norm.
+        voltage[1, :n // 2] = 0
+        transpose = admittance.T.tocsr()
+        rhs = (transpose @ voltage.T).T
+        solve = factor_admittance(admittance, domain_size=4, core_size=5)
+        solve_transpose = jax.linear_transpose(solve, jnp.zeros(n, dtype=jnp.complex128))
+        solution, = jax.jit(jax.vmap(solve_transpose))(rhs)
+        x = np.asarray(solution).T
+        residual = np.abs(rhs.T - transpose @ x)
+        scale = np.abs(rhs.T) + abs(transpose) @ np.abs(x)
+        assert np.all(residual <= 1e-11 * scale)
+
+
 def test_irregular_admittance_with_mixed_pivots_and_permuted_conductors():
     # A lightly grounded ring needs delayed pivots. The attached unequal
     # branches have stable interiors and different complex coefficients.
@@ -72,6 +94,34 @@ def test_irregular_admittance_with_mixed_pivots_and_permuted_conductors():
         np.testing.assert_allclose(voltage, reference.solve(columns).T.reshape(loads.shape), rtol=1e-10, atol=1e-10)
         np.testing.assert_allclose(transpose, reference.solve(columns, trans='T').T.reshape(loads.shape),
                                    rtol=1e-10, atol=1e-10)
+
+
+def test_wide_nested_feeder_batch_solves_independent_loads_and_cotangents():
+    with jax.enable_x64(True):
+        rng = np.random.default_rng(907)
+        n = 193
+        y = sparse.diags([-.4 + .2j, 2.5 + .1j * rng.normal(size=n), .12 - .35j],
+                         [-1, 0, 1], shape=(n, n), format="csr")
+        permutation = rng.permutation(n)
+        y = y[permutation][:, permutation]
+        solve = jax.vmap(jax.vmap(factor_admittance(y, domain_size=16, core_size=32)))
+        shape = (16, 32, n)
+        loads = rng.normal(size=shape) + 1j * rng.normal(size=shape)
+        cotangents = rng.normal(size=shape) + 1j * rng.normal(size=shape)
+        loads[0, 0] = 0
+
+        @jax.jit
+        def forward_and_reverse(rhs, cotangent):
+            voltage, pullback = jax.vjp(solve, rhs)
+            return voltage, pullback(cotangent)[0]
+
+        voltage, adjoint = forward_and_reverse(loads, cotangents)
+        reference = splu(y.tocsc())
+        for matrix, rhs, answer, trans in ((y, loads, voltage, "N"), (y.T, cotangents, adjoint, "T")):
+            columns = rhs.reshape(-1, n).T
+            x = np.asarray(answer).reshape(-1, n).T
+            np.testing.assert_allclose(x, reference.solve(columns, trans=trans), rtol=1e-11, atol=1e-12)
+            assert np.all(np.abs(columns - matrix @ x) <= 1e-11 * (np.abs(columns) + abs(matrix) @ np.abs(x)))
 
 
 def test_reused_adjoint_factors_check_the_second_rhs_at_each_operating_point():

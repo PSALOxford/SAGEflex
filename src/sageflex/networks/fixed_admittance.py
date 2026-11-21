@@ -9,7 +9,9 @@ reverse order for the ordinary complex transpose used by JAX.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import partial
+from math import prod
 from typing import NamedTuple
 
 import jax
@@ -124,8 +126,36 @@ class _DomainFactors(NamedTuple):
     left: jax.Array
 
 
-def _block_product(matrix, vector):
+def _block_matvec(matrix, vector):
     return (matrix @ vector[..., None])[..., 0]
+
+
+def _stage_product(domains, coupled_domains):
+    """Choose the contraction from the work across independent right-hand sides."""
+    if coupled_domains > 32:
+        return _block_matvec
+    entries_per_rhs = sum(d.inverse.size + d.left.size + d.right.size for d in domains)
+
+    @jax.custom_batching.custom_vmap
+    def multiply(matrix, rhs):
+        # Small reductions can fuse with the gathers. A shared-factor dot avoids
+        # expanding every block over all right-hand sides at larger widths.
+        if prod(rhs.shape[:-2]) * entries_per_rhs <= 3 * 2**19:
+            return jnp.sum(matrix * rhs[..., None, :], axis=-1)
+        return jnp.einsum("gij,...gj->...gi", matrix, rhs)
+
+    @multiply.def_vmap
+    def multiply_batch(_size, mapped, matrix, rhs):
+        matrix_mapped, rhs_mapped = mapped
+        if matrix_mapped:
+            return jax.vmap(_block_matvec, in_axes=(0, 0 if rhs_mapped else None))(matrix, rhs), True
+        # Recursion exposes all mapped RHS axes, including nested vmaps.
+        return multiply(matrix, rhs), rhs_mapped
+
+    def product(matrix, rhs):
+        return multiply(matrix, rhs) if matrix.size <= 8192 else _block_matvec(matrix, rhs)
+
+    return product
 
 
 def _packed_positions(groups, dimension):
@@ -162,6 +192,7 @@ class _AdmittanceStage(NamedTuple):
     boundary_groups: tuple[np.ndarray, ...]
     boundary_order: np.ndarray
     voltage_slots: np.ndarray
+    product: Callable[[jax.Array, jax.Array], jax.Array]
 
     def reduce(self, rhs, transpose):
         # Padded nodes and boundary entries refer to the trailing zero.
@@ -172,8 +203,8 @@ class _AdmittanceStage(NamedTuple):
             load = padded[domain.nodes]
             inverse = domain.inverse.swapaxes(-1, -2) if transpose else domain.inverse
             outgoing = domain.right.swapaxes(-1, -2) if transpose else domain.left
-            local.append(_block_product(inverse, load))
-            contributions.append(_block_product(outgoing, load).ravel())
+            local.append(self.product(inverse, load))
+            contributions.append(self.product(outgoing, load).ravel())
         if self.boundary_groups:
             terms = jnp.pad(jnp.concatenate(contributions), (0, 1))
             sums = jnp.concatenate([jnp.sum(terms[rows], axis=1) for rows in self.boundary_groups])
@@ -185,9 +216,16 @@ class _AdmittanceStage(NamedTuple):
         padded = jnp.pad(boundary_voltage, (0, 1))
         for domain, interior in zip(self.domains, local, strict=True):
             incoming = domain.left.swapaxes(-1, -2) if transpose else domain.right
-            inside = interior - _block_product(incoming, padded[domain.boundary])
+            inside = interior - self.product(incoming, padded[domain.boundary])
             voltage.append(inside.ravel())
         return jnp.concatenate(voltage)[self.voltage_slots]
+
+
+def _inverse_amplification(matrix, inverse):
+    """Bound cancellation when applying an inverse and its ordinary transpose."""
+    absolute, absolute_inverse = jnp.abs(matrix), jnp.abs(inverse)
+    return jnp.maximum(jnp.max(absolute @ absolute_inverse, axis=(-2, -1)),
+                       jnp.max(absolute_inverse @ absolute, axis=(-2, -1)))
 
 
 @jax.jit
@@ -198,9 +236,7 @@ def _factor_domains(diagonal, right, left):
     inverse = jsl.lu_solve(factors, identity)
     right_weights = jsl.lu_solve(factors, right)
     left_weights = jsl.lu_solve(factors, left.swapaxes(-2, -1), trans=1).swapaxes(-2, -1)
-    absolute_matrix, absolute_inverse = jnp.abs(diagonal), jnp.abs(inverse)
-    amplification = jnp.maximum(jnp.max(absolute_matrix @ absolute_inverse, axis=(-2, -1)),
-                                jnp.max(absolute_inverse @ absolute_matrix, axis=(-2, -1)))
+    amplification = _inverse_amplification(diagonal, inverse)
     amplification = jnp.maximum(amplification, jnp.max(jnp.abs(right_weights), axis=(-2, -1)))
     amplification = jnp.maximum(amplification, jnp.max(jnp.abs(left_weights), axis=(-2, -1)))
     stable = amplification < 1. / np.sqrt(np.finfo(np.float64).eps)
@@ -243,10 +279,18 @@ def _stage(pattern, values, domains, separator, boundaries):
         border_width = 1 << (max(1, len(boundaries[index])) - 1).bit_length()
         groups.setdefault((width, border_width), []).append(index)
 
+    # Share one multiplication across rare tile shapes. Common shapes and
+    # wide interfaces keep their own sizes to bound the padded work.
+    packed_groups = {}
+    for (width, border_width), group in groups.items():
+        if len(group) < 8:
+            width, border_width = max(8, width), max(16, border_width)
+        packed_groups.setdefault((width, border_width), []).extend(group)
+
     delayed = []
     factors = []
     corrections = []
-    for (width, _), group in groups.items():
+    for (width, _), group in packed_groups.items():
         border = max(1, max(len(boundaries[i]) for i in group))
         interior = np.full((len(group), width), n, dtype=np.int32)
         interface = np.full((len(group), border), n, dtype=np.int32)
@@ -280,7 +324,9 @@ def _stage(pattern, values, domains, separator, boundaries):
     domains = tuple(f._replace(boundary=position[f.boundary]) for f in factors)
     rows, restore = _boundary_rows(domains, retained)
     voltage_slots = _packed_positions((separator, *(domain.nodes for domain in domains)), n)[:n]
-    stage = _AdmittanceStage(separator, domains, rows, restore, voltage_slots)
+    coupled_domains = sum(boundary.size > 0 for boundary in boundaries)
+    stage = _AdmittanceStage(separator, domains, rows, restore, voltage_slots,
+                             _stage_product(domains, coupled_domains))
     # Several domains can meet at the same separator entry.
     original = _coordinates(pattern[separator][:, separator].tocsr())
     original_slots = (_entry_slots(keys, separator[original // retained], separator[original % retained], n)
@@ -517,8 +563,6 @@ def factor_admittance(matrix, *, domain_size=32, core_size=96):
             return x
         full_pivot = wide[direction]
         certify, residual = equations[direction]
-        if repeated is None:
-            return apply_row_pivots(full_pivot, (rhs,), x, ~certify(rhs, x))
         def correct(b, estimate):
             refined = estimate + direct[direction](residual(b, estimate))
             return jax.lax.cond(certify(b, refined), lambda: refined, lambda: full_pivot(b))
@@ -544,10 +588,17 @@ def _factor_partition(matrix, domain_size, core_size, *, prepare_recovery=True):
         stages.append(stage)
         pattern, values = reduced, next_values
     n = pattern.shape[0]
+    core_inverse = None
     if n and wide_core is None:
         keys = _coordinates(pattern)
         core = jnp.zeros((n, n), values.dtype).at[keys // n, keys % n].set(values)
         factors = jsl.lu_factor(core)
+        if stages and n <= core_size:
+            # Apply a small, well-conditioned Schur block to all later RHS
+            # in one product. Keep the pivoted solve for sensitive cores.
+            inverse = jsl.lu_solve(factors, jnp.eye(n, dtype=values.dtype))
+            if float(_inverse_amplification(core, inverse)) < 1 / np.sqrt(np.finfo(np.float64).eps):
+                core_inverse = inverse
 
     def substitute(rhs, transpose):
         local = []
@@ -556,6 +607,8 @@ def _factor_partition(matrix, domain_size, core_size, *, prepare_recovery=True):
             local.append(interior)
         if wide_core is not None:
             x = wide_core[int(transpose)](rhs)
+        elif core_inverse is not None:
+            x = (core_inverse.T if transpose else core_inverse) @ rhs
         else:
             x = jsl.lu_solve(factors, rhs, trans=int(transpose)) if n else rhs
         for stage, interior in zip(reversed(stages), reversed(local), strict=True):
@@ -599,6 +652,11 @@ def _backward_error(matrix):
 
     widths = np.asarray([1 << (max(1, int(n)) - 1).bit_length() for n in lengths])
     exact_rows, _ = group_checks(lengths)
+    # A single gather checks short rows together when the padded layout
+    # fits within three times the original sparse storage. Hubs keep separate tiles.
+    max_width = int(lengths.max())
+    if matrix.shape[0] * max_width <= 3 * matrix.nnz:
+        widths = np.full_like(lengths, max_width)
     tiled_rows, residual = group_checks(widths)
 
     def certify(rhs, voltage):
