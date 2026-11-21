@@ -57,7 +57,7 @@ def plot_worker_scaling(cpu_records, gpu_records, output):
                     label = f"{ratio:,.0f}" if ratio >= 100 else f"{ratio:.1f}"
                     axis.text(0.97, 0.57 - index * 0.09, f"GPU/CPU{workers}: {label}×",
                               transform=axis.transAxes, ha="right", fontsize=6.5,
-                              color=CPU_COLOURS[workers])
+                              color="#303030")
             axis.set_xscale("log")
             axis.set_yscale("log")
             axis.set_xlim(min(populations) / 1.1, max(populations) * 1.1)
@@ -71,7 +71,7 @@ def plot_worker_scaling(cpu_records, gpu_records, output):
             axis.tick_params(direction="out", length=3)
         axes[0].set_ylabel("Env steps / s")
         handles = [Line2D([], [], color=GPU_COLOUR, marker="D", markersize=3,
-                          label="SAGEflex: warm GPU1")]
+                          label="SAGEflex: warm GPU")]
         handles += [Line2D([], [], color=CPU_COLOURS[workers], marker=CPU_MARKERS[workers],
                            markersize=3, markerfacecolor="none" if workers == 100 else CPU_COLOURS[workers],
                            linestyle="--" if workers == 100 else "-",

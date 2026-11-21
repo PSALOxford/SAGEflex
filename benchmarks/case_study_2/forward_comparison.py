@@ -101,7 +101,7 @@ def appendix_tables(document):
              r"P/Q multipliers in $[0.8,1.2]$. $N$ is the number of nodes for distribution and",
              r"buses for transmission; $B$ is the number of scenarios. $W$ counts persistent",
              r"single-threaded CPU workers; at most $\min(W,B)$ chunks execute concurrently.",
-             "Times are medians of five complete-batch calls. External CPU timings include dispatch,",
+             "Time per instance is the median of five complete-batch calls divided by $B$. External CPU timings include dispatch,",
              "solving and voltage return; SAGEflex timings synchronize complete outputs with resident",
              "inputs and factor state, excluding compilation, warm-up and transfers.",
              r"SAGEflex uses \texttt{float64}/\texttt{complex128} solver arithmetic and",
@@ -130,7 +130,7 @@ def appendix_tables(document):
         if budgets:
             lines.extend(["Native direct rows that exceeded the process time budget show dashes",
                           "for unavailable measurements.", ""])
-    header = r"Network & $N$ & $B$ & Solver & Time (ms) & Speedup ($\times$) & Converged \\"
+    header = r"Network & $N$ & $B$ & Solver & ms/instance & Speedup ($\times$) & Converged \\"
     for kind, reference, family in (("distribution", "OpenDSS", "Distribution"),
                                      ("transmission", "pandapower", "Transmission")):
         label = f"app:cs2-{kind}-times"
@@ -149,7 +149,7 @@ def appendix_tables(document):
                       r"\begin{longtable}{" + columns + "}",
                       r"\caption{" + caption + r"}\label{" + label + r"}\\",
                       r"\toprule", header, r"\midrule", r"\endfirsthead",
-                      r"\multicolumn{7}{l}{\textit{" + family + " networks: " + reference + r" comparison continued}}\\",
+                      r"\multicolumn{7}{l}{\textit{" + r"Table~\ref{" + label + "} continued: " + kind + ", " + reference + r" comparison}}\\",
                       r"\toprule", header, r"\midrule", r"\endhead",
                       r"\midrule\multicolumn{7}{r}{\textit{Continued on next page}}\\",
                       r"\endfoot", r"\bottomrule", r"\endlastfoot"])
@@ -165,7 +165,7 @@ def appendix_tables(document):
                      f'{row["speedup"]:.2f}' + (r"$^*$" if row["cpu_model_unrecorded"] else ""))
             solver = (reference + f', $W={row["workers"]}$' if row["workers"] is not None
                       else row["solver"])
-            cells = identity + [solver, f'{1000 * row["seconds"]:.5g}' if row["seconds"] is not None else "--",
+            cells = identity + [solver, f'{1000 * row["seconds"] / row["batch_size"]:.5g}' if row["seconds"] is not None else "--",
                                 ratio, f'{row["converged_count"]}/{row["batch_size"]}'
                                 if row["converged_count"] is not None else "--"]
             lines.append(" & ".join(cells) + r" \\" + ("" if last else "*"))
@@ -175,67 +175,88 @@ def appendix_tables(document):
     return "\n".join(lines) + "\n"
 
 
-def forward_figures(document, output):
+def forward_figures(document, output, *, catalogue_only=False):
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
     from benchmarks.paper_style import STYLE, save_figure
 
-    plotted = [row for row in document["rows"] if row["option"] in ("reference_1", "reference_100", "cudss_gpu")]
-    colours = {1: "#9b5265", 100: "#b18462", None: "#448779"}
-    labels = {1: "OpenDSS/pandapower (W=1)", 100: "OpenDSS/pandapower (W=100)",
-              None: "SAGEflex (cuDSS GPU)"}
+    methods = [("reference_1", "External CPU: 1 worker", "#9b5265", "o"),
+               ("reference_100", "External CPU: 100 workers", "#b18462", "s"),
+               ("cudss_gpu", "SAGEflex cuDSS GPU", "#448779", "D")]
+    if document.get("includes_native_lu"):
+        methods.append(("native_direct_gpu", "SAGEflex JAX native direct GPU", "#326b9e", "^"))
+    plotted = [row for row in document["rows"] if row["option"] in {method[0] for method in methods}]
     with plt.rc_context(STYLE):
-        figure, axes = plt.subplots(1, 2, figsize=(5.5, 2.3), layout="constrained")
-        for column, (kind, reference) in enumerate((("distribution", "OpenDSS"), ("transmission", "pandapower"))):
-            axis = axes[column]
-            for workers, marker in ((1, "o"), (100, "s"), (None, "D")):
-                points = [row for row in plotted if row["kind"] == kind
-                          and row["workers"] == workers and row["batch_size"] == 100]
-                for row in points:
-                    axis.plot(row["nodes"], 1000 * row["seconds"], marker=marker, markersize=3.5,
-                              color=colours[workers], linestyle="none", markeredgewidth=.6,
-                              markerfacecolor=colours[workers] if row["speedup"] is not None else "none")
-            axis.set_xscale("log")
-            axis.set_yscale("log")
-            axis.set_xlabel("Number of nodes" if kind == "distribution" else "Number of buses")
-            axis.set_ylabel("Forward PF time (ms)")
-            axis.set_title(f"{reference} ({len(points)} networks)")
-            axis.text(0, 1.03, f"({chr(97 + column)})", transform=axis.transAxes, fontweight="bold")
-        handles = [Line2D([], [], color=colours[workers], marker=marker, linestyle="none",
-                          markersize=3.5, label=labels[workers])
-                   for workers, marker in ((1, "o"), (100, "s"), (None, "D"))]
-        figure.legend(handles=handles, ncol=3, loc="outside upper center", frameon=False,
+        figure, axes = plt.subplots(2, 2, figsize=(5.5, 4.6), sharex="col", layout="constrained")
+        for row_index, batch in enumerate((1, 100)):
+            for column, (kind, reference) in enumerate((("distribution", "OpenDSS"), ("transmission", "pandapower"))):
+                axis = axes[row_index, column]
+                for option, _, colour, marker in methods:
+                    points = [row for row in plotted if row["kind"] == kind
+                              and row["option"] == option and row["batch_size"] == batch
+                              and row["speedup"] is not None]
+                    ordered_points = sorted(points, key=lambda row: (row["nodes"], row["network"]))
+                    axis.plot([row["nodes"] for row in ordered_points],
+                              [1000 * row["seconds"] / batch for row in ordered_points],
+                              color=colour, alpha=.22, linewidth=.65, zorder=1)
+                    for row in points:
+                        axis.plot(row["nodes"], 1000 * row["seconds"] / batch, marker=marker, markersize=3.5,
+                                  color=colour, linestyle="none", markeredgewidth=.6,
+                                  markerfacecolor=colour)
+                axis.set_xscale("log")
+                axis.set_yscale("log")
+                if row_index == 1:
+                    axis.set_xlabel("Number of nodes" if kind == "distribution" else "Number of buses")
+                axis.set_ylabel("Power-flow time (ms/instance)")
+                axis.tick_params(axis="y", labelleft=True)
+                shown_networks = {row['network'] for row in plotted if row['kind'] == kind
+                                  and row['batch_size'] == batch and row['speedup'] is not None}
+                axis.set_title(f"{reference}, B={batch} ({len(shown_networks)} networks)")
+                axis.text(0, 1.03, f"({chr(97 + 2 * row_index + column)})", transform=axis.transAxes, fontweight="bold")
+        handles = [Line2D([], [], color=colour, marker=marker, linestyle="none",
+                          markersize=3.5, label=label) for _, label, colour, marker in methods]
+        figure.legend(handles=handles, ncol=len(methods), loc="outside upper center", frameon=False,
                       columnspacing=.8, handletextpad=.3)
         save_figure(figure, output, "forward_catalogue")
         plt.close(figure)
+        if catalogue_only:
+            return
 
-        figure, axes = plt.subplots(1, 2, figsize=(5.5, 2.65), sharey=True, layout="constrained")
+        figure, axes = plt.subplots(1, 2, figsize=(5.5, 2.95), sharey=True, layout="constrained")
         for column, reference in enumerate(("OpenDSS", "pandapower")):
             axis = axes[column]
             networks = [network for network in NETWORKS if network[3] == reference]
             for position, (network, title, _, _) in enumerate(networks):
-                rows = {row["workers"]: row for row in plotted
+                rows = {row["option"]: row for row in plotted
                         if row["network"] == network and row["batch_size"] == 100}
-                for offset, workers in ((-.24, None), (0., 1), (.24, 100)):
-                    axis.bar(position + offset, rows[workers]["seconds"], width=.22, color=colours[workers])
-                row = rows[None]
-                if row["speedup"] is not None:
-                    ratio = f'{row["speedup"]:.2f}×' + ("*" if row["cpu_model_unrecorded"] else "")
-                    axis.text(position - .24, row["seconds"] * 1.45, ratio,
-                              ha="center", va="bottom", fontsize=6.5)
+                offsets = [-.3, -.1, .1, .3] if len(methods) == 4 else [-.24, 0., .24]
+                for offset, (option, _, colour, _) in zip(offsets, methods, strict=True):
+                    row = rows[option]
+                    time_per_instance_ms = 1000 * row["seconds"] / row["batch_size"]
+                    axis.bar(position + offset, time_per_instance_ms, width=.18 if len(methods) == 4 else .22,
+                             color=colour)
+                    if option in ("cudss_gpu", "native_direct_gpu") and row["speedup"] is not None:
+                        ratio = f'{row["speedup"]:.2f}×' + ("*" if row["cpu_model_unrecorded"] else "")
+                        height = time_per_instance_ms * 1.45
+                        if option == "native_direct_gpu":
+                            cudss_time_per_instance_ms = (1000 * rows["cudss_gpu"]["seconds"]
+                                                         / rows["cudss_gpu"]["batch_size"])
+                            height = max(height, cudss_time_per_instance_ms * 1.45 * 3)
+                        axis.text(position + offset, height, ratio, color=colour,
+                                  ha="center", va="bottom", fontsize=6.5)
             axis.set_xticks(range(len(networks)),
                             [network[1].replace(" ", "\n") if column == 0 else network[1] for network in networks],
                             rotation=0 if column == 0 else 25)
             axis.set_yscale("log")
-            axis.set_ylim(.006, 400)
-            axis.set_yticks([.01, .1, 1, 10, 100], ["0.01", "0.1", "1", "10", "100"])
+            axis.set_ylim(.06, 4000)
+            axis.set_yticks([.1, 1, 10, 100, 1000], ["0.1", "1", "10", "100", "1000"])
             axis.tick_params(axis="y", labelleft=True)
-            axis.set_ylabel("Forward PF time (s)")
+            axis.set_ylabel("PF time (ms/instance)")
             axis.set_title(f"{reference} comparison")
             axis.text(0, 1.03, f"({chr(97 + column)})", transform=axis.transAxes, fontweight="bold")
-        handles = [Patch(color=colours[workers], label=labels[workers]) for workers in (None, 1, 100)]
-        figure.legend(handles=handles, ncol=3, loc="outside upper center", frameon=False,
+        handles = [Patch(color=colour, label=label) for _, label, colour, _ in methods]
+        figure.legend(handles=handles, ncol=len(methods), loc="outside upper center", frameon=False,
                       columnspacing=.8, handletextpad=.3)
         save_figure(figure, output, "large_network_comparison")
         plt.close(figure)
@@ -246,6 +267,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--extension", type=Path, help="Frozen native GPU and CPU direct measurements.")
     parser.add_argument("--native-direct", type=Path, help="Measured JAX native LU CPU and GPU rows.")
+    parser.add_argument("--catalogue-only", action="store_true",
+                        help="Redraw the catalogue without replacing the large-network figure.")
     args = parser.parse_args()
     output = args.output
     output.mkdir(parents=True, exist_ok=True)
@@ -257,7 +280,7 @@ def main():
         writer.writeheader()
         writer.writerows(document["rows"])
     (output / "appendix.tex").write_text(appendix_tables(document))
-    forward_figures(document, output)
+    forward_figures(document, output, catalogue_only=args.catalogue_only)
     manifest = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in sorted(output.iterdir()) if path.name != "MANIFEST.json"}
     (output / "MANIFEST.json").write_text(json.dumps({"files": manifest}, indent=2) + "\n")

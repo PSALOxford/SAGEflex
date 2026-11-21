@@ -171,7 +171,7 @@ def table(kind, cases, groups, metric):
             [r"Case", r"$B$", r"$G/C$", r"$G/K$", r"$H/K$", r"$C/K$", r"$E_{\rm FD}$"])
     lines = [r"\begingroup", r"\scriptsize", r"\setlength{\tabcolsep}{3pt}", r"\renewcommand{\arraystretch}{1.06}",
              r"\begin{longtable}{@{}lrrrrrr@{}}", rf"\caption{{{title} " +
-             ("Entries give the median time in milliseconds. " if metric == "time" else
+             ("Entries give milliseconds per instance. " if metric == "time" else
               "The four method pairs give maximum relative errors of the full gradient vector. " +
               r"$E_{\rm FD}$ gives the largest error against the two external directional checks. ") +
              r"Subscripts give the number of eligible observations when coverage is partial.}\label{app:joint-" +
@@ -185,7 +185,8 @@ def table(kind, cases, groups, metric):
                 cells = [escaped, f"{nodes:,}" if width == 1 else "", str(width)]
                 for method in ("native_gpu", "cudss_gpu", "native_cpu", "klu_cpu"):
                     row = methods[method]
-                    cells.append(display(row["median_ms"], row["accepted"], width))
+                    ms_per_instance = None if row["median_ms"] is None else row["median_ms"] / width
+                    cells.append(display(ms_per_instance, row["accepted"], width))
             else:
                 cells = [escaped, str(width)] + [display(p["max_relative"], p["count"], width, True) for p in pairs]
                 checks = sum(r["fd_checks"] for r in methods.values())
@@ -239,7 +240,7 @@ def render(root, destination, partial=False):
     text = [r"\clearpage", r"\section{Complete forward and reverse power-flow comparisons}", r"\label{app:joint-direct}",
             r"Both experiments use the same saved power-flow inputs. The measurement archives identify the solver revision for each timing.",
             r"At each saved operating point, a separate dimensionless multiplier scales the active and reactive demand of each nonzero load together. The objective is net active injection at the slack boundary, divided by a fixed case power, plus $0.1$ times the mean energized voltage magnitude in per unit. The distribution power scale is the sum of nominal apparent load magnitudes in kVA. Transmission uses the sum of nominal bus active-load magnitudes in kW. Each scale has a floor of one in its respective unit.",
-            r"A timed call returns the complete public power-flow output, objective and vector of derivatives with respect to all load multipliers. Each entry is the median of five synchronized calls after compilation and warm-up. Inputs and factor state are resident on the device. Every scenario starts from the specified case voltage. The full batch is submitted in one call. SAGEflex native direct GPU ($G$) and SAGEflex cuDSS GPU ($C$) use the RTX PRO 5000 Blackwell. SAGEflex native direct CPU ($H$) and SAGEflex KLU direct CPU ($K$) each use one AMD EPYC 7453 core.",
+            r"A timed call returns the complete public power-flow output, objective and vector of derivatives with respect to all load multipliers. Time per instance is the median of five synchronized calls after compilation and warm-up divided by the batch size $B$. Inputs and factor state are resident on the device. Every scenario starts from the specified case voltage. The full batch is submitted in one call. SAGEflex native direct GPU ($G$) and SAGEflex cuDSS GPU ($C$) use the RTX PRO 5000 Blackwell. SAGEflex native direct CPU ($H$) and SAGEflex KLU direct CPU ($K$) each use one AMD EPYC 7453 core.",
             r"Independent OpenDSS and pandapower runs use the same heterogeneous loads. A central point is eligible when both forward solvers converge, their energized voltage magnitudes agree within $2\times10^{-5}$ pu, and the joint call converges with a finite objective and gradient. Timings with a subscript include unsuccessful scenarios. A dash indicates that the measurement or comparison is unavailable.",
             r"For a pair $A/B$, we report the maximum, over eligible paired scenarios, of $\lVert g_A-g_B\rVert_\infty / \max(10^{-12},\lVert g_B\rVert_\infty)$. Independently, we perturb all relative load multipliers along a uniform and a fixed random-sign direction. $E_{\rm FD}$ is the largest absolute discrepancy between $g^\top d$ and the external centered difference, divided by $\max(1,|D_d|)$. Both external perturbations must converge. OpenDSS uses $h=10^{-3}$. Pandapower halves this step until successive estimates agree to $2\times10^{-4}\max(1,|D_d|)$ and applies Richardson extrapolation. A direction without agreement by $h=1.25\times10^{-4}$ is excluded.",
             r"The bmatrixVal fixture has no nonzero loads. Its returned gradient is empty, so only its primal workload contributes to timing.",
