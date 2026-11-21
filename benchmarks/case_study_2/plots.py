@@ -7,7 +7,7 @@ from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator, NullFormatter
 import numpy as np
 
-from benchmarks.case_study_1.jit_plots import STYLE, save_figure
+from benchmarks.paper_style import STYLE, save_figure
 
 
 LABELS = {'dense_cpu':'Z CPU', 'dense_gpu':'Z GPU', 'sparse_cpu':'CPU direct',

@@ -5,7 +5,7 @@ from pandapower import LoadflowNotConverged
 from pandapower.pypower.makeSbus import makeSbus
 from pandapower.pypower.newtonpf import newtonpf
 
-from transnet_common import Q_OVER_P
+from benchmarks.case_study_1.transnet_common import Q_OVER_P
 
 
 class PreparedNewtonPowerFlow:

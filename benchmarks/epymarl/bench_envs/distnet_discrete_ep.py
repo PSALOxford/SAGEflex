@@ -35,6 +35,7 @@ from .hems_discrete_ep import (
     DISCHARGE_EFF,
     DT,
     HEMSBatteryEnv,
+    _shared_episode_signals,
 )
 
 
@@ -139,6 +140,9 @@ class DistNetBatteryEnv(HEMSBatteryEnv):
             bat_params=_scale_batteries(raw_bat_params, self.capacity_scale),
             perturb_init=True,
         )
+        self.fixed_demand = _shared_episode_signals(
+            self._data_dir, "distribution_demand",
+        )["demand"][self._source_episode_ids]
 
         network_cls = _load_network_cls()
         self._network = network_cls()
@@ -155,24 +159,28 @@ class DistNetBatteryEnv(HEMSBatteryEnv):
         self._base_qb = self._network.bus_df["Qb"].to_numpy(dtype=np.float64) * self.base_load_scale
         self._base_qc = self._network.bus_df["Qc"].to_numpy(dtype=np.float64) * self.base_load_scale
 
+    def reset(self, *, seed=None, options=None):
+        self._v_local_pu.fill(1.0)
+        return super().reset(seed=seed, options=options)
+
     def _get_obs_list(self):
         obs_list = super()._get_obs_list()
         half_band = max((self.v_max - self.v_min) / 2.0, 1e-6)
-        v_local = getattr(self, "_v_local_pu", np.ones(self.n_agents, dtype=np.float32))
         out = []
-        for obs, v in zip(obs_list, v_local):
+        for obs, v in zip(obs_list, self._v_local_pu):
             obs = np.array(obs, dtype=np.float32, copy=True)
             obs[7] = (float(v) - 1.0) / half_band
             out.append(obs)
         return out
 
     def _run_power_flow(self, net_import: np.ndarray) -> tuple[np.ndarray, float]:
-        pa = self._base_pa.copy()
-        pb = self._base_pb.copy()
-        pc = self._base_pc.copy()
-        qa = self._base_qa.copy()
-        qb = self._base_qb.copy()
-        qc = self._base_qc.copy()
+        scale = self.fixed_demand[self._episode_idx, self._t]
+        pa = self._base_pa * scale
+        pb = self._base_pb * scale
+        pc = self._base_pc * scale
+        qa = self._base_qa * scale
+        qb = self._base_qb * scale
+        qc = self._base_qc * scale
 
         for agent_idx, flat_idx in enumerate(self.net_indices):
             row = int(flat_idx) // 3 + 1

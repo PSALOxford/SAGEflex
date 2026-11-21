@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from transnet_common import EPISODE_STEPS, HIDDEN_DIMS, PPO_EPOCHS, PROTOCOL, SEED, load_case
+from benchmarks.case_study_1.transnet_common import EPISODE_STEPS, HIDDEN_DIMS, PPO_EPOCHS, PROTOCOL, SEED, load_case
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +26,7 @@ def source_hashes(root=ROOT):
     paths = [*sorted((root / "src/sageflex").rglob("*.py")),
              *sorted((root / "benchmarks/case_study_1").glob("*.py")),
              root / "uv.lock", root / "pyproject.toml",
+             root / "benchmarks/paper_style.py",
              root / "benchmarks/epymarl/run_transnet_scaling.sh"]
     return {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in paths}
@@ -37,7 +38,8 @@ def capture_source(destination):
     shutil.copytree(STUDY, destination / "benchmarks/case_study_1",
                     ignore=shutil.ignore_patterns("results", "__pycache__"))
     (destination / "benchmarks/epymarl").mkdir()
-    for relative in ("uv.lock", "pyproject.toml", "benchmarks/epymarl/run_transnet_scaling.sh"):
+    for relative in ("uv.lock", "pyproject.toml", "benchmarks/paper_style.py",
+                     "benchmarks/epymarl/run_transnet_scaling.sh"):
         shutil.copyfile(ROOT / relative, destination / relative)
     hashes = source_hashes(destination)
     if hashes != source_hashes():
@@ -189,13 +191,13 @@ def execute_job(job, parameters, output, source_snapshot, source_digest):
         script = source_snapshot / "benchmarks/case_study_1/sageflex_run.py"
         environment.update(JAX_PLATFORMS=parameters.jax_platform,
                            XLA_PYTHON_CLIENT_PREALLOCATE="false")
-        environment["PYTHONPATH"] = str(source_snapshot / "src")
+        environment["PYTHONPATH"] = os.pathsep.join((str(source_snapshot / "src"), str(source_snapshot)))
         timeout = parameters.sageflex_timeout_sec
     else:
         executable = parameters.epymarl_python
         script = source_snapshot / "benchmarks/case_study_1/epymarl_run.py"
         environment["CUDA_VISIBLE_DEVICES"] = ""
-        environment.pop("PYTHONPATH", None)
+        environment["PYTHONPATH"] = str(source_snapshot)
         timeout = parameters.epymarl_timeout_sec
     command = [str(executable), str(script), str(job_path)]
     print(f"Running {job['id']} ({job['num_envs']} x {EPISODE_STEPS} steps/update)", flush=True)
@@ -234,7 +236,7 @@ def run_experiments(parameters):
     output.mkdir(parents=True, exist_ok=True)
     dataset_path = Path(parameters.input_dir).resolve() if parameters.input_dir else output / "inputs"
     if parameters.input_dir is None:
-        preparation_environment = {**os.environ, "JAX_PLATFORMS": "cpu", "PYTHONPATH": str(ROOT / "src"),
+        preparation_environment = {**os.environ, "JAX_PLATFORMS": "cpu", "PYTHONPATH": os.pathsep.join((str(ROOT / "src"), str(ROOT))),
                                    "MPLCONFIGDIR": "/tmp/sageflex-cs1-mpl"}
         subprocess.run([sys.executable, str(STUDY / "prepare.py"), str(dataset_path),
                         str(parameters.data_size), parameters.transmission_case],
@@ -358,17 +360,17 @@ def main():
     parameters.agents = tuple(int(number) for number in parameters.agents.split(","))
     parameters.jax_envs = tuple(int(number) for number in parameters.jax_envs.split(","))
     if parameters.study == "jit":
-        from jit_scaling import run_experiments as run_jit_experiments
+        from benchmarks.case_study_1.jit_scaling import run_experiments as run_jit_experiments
         parameters.jit_envs = tuple(parameters.jit_envs.split(","))
         for name in ("jit_batches", "jit_seeds", "jit_hidden_dims"):
             setattr(parameters, name, tuple(int(number) for number in getattr(parameters, name).split(",")))
         records = run_jit_experiments(parameters)
     elif parameters.study == "epymarl":
-        from network_scaling import run_network_scaling
+        from benchmarks.case_study_1.network_scaling import run_network_scaling
         parameters.transmission_cases = tuple(parameters.transmission_cases.split(","))
         records = run_network_scaling(parameters)
     elif parameters.study == "epymarl-workers":
-        from network_scaling import run_worker_scaling
+        from benchmarks.case_study_1.network_scaling import run_worker_scaling
         parameters.transmission_cases = tuple(parameters.transmission_cases.split(","))
         parameters.epymarl_workers = tuple(int(number) for number in parameters.epymarl_workers.split(","))
         records = run_worker_scaling(parameters)

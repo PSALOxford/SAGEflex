@@ -31,10 +31,11 @@ def distribution_fixed_demand_indices(network_name: str) -> tuple[int, ...]:
     """Return feeder phase rows whose built-in base demand is non-zero."""
     if network_name == "ieee8500" or network_name.startswith("ieee8500_multi_"):
         from importlib.resources import files
-        from sageflex.networks.ieee8500 import _feeder_node_maps
+        from sageflex.networks.ieee8500 import feeder_node_maps
 
         with np.load(str(files("sageflex.data").joinpath("networks/ieee8500/network.npz"))) as archive:
-            node_maps = _feeder_node_maps(archive, network_name)
+            num_feeders = 1 if network_name == 'ieee8500' else int(network_name.removeprefix('ieee8500_multi_'))
+            node_maps = feeder_node_maps(archive['node_names'], num_feeders)
             return tuple(int(index) for mapped in node_maps
                          for index in mapped[archive["placement"] + 3] - 3)
     from sageflex.networks.Network_3ph_pf_jax import Network_3ph_jax

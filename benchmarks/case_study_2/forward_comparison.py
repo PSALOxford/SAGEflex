@@ -154,7 +154,7 @@ def forward_figures(document, output):
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
-    from benchmarks.case_study_1.jit_plots import STYLE, save_figure
+    from benchmarks.paper_style import STYLE, save_figure
 
     plotted = [row for row in document["rows"] if row["option"] in ("reference_1", "reference_100", "cudss_gpu")]
     colours = {1: "#9b5265", 100: "#b18462", None: "#448779"}

@@ -1,6 +1,7 @@
 """Debug training-day feeder stress, then run the complete public GradMAP budget."""
 
 import argparse
+import gc
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -12,7 +13,6 @@ import jax.numpy as jnp
 import numpy as np
 import sageflex
 from sageflex.algorithm_tools.rollout import slice_episode_step
-from benchmarks.case_study_4.learning import train_and_test
 from benchmarks.case_study_4.fixed_actions import evaluate_fixed_actions
 
 
@@ -50,7 +50,7 @@ def main():
     output=args.output.absolute();output.mkdir(parents=True)
     config_path=output/'config.py'
     config_path.write_text('from benchmarks.case_study_4.single_device import single_device_config\n'
-        f'config=single_device_config(feeders={args.feeders},batch={args.batch},runs_directory={str(output / "unused-runner")!r})\n')
+        f'config=single_device_config(feeders={args.feeders},batch={args.batch},runs_directory={str(output / "runs")!r})\n')
     config=sageflex.load_config(config_path)
     started=time.perf_counter()
     plan=dict(phase='construction',started_utc=datetime.now(timezone.utc).isoformat(),
@@ -85,12 +85,17 @@ def main():
             print(json.dumps(summary),flush=True)
             assert summary['all_converged']
         if not args.debug_only:
-            plan['phase']='gradmap_training';save()
-            train_and_test(config,runtime,output/'gradmap',
-                construction_seconds=plan['construction_seconds'])
             plan['phase']='naive_final_test';save()
             (output/'naive').mkdir()
             evaluate_fixed_actions(config,runtime,output/'naive',pilot=False)
+    if not args.debug_only:
+        del runtime, env, provider, episode, records
+        jax.clear_caches()
+        gc.collect()
+        plan['phase']='gradmap_training';save()
+        training = sageflex.train(config, config_path=str(config_path))
+        sageflex.evaluate(training.run_directory, nominal_reset=True)
+        plan['run_directory'] = str(training.run_directory)
     plan.update(phase='complete',total_seconds=time.perf_counter()-started);save()
 
 

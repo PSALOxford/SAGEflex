@@ -11,7 +11,7 @@ from sageflex.envs.grid_env import GridEnv
 from sageflex.networks.api import NetworkNumericBounds, NetworkNumericPrecision
 from sageflex.networks.transmission import TransmissionNetwork
 
-from transnet_common import connection_bus_rows, load_case
+from benchmarks.case_study_1.transnet_common import connection_bus_rows, load_case
 
 
 @struct.dataclass

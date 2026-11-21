@@ -166,6 +166,15 @@ Use the same `network_name` in `DistNetEnv`, `TransDistNetEnv`, or each
 Set `capacity_scale` explicitly as for single IEEE8500. Profile declarations
 and network construction use the same copied load indices.
 
+For custom device placement, `sageflex.networks.ieee8500.feeder_node_maps`
+maps the original IEEE8500 conductor names to each copy. Call
+`maps = feeder_node_maps(node_names, num_feeders)` with the original names,
+including the three slack conductors. The returned NumPy integer array has
+shape `(num_feeders, len(node_names))`. A non-slack meter index `i` maps to
+`maps[f, i + 3] - 3` on feeder `f`. The source and HV indices are shared;
+downstream indices are separate. This build-time function does not construct
+a power-flow solver.
+
 The same sparse/direct and derivative options apply. Prefer sparse Y: dense
 Z storage grows quadratically with N. Large injections may cause
 non-convergence; check `power_flow.status`.

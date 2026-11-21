@@ -6,17 +6,19 @@ to read the same compact source bank and chronological episode schedule.
 All configured agents still enter one environment and one network solve.
 """
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 from pathlib import Path
 
 import numpy as np
 
-from sageflex.api import build_environment
+from sageflex.api import build_environment, build_episode_provider
 from sageflex.algorithms.api import build_environment_metadata
 from sageflex.data.assignments import build_profile_requirements
-from sageflex.data.profile_schema import ResolvedProfileGroup, ResolvedProfilePlan
+from sageflex.data.profile_schema import (
+    ResolvedProfileGroup, ResolvedProfilePlan, profile_plan_manifest,
+)
 from sageflex.data.providers import BaseEpisodeProvider, GrainEpisodeProvider
 from sageflex.networks.profiles import build_network_profile_requirements
 
@@ -48,26 +50,6 @@ def repeated_profile_plan(config, base_plan, feeders):
             scales=np.asarray([target.scale for target in targets]),
         ))
     return ResolvedProfilePlan(tuple(groups))
-
-
-def profile_plan_manifest(plan):
-    """Hash the exact numeric mapping, compact source IDs and signal schema."""
-    groups = []
-    for group in plan.groups:
-        arrays = {}
-        for name in ('target_indices', 'owner_indices', 'source_rows', 'scales'):
-            array = np.asarray(getattr(group, name))
-            arrays[name] = dict(shape=list(array.shape), dtype=str(array.dtype),
-                               sha256=hashlib.sha256(array.tobytes()).hexdigest())
-        groups.append(dict(
-            group=group.group, target_kind=group.requirement.target_kind,
-            assignment_mode=group.assignment_mode,
-            schema=asdict(group.requirement.schema),
-            net_demand_signal=group.requirement.net_demand_signal,
-            net_demand_sign=group.requirement.net_demand_sign,
-            source_ids=list(group.source_ids), arrays=arrays))
-    encoded = json.dumps(groups, sort_keys=True, separators=(',', ':')).encode()
-    return dict(groups=groups, sha256=hashlib.sha256(encoded).hexdigest())
 
 
 class RepeatedFeederProfiles(BaseEpisodeProvider):
@@ -115,6 +97,15 @@ class RepeatedFeederProfiles(BaseEpisodeProvider):
         base_manifest = profile_plan_manifest(base_provider.profile_plan)
         effective_manifest = profile_plan_manifest(self.profile_plan)
         self.profile_cache_hit = base_provider.profile_cache_hit
+        self.dataset_root = base_provider.dataset_root
+        self.data_storage = base_provider.data_storage
+        self.compact_bytes = base_provider.compact_bytes
+        self.episode_batch_bytes = base_provider.episode_batch_bytes
+        self.assignment_summary = (
+            f"Repeat {base_provider.num_agents} household assignments across "
+            f"{self.feeders} feeders; source rows stay fixed across episodes.\n"
+            + base_provider.assignment_summary
+        )
         scenario = (base_provider.cache_key + ':' + effective_manifest['sha256']).encode()
         self.cache_key = 'repeated-' + hashlib.sha256(scenario).hexdigest()
         self.metadata = dict(
@@ -134,6 +125,12 @@ class RepeatedFeederProfiles(BaseEpisodeProvider):
                   'Cache hit describes the base source cache; the effective '
                   'mapping is an explicit benchmark scenario, not a new disk cache. '
                   'Environment and learner execute all agents together.')
+        # This is a compact mapping description, not a million-row CSV preview.
+        self.data_assignments = self.metadata
+
+    @property
+    def dataset_splits(self):
+        return self.base_provider.dataset_splits
 
     def get_split_episode_count(self, split='train'):
         return self.base_provider.get_split_episode_count(split)
@@ -145,8 +142,8 @@ class RepeatedFeederProfiles(BaseEpisodeProvider):
         self.base_provider.get_normalization_stats(split)
         return self.training_statistics
 
-    def get_episode(self, *, split, index):
-        return self.base_provider.get_episode(split=split, index=index)
+    def contiguous(self, *, split, start, count):
+        return self.base_provider.contiguous(split=split, start=start, count=count)
 
     def get_episode_profiles(self, split_index, split='test'):
         return self.base_provider.get_episode_profiles(split_index, split)
@@ -198,6 +195,23 @@ class RepeatedFeederProfiles(BaseEpisodeProvider):
 
     def close(self):
         self.base_provider.close()
+
+
+def build_repeated_provider(config, **provider_options):
+    """Build only the first feeder's source reader, then repeat its mapping.
+
+    The full config retains every physical device. Only profile assignments
+    and train-fitted statistics repeat; no environment or learner is built here.
+    """
+    count = config.agent_configs[0]['devices'][0]['agents_per_feeder']
+    base_config = replace(
+        config, agent_configs=config.agent_configs[:count],
+        network_name='ieee8500',
+        episode_provider_factory=None,
+    )
+    return RepeatedFeederProfiles(
+        config, build_episode_provider(base_config, **provider_options),
+    )
 
 
 @dataclass

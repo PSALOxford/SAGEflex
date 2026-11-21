@@ -24,7 +24,6 @@ from sageflex.algorithms.api import (
     TrainingResult,
 )
 from sageflex.data.providers import EpisodeBatchIterator
-from sageflex.data.profile_source import format_data_assignments
 from sageflex.algorithm_tools.configuration import load_config
 
 from sageflex.algorithm_tools.artifacts import (
@@ -266,15 +265,10 @@ def _prepare_training_run(
         runtime.episode_provider.episode_batch_bytes
         * episode_batch_size // config.num_parallel_envs
     )
-    print(
-        format_data_assignments(
-            runtime.episode_provider.data_assignments,
-            max_targets=5,
-        )
-    )
+    print(runtime.episode_provider.assignment_summary)
     print("Full data assignments: run metadata.json -> details.data_assignments")
     print(
-        "Episode data: Grain | "
+        f"Episode data: {type(runtime.episode_provider).__name__} | "
         f"cache={'hit' if runtime.episode_provider.profile_cache_hit else 'built'} | "
         f"storage={runtime.episode_provider.data_storage} | "
         f"host={runtime.episode_provider.compact_bytes / (1024**2):.2f} MiB | "
@@ -723,6 +717,9 @@ def _restore_training_progress(
     if not metrics_path.exists():
         raise FileNotFoundError(f"Resumable run has no metrics file: {metrics_path}")
     truncate_metrics(metrics_path, max_step=completed_updates)
+    for path in (bundle.path / "episode_batches").glob("*.json"):
+        if int(path.stem) > completed_updates:
+            path.unlink()
     saved_records = read_metrics(metrics_path)
     last_training = next(
         record for record in reversed(saved_records) if record.kind == "train"
@@ -824,6 +821,23 @@ def _compile_first_update(
             dict.fromkeys(episode.source_block_id for episode in episode_batch.metadata)
         ),
         restored,
+    )
+
+
+def record_episode_batch(run: TrainingRun, update: int, key, batch) -> None:
+    """Record one consumed GradMA/P batch for a paired full-physics baseline."""
+    write_json_document(
+        run.bundle.path / "episode_batches" / f"{update:08d}.json",
+        {
+            "update": update,
+            "source_block_ids": [episode.source_block_id for episode in batch.metadata],
+            "key_data": np.asarray(jax.random.key_data(key)).tolist(),
+            "key_impl": str(jax.random.key_impl(key)),
+            "key_rule": "episode_gradient_keys-v1",
+            "episode_length": run.runtime.environment.episode_length,
+            "split": "train",
+            "dataset_fingerprint": run.bundle.identity.dataset_fingerprint,
+        },
     )
 
 
@@ -946,7 +960,7 @@ def _create_bundle(
             "data_storage": runtime.episode_provider.data_storage,
             "source_config_path": source_config_path,
             "data_assignments": to_json_value(
-                runtime.episode_provider.data_assignments
+                runtime.episode_provider.data_assignments, compact=True
             ),
         },
         config_text=config_text,

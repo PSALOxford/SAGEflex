@@ -9,10 +9,10 @@ import numpy as np
 import pandapower as pp
 from pandapower.converter.pypower.from_ppc import from_ppc
 
-from transnet_common import (
+from benchmarks.case_study_1.transnet_common import (
     DT_HOURS, EPISODE_STEPS, Q_OVER_P, battery_parameters, connection_bus_rows, load_case,
 )
-from prepared_power_flow import PreparedNewtonPowerFlow
+from benchmarks.case_study_1.prepared_power_flow import PreparedNewtonPowerFlow
 
 
 class TransNetBatteryEnv(gym.Env):

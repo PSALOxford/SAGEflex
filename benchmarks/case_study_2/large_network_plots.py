@@ -75,7 +75,7 @@ def plot_large_networks(document, output):
     import matplotlib.pyplot as plt
     from matplotlib.patches import Patch
     import numpy as np
-    from benchmarks.case_study_1.jit_plots import STYLE, save_figure
+    from benchmarks.paper_style import STYLE, save_figure
 
     colors = {'gpu': '#448779', 'one': '#9b5265', 'hundred': '#b18462'}
     with plt.rc_context(STYLE):

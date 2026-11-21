@@ -16,19 +16,19 @@ import plot_ieee13_n5
 import run_benchmark
 import run_epymarl
 import scale_distnet
+import data_protocol
 from bench_envs import distnet_discrete_ep
 from bench_envs import hems_discrete_ep
 from bench_envs.hems_discrete_ep import (
-    DATA_SPLIT_SEED,
     DEMAND_PEAK_POWER_KW,
     EPISODE_LENGTH,
     HEMSBatteryEnv,
-    NUM_SHARED_EPISODES,
-    NUM_TRAIN_EPISODES,
-    SHARED_PROFILE_ID,
     SOLAR_PEAK_POWER_KW,
     _load_all_profiles,
 )
+NUM_SHARED_EPISODES = 8
+NUM_TRAIN_EPISODES = 4
+SHARED_PROFILE_ID = 'profile_0'
 from bench_envs.scaled_bat_ep import ScaledBatteryEnv
 from fleet_configs import (
     BENCHMARK_CONSTRAINT_PENALTY,
@@ -49,8 +49,11 @@ def canonical_data_dir() -> Path:
 
 
 @pytest.fixture(autouse=True)
-def isolated_epymarl_environment_preflight(monkeypatch) -> None:
+def isolated_epymarl_environment_preflight(monkeypatch, canonical_data_dir) -> None:
     """Unit tests mock EPyMARL processes rather than installing its venv."""
+    monkeypatch.setenv('SAGEFLEX_BENCHMARK_DATA', str(canonical_data_dir))
+    monkeypatch.setattr(run_benchmark, 'configured_data_subpath', lambda: 'hems')
+    monkeypatch.setattr(scale_distnet, 'configured_data_subpath', lambda: 'hems')
     monkeypatch.setattr(
         run_benchmark,
         "require_epymarl_environment",
@@ -106,6 +109,81 @@ def test_epymarl_profiles_match_canonical_shared_device_contract(
     np.testing.assert_array_equal(outdoor_temp, np.zeros_like(outdoor_temp))
 
 
+@pytest.mark.parametrize('fleet', ['hems', 'distnet'])
+def test_epymarl_and_sageflex_fit_the_same_verified_training_rows(verified_profile_data, fleet):
+    import jax
+    from sageflex import build_experiment
+    from sageflex.algorithm_tools.rollout import slice_episode_step
+    config = (run_benchmark._sageflex_config(3, 1, None, 'hems') if fleet == 'hems'
+              else scale_distnet._sageflex_config(3, 1, 2, 96))
+    with build_experiment(config, purpose='evaluation', data_path=str(verified_profile_data)) as runtime:
+        provider = runtime.episode_provider
+        ep = (HEMSBatteryEnv(data_dir=str(verified_profile_data), mode='train', perturb_init=False)
+              if fleet == 'hems' else distnet_discrete_ep.DistNetBatteryEnv(
+                  data_dir=str(verified_profile_data), n_agents=3, mode='train'))
+        ep.perturb_init = False
+        np.testing.assert_array_equal(ep._source_episode_ids, provider.get_split_episode_ids('train'))
+        stats = provider.get_normalization_stats('train')
+        np.testing.assert_allclose(stats['net_demand_min'], ep._nd_min, rtol=1e-6)
+        np.testing.assert_allclose(stats['net_demand_max'], ep._nd_max, rtol=1e-6)
+        np.testing.assert_allclose(stats['import_price_min'], ep._imp_min, rtol=1e-6)
+        np.testing.assert_allclose(stats['import_price_max'], ep._imp_max, rtol=1e-6)
+        for index in range(len(ep._source_episode_ids)):
+            profiles = provider.get_episode(split='train', index=index).profiles
+            np.testing.assert_array_equal(profiles['agent']['import_price'][0], ep.import_price[index, 0])
+            np.testing.assert_allclose(profiles['demand']['demand'][0] * 4., ep.demand[index, 0])
+            np.testing.assert_allclose(profiles['solar']['solar'][0] * 3., ep.solar[index, 0])
+            if fleet == 'distnet':
+                np.testing.assert_array_equal(profiles['distribution_demand']['demand'][0],
+                                              ep.fixed_demand[index])
+        observations, _ = ep.reset(seed=0)
+        episode = provider.get_episode(split='train', index=ep._episode_idx)
+        env = runtime.environment
+        _, time_step = env.reset_env(
+            jax.random.PRNGKey(0), slice_episode_step(episode.profiles, 0),
+            env.initial_state_arrays(use_random_perturbation=False),
+        )
+        np.testing.assert_allclose(
+            np.asarray(time_step.observations).reshape(3, -1), observations,
+            rtol=1e-6, atol=1e-7,
+        )
+
+
+def test_epymarl_observations_keep_epsilon_for_small_nonzero_ranges(canonical_data_dir):
+    env = HEMSBatteryEnv(data_dir=str(canonical_data_dir), perturb_init=False)
+    env.reset(seed=0)
+    epsilon = np.float32(1e-5)
+    env._imp_min = env._exp_min = env._tmp_min = np.float32(0.)
+    env._imp_max = env._exp_max = env._tmp_max = epsilon
+    env._nd_min = np.zeros(env.n_agents, dtype=np.float32)
+    env._nd_max = np.full(env.n_agents, epsilon, dtype=np.float32)
+    for profiles in (env._ep_imp, env._ep_exp, env._ep_temp, env._ep_demand):
+        profiles[:, 0] = epsilon
+    env._ep_solar[:, 0] = 0.
+    np.testing.assert_allclose(np.asarray(env.get_obs())[:, 2:6], .5, rtol=1e-7)
+
+
+def test_epymarl_reads_manifest_aliases_literal_ids_and_offset_clock(tmp_path, canonical_data_dir):
+    manifest = json.loads((canonical_data_dir / 'manifest.json').read_text())
+    manifest['time_axis'].update(column='sample', step=15)
+    for filename in {group['file'] for group in manifest['groups'].values()}:
+        frame = pd.read_csv(canonical_data_dir / filename, keep_default_na=False)
+        id_column = 'agent_id' if filename == 'agent.csv' else 'device_id'
+        frame[id_column] = frame[id_column].replace({'profile_0': '001', 'profile_1': 'NA'})
+        frame['sample'] = 100 + frame.pop('time_idx') * 15
+        frame.to_csv(tmp_path / ('alias-' + filename), index=False)
+    for group in manifest['groups'].values():
+        group['file'] = 'alias-' + group['file']
+    (tmp_path / 'manifest.json').write_text(json.dumps(manifest))
+    protocol = data_protocol.data_protocol(str(tmp_path))
+    assert protocol['splits'] == {'train': [0, 1, 2, 3], 'validation': [4, 5], 'test': [6, 7]}
+    assert set(protocol['source_ids'].values()) == {'001'}
+    original = _load_all_profiles(canonical_data_dir, 3)
+    actual = _load_all_profiles(tmp_path, 3)
+    for expected, observed in zip(original, actual, strict=True):
+        np.testing.assert_array_equal(observed, expected)
+
+
 def test_epymarl_train_and_test_use_disjoint_sageflex_episode_ids(
     canonical_data_dir: Path,
 ) -> None:
@@ -117,19 +195,18 @@ def test_epymarl_train_and_test_use_disjoint_sageflex_episode_ids(
     )
 
     expected_ids = np.arange(NUM_SHARED_EPISODES, dtype=np.int32)
-    np.random.default_rng(DATA_SPLIT_SEED).shuffle(expected_ids)
     np.testing.assert_array_equal(
         train_env._source_episode_ids, expected_ids[:NUM_TRAIN_EPISODES]
     )
     np.testing.assert_array_equal(
-        test_env._source_episode_ids, expected_ids[NUM_TRAIN_EPISODES:]
+        test_env._source_episode_ids, expected_ids[-2:]
     )
-    assert train_env._n_episodes == 6
+    assert train_env._n_episodes == 4
     assert test_env._n_episodes == 2
     assert set(train_env._source_episode_ids).isdisjoint(test_env._source_episode_ids)
-    assert set(train_env._source_episode_ids) | set(
-        test_env._source_episode_ids
-    ) == set(range(NUM_SHARED_EPISODES))
+    validation_env = HEMSBatteryEnv(data_dir=str(canonical_data_dir), mode='validation')
+    np.testing.assert_array_equal(validation_env._source_episode_ids, [4, 5])
+    assert set(train_env._source_episode_ids) | set(test_env._source_episode_ids) | set(validation_env._source_episode_ids) == set(range(NUM_SHARED_EPISODES))
 
 
 def test_scaled_epymarl_env_keeps_passive_peaks_independent_of_batteries(
@@ -140,14 +217,16 @@ def test_scaled_epymarl_env_keeps_passive_peaks_independent_of_batteries(
         data_dir=str(canonical_data_dir),
         mode="train",
     )
-    assert env.demand.shape == (6, 30, 96)
-    assert env.solar.shape == (6, 30, 96)
-    assert float(env.demand.max()) == pytest.approx(4.0)
-    assert float(env.solar.max()) == pytest.approx(3.0)
+    assert env.demand.shape == (4, 30, 96)
+    assert env.solar.shape == (4, 30, 96)
+    np.testing.assert_allclose(env.demand[:, 0],
+        _profile_0_signal(canonical_data_dir / 'demand.csv', 'device_id', 'demand__unitless')[:4] * 4.)
+    np.testing.assert_allclose(env.solar[:, 0],
+        _profile_0_signal(canonical_data_dir / 'solar.csv', 'device_id', 'solar__unitless')[:4] * 3.)
 
 
 def test_distnet_epymarl_env_uses_the_same_passive_profile_contract(
-    canonical_data_dir: Path,
+    verified_profile_data: Path,
     monkeypatch,
 ) -> None:
     class FakeNetwork:
@@ -162,7 +241,7 @@ def test_distnet_epymarl_env_uses_the_same_passive_profile_contract(
 
     monkeypatch.setattr(distnet_discrete_ep, "_load_network_cls", lambda: FakeNetwork)
     env = distnet_discrete_ep.DistNetBatteryEnv(
-        data_dir=str(canonical_data_dir),
+        data_dir=str(verified_profile_data),
         n_agents=5,
         mode="test",
         capacity_scale=1.0,
@@ -171,16 +250,15 @@ def test_distnet_epymarl_env_uses_the_same_passive_profile_contract(
     assert env.solar.shape == (2, 5, 96)
     assert float(env.demand.max()) <= 4.0
     assert float(env.solar.max()) <= 3.0
-
-
-def test_epymarl_env_rejects_unknown_data_mode(canonical_data_dir: Path) -> None:
-    with pytest.raises(ValueError, match="mode must be exactly"):
-        HEMSBatteryEnv(data_dir=str(canonical_data_dir), mode="validation")
+    env._v_local_pu.fill(1.03)
+    observations, _ = env.reset()
+    np.testing.assert_array_equal(np.asarray(observations)[:, 7], np.zeros(5))
 
 
 def _epymarl_result() -> dict[str, np.ndarray]:
     env_steps_per_update = run_benchmark.N_ENVS * run_benchmark.N_STEPS
     return {
+        "data_protocol_sha256": np.asarray([data_protocol.configured_protocol_hash()]),
         "n_agents": np.asarray([5]),
         "n_updates": np.asarray([7]),
         "n_envs": np.asarray([run_benchmark.N_ENVS]),
@@ -212,6 +290,7 @@ def _epymarl_result() -> dict[str, np.ndarray]:
 
 def _sageflex_plot_result() -> dict[str, np.ndarray]:
     metric_names = (
+        "episode_return_mean",
         "cost",
         "actor_loss",
         "critic_loss",
@@ -220,9 +299,9 @@ def _sageflex_plot_result() -> dict[str, np.ndarray]:
         "vio_soc_step",
         "vio_soc_end",
         "vio_voltage",
-        "vio_network_failure",
     )
     result = {
+        "data_protocol_sha256": np.asarray([data_protocol.configured_protocol_hash()]),
         "n_agents": np.asarray([5]),
         "n_updates": np.asarray([7]),
         "n_envs": np.asarray([run_benchmark.N_ENVS]),
@@ -276,26 +355,36 @@ def test_plot_rejects_legacy_sageflex_result_format() -> None:
         plot_ieee13_n5._validate_result(incomplete, "SAGEflex")
 
 
-def test_jax_return_counts_local_and_global_constraint_ownership() -> None:
+def test_plot_pairs_only_results_from_the_same_data_protocol(tmp_path, monkeypatch):
+    monkeypatch.setattr(plot_ieee13_n5, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(sys, "argv", ["plot_ieee13_n5", "--ep-tag", "ep", "--jax-tag", "jax"])
+    np.savez(tmp_path / "ep.npz", **_epymarl_result())
+    jax_result = _sageflex_plot_result()
+    np.savez(tmp_path / "jax.npz", **jax_result)
+    plot_ieee13_n5.main()
+    assert (tmp_path / "ieee13_n5_comparison.png").is_file()
+
+    jax_result["data_protocol_sha256"] = np.asarray(["a-different-dataset"])
+    np.savez(tmp_path / "jax.npz", **jax_result)
+    with pytest.raises(SystemExit) as error:
+        plot_ieee13_n5.main()
+    assert error.value.code == 2
+
+
+def test_jax_return_uses_the_observed_learner_reward() -> None:
     result = _sageflex_plot_result()
     result["cost"] = np.zeros(7, dtype=np.float32)
     result["vio_soc_step"] = np.ones(7, dtype=np.float32)
     result["vio_soc_end"] = np.full(7, 2.0, dtype=np.float32)
     result["vio_voltage"] = np.full(7, 3.0, dtype=np.float32)
 
-    expected_penalty = plot_ieee13_n5.BENCHMARK_CONSTRAINT_PENALTY * (
-        1.0 + 2.0 + plot_ieee13_n5.N_AGENTS * 3.0
-    )
+    result["episode_return_mean"] = np.linspace(-.8, -.2, 7, dtype=np.float32)
     np.testing.assert_allclose(
         plot_ieee13_n5._jax_return(result),
-        -expected_penalty / 1000.0,
+        result["episode_return_mean"] * plot_ieee13_n5.N_AGENTS,
     )
-
-    result["vio_network_failure"] = np.ones(7, dtype=np.float32)
-    with pytest.raises(ValueError, match="requires zero network failures"):
-        plot_ieee13_n5._jax_return(result)
-    with pytest.raises(ValueError, match="requires zero network failures"):
-        plot_ieee13_n5._validate_result(result, "SAGEflex")
+    assert "vio_network_failure" not in result
+    plot_ieee13_n5._validate_result(result, "SAGEflex")
 
 
 def test_epymarl_cache_requires_current_data_pipeline_identity() -> None:
@@ -353,6 +442,27 @@ def test_epymarl_cache_requires_current_data_pipeline_identity() -> None:
     nonfinite_return = dict(result)
     nonfinite_return["return_mean"] = np.full(7, np.nan, dtype=np.float32)
     assert run_benchmark._needs_rerun(nonfinite_return, **kwargs)
+
+
+def test_fresh_framework_results_both_enter_the_timing_summary(tmp_path, monkeypatch):
+    ep = _epymarl_result()
+    jax_result = _sageflex_plot_result()
+    del ep["data_protocol_sha256"]
+    del jax_result["data_protocol_sha256"]
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["run_benchmark", "--data-path", "test"])
+    monkeypatch.setattr(run_benchmark, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(run_benchmark, "configure_data", lambda *args: None)
+    monkeypatch.setattr(run_benchmark, "SCALE_EXPERIMENTS", [
+        (5, 7, "DistNetBattery-v0", None, "ippo_ns", "distnet"),
+    ])
+    monkeypatch.setattr(run_benchmark, "_run_epymarl", lambda *args: ep)
+    monkeypatch.setattr(run_benchmark, "_run_sageflex_subprocess", lambda *args: jax_result)
+    run_benchmark.main()
+    summary = json.loads((tmp_path / "timing_summary.json").read_text())
+    assert set(summary) == {"ep_ippo_n5", "jax_ippo_n5"}
+    assert summary["ep_ippo_n5"]["total_time_s"] == 1.0
+    assert summary["jax_ippo_n5"]["total_time_s"] == 3.0
 
 
 def test_sageflex_cache_requires_complete_metrics_timing_and_contracts() -> None:
@@ -430,21 +540,11 @@ def test_compare_cache_validates_the_full_framework_contract(
         [
             name
             for name in missing_return_metric["metric_names"]
-            if name != "vio_voltage"
+            if name != "episode_return_mean"
         ]
     )
-    del missing_return_metric["vio_voltage"]
+    del missing_return_metric["episode_return_mean"]
     np.savez(tmp_path / "jax.npz", **missing_return_metric)
-    assert not compare._matching_npz_exists(
-        "jax",
-        framework="sageflex",
-        n_agents=5,
-        n_updates=7,
-    )
-
-    failed_network = _sageflex_plot_result()
-    failed_network["vio_network_failure"] = np.ones(7, dtype=np.float32)
-    np.savez(tmp_path / "jax.npz", **failed_network)
     assert not compare._matching_npz_exists(
         "jax",
         framework="sageflex",
@@ -703,7 +803,7 @@ def test_epymarl_entrypoint_forces_the_canonical_dataset(monkeypatch) -> None:
     )
     run_epymarl._merge_environment_options("HEMS_BATTERY_KWARGS_JSON")
     kwargs = json.loads(os.environ["HEMS_BATTERY_KWARGS_JSON"])
-    assert kwargs == {"n_agents": 3, "data_dir": run_epymarl.DATA_DIR}
+    assert kwargs == {"n_agents": 3, "data_dir": os.environ['SAGEFLEX_BENCHMARK_DATA']}
 
 
 @pytest.mark.parametrize("n_agents", (5, 9))
@@ -912,6 +1012,7 @@ def test_scaling_cache_reuses_only_a_valid_partial_timeout(
             [scale_distnet.ENV_STEPS_PER_UPDATE]
         ),
         data_pipeline=np.asarray([scale_distnet.EPYMARL_DATA_PIPELINE]),
+        data_protocol_sha256=np.asarray([data_protocol.configured_protocol_hash()]),
         fleet_contract=np.asarray([scale_distnet.SAGEFLEX_FLEET_CONTRACT]),
         return_contract=np.asarray(
             [scale_distnet.BENCHMARK_RETURN_CONTRACT]
@@ -998,6 +1099,7 @@ def test_scaling_cache_reuses_sageflex_timeout_without_false_progress(
         n_steps=scale_distnet.N_STEPS,
         timeout_seconds=300.0,
     )
+    result['data_protocol_sha256'] = np.asarray([data_protocol.configured_protocol_hash()])
     np.savez(tmp_path / f"{tag}.npz", **result)
     matcher_kwargs = {
         "framework": "SAGEflex",

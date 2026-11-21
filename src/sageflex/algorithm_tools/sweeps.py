@@ -25,6 +25,7 @@ from sageflex.algorithm_tools.configuration import ProjectImports
 from .artifacts import (
     RunBundle,
     _identity_config_document,
+    _portable_dataset_document,
     canonical_json,
     fingerprint_json,
     write_json_document,
@@ -585,15 +586,13 @@ def _train_candidates(output, spec, candidates, sweep_id):
 
 def _sweep_source_and_dataset(spec):
     """Record reproducible sweep inputs without building a learner or controller."""
+    from sageflex import build_episode_provider
     from sageflex.algorithm_tools.configuration import load_config
-    from sageflex.data.profile_cache import (
-        load_cached_profile_data,
-        _close_compact_memmaps,
+    from .provenance import (
+        capture_source_provenance,
+        dataset_provenance,
+        resolved_config_document,
     )
-    from sageflex.data.providers import BaseEpisodeProvider
-    from sageflex.data.assignments import build_profile_requirements
-    from sageflex.networks.profiles import build_network_profile_requirements
-    from .provenance import capture_source_provenance, resolved_config_document
 
     path = Path(spec.base_config_path).resolve()
     config = load_config(path)
@@ -601,42 +600,13 @@ def _sweep_source_and_dataset(spec):
     base_config.pop("seed")
     for parameter in spec.parameters:
         _remove_sweep_path(base_config, _normalise_override_path(parameter))
-    requirements = (
-        *build_profile_requirements(
-            config.agent_configs,
-            config.environment.device_specs,
-            config.environment.agent_spec,
-        ),
-        *build_network_profile_requirements(config, config.environment),
-    )
-    assignments = {
-        **config.profile_assignments,
-        "path": str(resolve_config_data_path(config.data_path, config_path=path)),
-    }
-    cached = load_cached_profile_data(
-        agent_configs=config.agent_configs,
-        profile_assignments=assignments,
-        profile_requirements=requirements,
-        episode_length=config.episode_length,
-    )
+    provider = build_episode_provider(config, purpose="training", config_path=path)
     try:
-        identity = cached["dataset_identity"]
-        splits = BaseEpisodeProvider.build_split_epoch_blocks(
-            num_episode_blocks=len(cached["profile_data"].timeline)
-            // config.episode_length,
-            test_fraction=config.test_fraction,
-            validation_fraction=config.validation_fraction,
+        dataset = _portable_dataset_document(
+            dataset_provenance(provider).to_document()
         )
-        dataset = {
-            "release_id": identity.dataset_id,
-            "content_digest": identity.content_sha256,
-            "portable": identity.portable,
-            "split_episode_ids": {
-                name: list(map(int, ids)) for name, ids in splits.items()
-            },
-        }
     finally:
-        _close_compact_memmaps(cached["profile_data"].signals)
+        provider.close()
     source, _, _ = capture_source_provenance(
         Path(__file__).resolve().parents[3], {}, config_path=path
     )

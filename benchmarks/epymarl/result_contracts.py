@@ -8,20 +8,13 @@ from typing import Any
 import numpy as np
 
 
-SAGEFLEX_DATA_PIPELINE = "agent_meter_grain_v2"
+SAGEFLEX_DATA_PIPELINE = "shared_chronological_grain_v3"
 SAGEFLEX_TIMING_CONTRACT = "process_wall_plus_jit_train_v2"
-BENCHMARK_CONFIG_CONTRACT = "matched_ippo_hyperparameters_v1"
-EPYMARL_DATA_PIPELINE = (
-    "example_device_data_v0.2_shared_profile_0_"
-    "split42_peaks4_3_v1"
-)
+BENCHMARK_CONFIG_CONTRACT = "matched_ippo_chronological_v3"
+EPYMARL_DATA_PIPELINE = "shared_chronological_numpy_v3"
 MATCHED_DISTNET_RETURN_METRICS = frozenset(
     {
-        "cost",
-        "vio_network_failure",
-        "vio_soc_end",
-        "vio_soc_step",
-        "vio_voltage",
+        "episode_return_mean",
     }
 )
 
@@ -87,7 +80,7 @@ def validate_matched_distnet_return_metrics(
     *,
     n_updates: int,
 ) -> None:
-    """Require every metric needed for the matched IEEE13 team return."""
+    """Require the observed learner return, not a reconstructed full-day cost."""
     _require_fields(result, {"metric_names"}, "SAGEflex")
     metric_values = np.asarray(result["metric_names"])
     if metric_values.ndim != 1:
@@ -98,16 +91,12 @@ def validate_matched_distnet_return_metrics(
     missing = sorted(MATCHED_DISTNET_RETURN_METRICS - metric_names)
     if missing:
         raise ValueError(
-            "SAGEflex result cannot reconstruct the matched DistNet return; "
+            "SAGEflex result has no observed DistNet return; "
             f"missing metrics: {missing}"
         )
     _require_fields(result, set(MATCHED_DISTNET_RETURN_METRICS), "SAGEflex")
     for metric_name in MATCHED_DISTNET_RETURN_METRICS:
         _finite_history(result, metric_name, n_updates, "SAGEflex")
-    if np.any(np.asarray(result["vio_network_failure"]) != 0.0):
-        raise ValueError(
-            "SAGEflex return reconstruction requires zero network failures."
-        )
 
 
 def _validate_common_completed(

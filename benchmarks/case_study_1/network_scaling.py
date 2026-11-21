@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 
-from run import run_experiments
+from benchmarks.case_study_1.run import run_experiments
 
 
 def run_network_scaling(parameters):

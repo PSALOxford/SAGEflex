@@ -74,7 +74,7 @@ def training_records(directory, *, steps_per_update=96, naive_training_directory
 def plot_training(records, output, *, constraint_metric='aggregate'):
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
-    from benchmarks.case_study_1.jit_plots import STYLE, save_figure
+    from benchmarks.paper_style import STYLE, save_figure
 
     with plt.rc_context(STYLE):
         figure,axes=plt.subplots(2,1,figsize=(5.5,3.5),sharex=True,layout='constrained')
@@ -154,7 +154,7 @@ def comparison_records(gradmap, fixed):
 def plot_comparison(records, output):
     import matplotlib.pyplot as plt
     from matplotlib.patches import Patch
-    from benchmarks.case_study_1.jit_plots import STYLE, save_figure
+    from benchmarks.paper_style import STYLE, save_figure
 
     colors = {'Fixed': '#8296a5', 'GradMAP': '#448779'}
     with plt.rc_context(STYLE):

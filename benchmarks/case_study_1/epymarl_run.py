@@ -12,7 +12,7 @@ from gymnasium.envs.registration import register
 from pandapower.auxiliary import NUMBA_INSTALLED
 import torch
 
-from transnet_common import EPISODE_STEPS, HIDDEN_DIMS, PPO_EPOCHS, SEED
+from benchmarks.case_study_1.transnet_common import EPISODE_STEPS, HIDDEN_DIMS, PPO_EPOCHS, SEED
 
 
 def run(job_path):
@@ -23,7 +23,7 @@ def run(job_path):
     temporary = progress_path.with_suffix(".tmp")
     epymarl_source = Path(job["epymarl_source"]) / "src"
     sys.path.insert(0, str(epymarl_source))
-    register(id="CS1TransNet-v0", entry_point="transnet_ep_env:TransNetBatteryEnv", kwargs={
+    register(id="CS1TransNet-v0", entry_point="benchmarks.case_study_1.transnet_ep_env:TransNetBatteryEnv", kwargs={
         "dataset_path": job["dataset_path"], "n_agents": job["num_agents"],
         "capacity_scaler": job["capacity_scaler"], "line_mva_limit": job["line_mva_limit"],
         "max_iterations": job["max_iterations"], "tolerance": job["tolerance"],

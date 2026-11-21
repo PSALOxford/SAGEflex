@@ -2,7 +2,6 @@
 
 import argparse
 from pathlib import Path
-import sys
 
 import jax
 import jax.numpy as jnp
@@ -14,12 +13,11 @@ from sageflex.algorithm_tools.rollout import slice_episode_step
 
 
 STUDY = Path(__file__).resolve().parent
-sys.path.insert(0, str(STUDY))
-from run import experiment_jobs, summarize_record
-from prepare import prepare_inputs
-from sageflex_run import training_config
-from transnet_ep_env import TransNetBatteryEnv
-from transnet_common import load_case
+from benchmarks.case_study_1.run import experiment_jobs, summarize_record
+from benchmarks.case_study_1.prepare import prepare_inputs
+from benchmarks.case_study_1.sageflex_run import training_config
+from benchmarks.case_study_1.transnet_ep_env import TransNetBatteryEnv
+from benchmarks.case_study_1.transnet_common import load_case
 from sageflex.networks.transmission_nr_sparse import transmission_case_from_ppc
 
 

@@ -69,7 +69,7 @@ def plot_catalogue(points, output):
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
     import numpy as np
-    from benchmarks.case_study_1.jit_plots import STYLE, save_figure
+    from benchmarks.paper_style import STYLE, save_figure
 
     colours = {1:'#9b5265',100:'#b18462'}
     markers = {1:'s',100:'^'}

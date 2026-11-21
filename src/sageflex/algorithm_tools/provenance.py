@@ -26,7 +26,8 @@ import jax
 import numpy as np
 
 from sageflex.algorithms.api import EnvironmentMetadata
-from sageflex.data.providers import GrainEpisodeProvider
+from sageflex.data.providers import BaseEpisodeProvider
+from sageflex.data.profile_schema import profile_plan_manifest
 from sageflex.algorithm_tools.configuration import CONFIG_MODULE_NAME
 
 from .artifacts import (
@@ -37,10 +38,12 @@ from .artifacts import (
     CORE_NUMERICAL_PACKAGES,
     DatasetProvenance,
     NormalizationProvenance,
+    array_document,
+    sequence_document,
 )
 
 
-def to_json_value(value: Any, *, path: str = "value") -> Any:
+def to_json_value(value: Any, *, path: str = "value", compact: bool = False) -> Any:
     """Convert supported research config values to finite canonical JSON data.
 
     This is deliberately strict. New config-domain objects must define a clear
@@ -56,6 +59,13 @@ def to_json_value(value: Any, *, path: str = "value") -> Any:
         # Configured network/device parameters may be arrays. Keep shape and
         # dtype in their identity; nested lists alone lose both for empty arrays.
         array = np.asarray(value)
+        if compact and array.size >= 2048 and array.dtype.kind in "biufc" and array.dtype.isbuiltin:
+            if np.issubdtype(array.dtype, np.number) and not np.isfinite(array).all():
+                raise ValueError(f"{path} must be finite.")
+            document = array_document(array)
+            if isinstance(value, jax.Array) and value.weak_type:
+                document["__sageflex_artifact__"]["weak_type"] = True
+            return document
         array_description: dict[str, Any] = {
             "dtype": str(array.dtype),
             "shape": list(array.shape),
@@ -64,13 +74,15 @@ def to_json_value(value: Any, *, path: str = "value") -> Any:
             array_description["real"] = to_json_value(
                 np.real(array).tolist(),
                 path=f"{path}.real",
+                compact=False,
             )
             array_description["imag"] = to_json_value(
                 np.imag(array).tolist(),
                 path=f"{path}.imag",
+                compact=False,
             )
         else:
-            array_description["values"] = to_json_value(array.tolist(), path=path)
+            array_description["values"] = to_json_value(array.tolist(), path=path, compact=False)
         if isinstance(value, jax.Array) and value.weak_type:
             array_description["weak_type"] = True
         return {"array": array_description}
@@ -85,11 +97,13 @@ def to_json_value(value: Any, *, path: str = "value") -> Any:
         for key, item in value.items():
             if not isinstance(key, str) or not key:
                 raise TypeError(f"{path} mapping keys must be non-empty strings.")
-            document[key] = to_json_value(item, path=f"{path}.{key}")
+            document[key] = to_json_value(item, path=f"{path}.{key}", compact=compact)
         return document
     if isinstance(value, (list, tuple)):
+        if compact and len(value) >= 2048:
+            return sequence_document(value, lambda entry: to_json_value(entry, path=path, compact=False))
         return [
-            to_json_value(item, path=f"{path}[{index}]")
+            to_json_value(item, path=f"{path}[{index}]", compact=compact)
             for index, item in enumerate(value)
         ]
     if is_dataclass(value) and not isinstance(value, type):
@@ -97,6 +111,7 @@ def to_json_value(value: Any, *, path: str = "value") -> Any:
             field.name: to_json_value(
                 getattr(value, field.name),
                 path=f"{path}.{field.name}",
+                compact=compact,
             )
             for field in fields(value)
             if (field.init or field.metadata.get("resolved", False))
@@ -113,7 +128,7 @@ def to_json_value(value: Any, *, path: str = "value") -> Any:
 
 def resolved_config_document(config: Any) -> dict[str, Any]:
     """Describe one immutable algorithm config without runtime objects."""
-    document = to_json_value(config, path="config")
+    document = to_json_value(config, path="config", compact=True)
     document["algorithm"] = config.algorithm_name
     document["constraint_mode"] = config.constraint_mode
     return document
@@ -149,28 +164,25 @@ def environment_document(
         "environment_parameters": to_json_value(
             env.environment_parameters,
             path="environment.parameters",
+            compact=True,
         ),
-        "agent_names": list(metadata.agent_names),
+        "agent_names": sequence_document(metadata.agent_names),
         "action_type": metadata.action_type,
-        "observation_specs": [_array_spec(spec) for spec in metadata.observation_specs],
-        "action_specs": [_array_spec(spec) for spec in metadata.action_specs],
+        "observation_specs": sequence_document(metadata.observation_specs, _array_spec),
+        "action_specs": sequence_document(metadata.action_specs, _array_spec),
         "global_observation_spec": _array_spec(metadata.global_observation_spec),
-        "action_cardinalities": [
-            list(values) for values in metadata.action_cardinalities
-        ],
+        "action_cardinalities": sequence_document(metadata.action_cardinalities, list),
         "layout": {
             "num_agents": mapping.num_agents,
             "num_devices": mapping.num_devices,
             "num_controllable_devices": mapping.num_controllable_devices,
-            "device_to_agent": np.asarray(mapping.device_to_agent).tolist(),
-            "controllable_device_indices": np.asarray(
-                mapping.controllable_device_indices
-            ).tolist(),
+            "device_to_agent": array_document(mapping.device_to_agent),
+            "controllable_device_indices": array_document(mapping.controllable_device_indices),
             "device_types": to_json_value(
-                env.agent_device_types, path="environment.device_types"
+                env.agent_device_types, path="environment.device_types", compact=True
             ),
             "device_names": to_json_value(
-                env.agent_device_names, path="environment.device_names"
+                env.agent_device_names, path="environment.device_names", compact=True
             ),
         },
         "agent_constraint_names": list(metadata.agent_constraint_names),
@@ -181,7 +193,7 @@ def environment_document(
 def shape_document(
     metadata: EnvironmentMetadata,
     env: Any,
-    provider: GrainEpisodeProvider,
+    provider: BaseEpisodeProvider,
     learner_batch_size: int,
 ) -> dict[str, Any]:
     """Record exact static policy, layout, and learner-input shapes."""
@@ -201,25 +213,21 @@ def shape_document(
         for group_name, group_signals in provider.profile_shapes.items()
     }
     return {
-        "observation_specs": [_array_spec(spec) for spec in metadata.observation_specs],
-        "action_specs": [_array_spec(spec) for spec in metadata.action_specs],
+        "observation_specs": sequence_document(metadata.observation_specs, _array_spec),
+        "action_specs": sequence_document(metadata.action_specs, _array_spec),
         "global_observation_spec": _array_spec(metadata.global_observation_spec),
-        "action_cardinalities": [
-            list(values) for values in metadata.action_cardinalities
-        ],
+        "action_cardinalities": sequence_document(metadata.action_cardinalities, list),
         "layout": {
             "num_agents": mapping.num_agents,
             "num_devices": mapping.num_devices,
             "num_controllable_devices": mapping.num_controllable_devices,
-            "device_to_agent": np.asarray(mapping.device_to_agent).tolist(),
-            "controllable_device_indices": np.asarray(
-                mapping.controllable_device_indices
-            ).tolist(),
+            "device_to_agent": array_document(mapping.device_to_agent),
+            "controllable_device_indices": array_document(mapping.controllable_device_indices),
             "device_types": to_json_value(
-                env.agent_device_types, path="shapes.device_types"
+                env.agent_device_types, path="shapes.device_types", compact=True
             ),
             "device_names": to_json_value(
-                env.agent_device_names, path="shapes.device_names"
+                env.agent_device_names, path="shapes.device_names", compact=True
             ),
         },
         # Each leaf enters a learner update as float32 (B, P_group, T).
@@ -227,7 +235,7 @@ def shape_document(
     }
 
 
-def dataset_provenance(provider: GrainEpisodeProvider) -> DatasetProvenance:
+def dataset_provenance(provider: BaseEpisodeProvider) -> DatasetProvenance:
     """Build portable and local dataset records without conflating identities."""
     identity = provider.dataset_identity
     return DatasetProvenance(
@@ -236,17 +244,18 @@ def dataset_provenance(provider: GrainEpisodeProvider) -> DatasetProvenance:
         portable=identity.portable,
         local_cache_key=provider.cache_key,
         local_path=str(provider.dataset_root),
-        split_episode_ids=provider._dataset_splits(),
+        split_episode_ids=provider.dataset_splits,
+        profile_mapping=profile_plan_manifest(provider.profile_plan),
     )
 
 
 def normalization_provenance(
-    provider: GrainEpisodeProvider,
+    provider: BaseEpisodeProvider,
 ) -> NormalizationProvenance:
-    """Copy the small train-fitted vectors once at run construction."""
+    """Store train-fitted normalization vectors once at run construction."""
     host_stats = jax.device_get(provider.get_normalization_stats("train"))
     parameters = {
-        name: np.asarray(values).tolist() for name, values in sorted(host_stats.items())
+        name: array_document(values) for name, values in sorted(host_stats.items())
     }
     return NormalizationProvenance(
         parameters=parameters,
@@ -265,7 +274,10 @@ def collect_runtime_callables(runtime: Any) -> dict[str, Callable[..., Any]]:
         ),
         "environment.type": type(runtime.environment),
         "network.type": type(runtime.environment.network),
+        "provider.type": type(runtime.episode_provider),
     }
+    if runtime.config.episode_provider_factory is not None:
+        callables["provider.factory"] = runtime.config.episode_provider_factory
     for spec in runtime.environment.device_specs:
         callables[f"device.{spec.type_name}"] = spec.block_class
     return callables

@@ -318,6 +318,7 @@ def test_accumulated_episode_batch_trains_evaluates_and_resumes(
         "    hours=1, dt=0.25, num_parallel_envs=1, episode_batch_size=2,\n"
         "    steps_per_environment_per_update=4, hidden_dims=(4,), training_updates=3,\n"
         "    updates_per_chunk=1, checkpoint_interval_chunks=1, tracking_mode='disabled',\n"
+        "    record_episode_batches=True,\n"
         "    profile_assignments={'assignment': {'agents': 'shared', 'devices': {}, 'network': {}}, 'assignment_seed': 0},\n"
         "    selection_strategy='final', validation_fraction=0., test_fraction=0.25,\n"
         f"    runs_directory={str(tmp_path / 'runs')!r},\n"
@@ -346,6 +347,26 @@ def test_accumulated_episode_batch_trains_evaluates_and_resumes(
     monkeypatch.setattr(module, "_update_chunk", original_chunk)
     resumed = run_training(config, resume_from=checkpoint_run)
     assert resumed.completed_updates == 3
+    from sageflex.algorithm_tools.rollout import episode_gradient_keys
+
+    batch_files = sorted((checkpoint_run / "episode_batches").glob("*.json"))
+    assert [path.stem for path in batch_files] == ["00000001", "00000002", "00000003"]
+    previous_next_key = None
+    for path in batch_files:
+        assert path.read_bytes() == (full.run_directory / "episode_batches" / path.name).read_bytes()
+        recorded = json.loads(path.read_text())
+        parent = jax.random.wrap_key_data(
+            jnp.asarray(recorded["key_data"], dtype=jnp.uint32), impl=recorded["key_impl"]
+        )
+        if previous_next_key is not None:
+            np.testing.assert_array_equal(jax.random.key_data(parent), previous_next_key)
+        next_key, reset_keys, step_keys, _ = episode_gradient_keys(parent, 2, 4)
+        original_next, reset, step, _ = jax.random.split(parent, 4)
+        np.testing.assert_array_equal(jax.random.key_data(next_key), jax.random.key_data(original_next))
+        np.testing.assert_array_equal(jax.random.key_data(reset_keys), jax.random.key_data(jax.random.split(reset, 2)))
+        np.testing.assert_array_equal(jax.random.key_data(step_keys), jax.random.key_data(jax.random.split(step, (4, 2))))
+        previous_next_key = jax.random.key_data(next_key)
+        assert len(recorded["source_block_ids"]) == 2
     assert (checkpoint_run / "policies/final.msgpack").read_bytes() == (full.run_directory / "policies/final.msgpack").read_bytes()
     assert (checkpoint_run / "checkpoints/resume_00000003.msgpack").read_bytes() == (full.run_directory / "checkpoints/resume_00000003.msgpack").read_bytes()
     records = [record for record in read_metrics(checkpoint_run / "metrics.jsonl") if record.kind == "train" and record.step > 0]

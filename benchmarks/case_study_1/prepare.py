@@ -7,7 +7,7 @@ import sys
 
 import numpy as np
 
-from transnet_common import EPISODE_STEPS, synthetic_profiles
+from benchmarks.case_study_1.transnet_common import EPISODE_STEPS, synthetic_profiles
 
 
 def prepare_inputs(destination: Path, episode_count: int, case_name: str) -> None:

@@ -114,6 +114,7 @@ def scan_policy_episode(
     deterministic: bool,
     record_step: Any,
     include_grid_telemetry: bool = False,
+    environment_step_keys: jax.Array | None = None,
 ):
     """Run one full-physics episode and record a caller-selected PyTree.
 
@@ -122,9 +123,12 @@ def scan_policy_episode(
     record gains a leading time axis; only active rows should be scored.
     Physical, policy and PRNG state stay unchanged after an episode ends.
     This function is eager-readable and composes with jit, vmap and scan.
+    ``environment_step_keys`` can supply the learner's exact time-major PRNG
+    keys for paired replay. Otherwise keys are split from ``environment_key``.
     """
 
-    def step(carry, next_index):
+    def step(carry, inputs):
+        next_index, supplied_key = inputs
         previous, previous_step, controller, policy_key, physics_key, active = carry
         next_policy_key, step_policy_key = jax.random.split(policy_key)
         policy_input = previous_step.replace(
@@ -138,7 +142,10 @@ def scan_policy_episode(
             deterministic=deterministic,
         )
         actions = jnp.where(active, actions, jnp.zeros_like(actions))
-        next_physics_key, step_key = jax.random.split(physics_key)
+        if environment_step_keys is None:
+            next_physics_key, step_key = jax.random.split(physics_key)
+        else:
+            next_physics_key, step_key = physics_key, supplied_key
         profile_step = slice_episode_step(profiles, next_index)
         if include_grid_telemetry:
             candidate, candidate_step, telemetry = _step_with_distribution_telemetry(
@@ -169,9 +176,9 @@ def scan_policy_episode(
     return jax.lax.scan(
         step,
         (state, time_step, policy_state, action_key, environment_key, jnp.bool_(True)),
-        episode_next_time_indices(
+        (episode_next_time_indices(
             num_steps=env.episode_length, episode_length=env.episode_length
-        ),
+        ), environment_step_keys),
     )
 
 
@@ -359,21 +366,30 @@ def collect_policy_rollout(
     )
 
 
-def iter_policy_rollouts(
+def iter_policy_records(
     env: Any,
     policy: Policy,
     *,
     evaluation_seed: int,
     episode_indices: Sequence[int],
     deterministic: bool,
+    record_step: Any,
+    initial_state_arrays: tuple[jax.Array, ...] | None = None,
     include_grid_telemetry: bool = False,
-) -> Iterator[RolloutTrace]:
-    """Replay independent test episodes once and yield each requested trace.
+) -> Iterator[tuple[int, Any]]:
+    """Replay independent test episodes and yield caller-selected host records.
 
     Replay stays chronological through the largest requested index. Each episode
     uses the evaluator's policy preparation/reset and separate action/environment
     keys. Unique requested traces move to the host in chronological order. The
-    iterator retains no trace history; an empty request yields no traces.
+    ``record_step`` has the same pure-JAX signature as ``scan_policy_episode``
+    and returns a dictionary without an ``active`` key (added by this iterator).
+    Reduce large device arrays there before the scan stores them. Returned
+    records have a leading active-time axis. The iterator yields
+    ``(episode_index, records)`` and retains no history. All preceding episodes
+    still execute so nonzero-day PRNG and policy state match evaluation.
+    ``initial_state_arrays`` fixes each day's physical reset, for example to
+    ``env.initial_state_arrays(use_random_perturbation=False)``.
     Set ``include_grid_telemetry`` for full distribution/transmission arrays.
     """
     if env.data_split != "test":
@@ -385,14 +401,6 @@ def iter_policy_rollouts(
     if not requested_indices:
         return
     requested_index_set = set(requested_indices)
-    observation_specs = env.observation_spec()
-    action_specs = env.action_spec()
-    observation_offsets = np.r_[
-        0, np.cumsum([observation_specs[name].shape[0] for name in env.agents])
-    ]
-    action_offsets = np.r_[
-        0, np.cumsum([action_specs[name].shape[0] for name in env.agents])
-    ]
 
     def collect_episode(
         current_policy: Policy,
@@ -402,16 +410,9 @@ def iter_policy_rollouts(
         environment_key: jax.Array,
         episode: Any,
     ) -> tuple[Any, jax.Array, jax.Array, dict[str, Any]]:
-        state, time_step = env.reset_env(reset_key, slice_episode_step(episode, 0))
-
-        def record_step(previous, candidate, candidate_step, actions, telemetry):
-            del previous
-            return dict(
-                actions=actions,
-                states=candidate,
-                time_steps=candidate_step,
-                telemetry=telemetry,
-            )
+        state, time_step = env.reset_env(
+            reset_key, slice_episode_step(episode, 0), initial_state_arrays
+        )
 
         final_carry, (valid, trace) = scan_policy_episode(
             env,
@@ -440,14 +441,11 @@ def iter_policy_rollouts(
     action_key = jax.random.fold_in(base_key, 1)
     policy_state = policy.initial_state(())
     for current_episode_index in range(max(requested_indices) + 1):
-        metadata = env.episode_provider.get_episode_metadata(
-            current_episode_index, split="test"
-        )
+        source_episode = env.episode_provider.get_episode(split="test", index=current_episode_index)
+        metadata = source_episode.metadata
         episode = jax.tree.map(
             lambda values: jnp.asarray(values, dtype=jnp.float32),
-            env.episode_provider.get_episode_profiles(
-                current_episode_index, split="test"
-            ),
+            source_episode.profiles,
         )
         policy_state = policy.prepare_episode(
             policy_state,
@@ -469,36 +467,68 @@ def iter_policy_rollouts(
         if current_episode_index in requested_index_set:
             active = np.asarray(jax.device_get(trace["active"]), dtype=np.bool_)
             host_trace = _host_time_slice(trace, int(np.count_nonzero(active)))
-            arrays = host_trace["time_steps"]
-            time_steps = TimeStep(
-                observations={
-                    name: arrays.observations[
-                        ..., observation_offsets[i] : observation_offsets[i + 1]
-                    ]
-                    for i, name in enumerate(env.agents)
-                },
-                rewards={
-                    name: arrays.rewards[..., i] for i, name in enumerate(env.agents)
-                },
-                global_observation=arrays.global_observation,
-                first=arrays.first,
-                terminated=arrays.terminated,
-                truncated=arrays.truncated,
-                discount=arrays.discount,
-                costs=arrays.costs,
-                constraints=arrays.constraints,
-            )
-            yield RolloutTrace(
-                episode_index=current_episode_index,
-                actions={
-                    name: host_trace["actions"][
-                        ..., action_offsets[i] : action_offsets[i + 1]
-                    ]
-                    for i, name in enumerate(env.agents)
-                },
-                states=host_trace["states"],
-                time_steps=time_steps,
-                telemetry=host_trace["telemetry"],
-            )
-            del host_trace
+            yield current_episode_index, host_trace
         del trace
+
+
+def iter_policy_rollouts(
+    env: Any,
+    policy: Policy,
+    *,
+    evaluation_seed: int,
+    episode_indices: Sequence[int],
+    deterministic: bool,
+    include_grid_telemetry: bool = False,
+    initial_state_arrays: tuple[jax.Array, ...] | None = None,
+) -> Iterator[RolloutTrace]:
+    """Collect complete test traces with the evaluator's chronological keys."""
+    observation_specs = env.observation_spec()
+    action_specs = env.action_spec()
+    observation_offsets = np.r_[
+        0, np.cumsum([observation_specs[name].shape[0] for name in env.agents])
+    ]
+    action_offsets = np.r_[
+        0, np.cumsum([action_specs[name].shape[0] for name in env.agents])
+    ]
+
+    def record_step(previous, candidate, candidate_step, actions, telemetry):
+        return dict(actions=actions, states=candidate,
+                    time_steps=candidate_step, telemetry=telemetry)
+
+    for episode_index, host_trace in iter_policy_records(
+        env, policy, evaluation_seed=evaluation_seed,
+        episode_indices=episode_indices, deterministic=deterministic,
+        record_step=record_step, initial_state_arrays=initial_state_arrays,
+        include_grid_telemetry=include_grid_telemetry,
+    ):
+        arrays = host_trace["time_steps"]
+        time_steps = TimeStep(
+            observations={
+                name: arrays.observations[
+                    ..., observation_offsets[i] : observation_offsets[i + 1]
+                ]
+                for i, name in enumerate(env.agents)
+            },
+            rewards={
+                name: arrays.rewards[..., i] for i, name in enumerate(env.agents)
+            },
+            global_observation=arrays.global_observation,
+            first=arrays.first,
+            terminated=arrays.terminated,
+            truncated=arrays.truncated,
+            discount=arrays.discount,
+            costs=arrays.costs,
+            constraints=arrays.constraints,
+        )
+        yield RolloutTrace(
+            episode_index=episode_index,
+            actions={
+                name: host_trace["actions"][
+                    ..., action_offsets[i] : action_offsets[i + 1]
+                ]
+                for i, name in enumerate(env.agents)
+            },
+            states=host_trace["states"],
+            time_steps=time_steps,
+            telemetry=host_trace["telemetry"],
+        )

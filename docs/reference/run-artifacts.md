@@ -1,8 +1,8 @@
 # Run artifact format
 
 A run directory is the authoritative record of one experiment. Remote tracking
-is optional and never replaces it. Current bundle, metric, checkpoint, and
-policy formats are version `1.0.0`; new evaluation reports use `1.1.0`.
+is optional and never replaces it. Current bundles and evaluation reports use
+version `1.1.0`; metric, checkpoint and policy formats use `1.0.0`.
 
 :::{warning}
 Evaluate or resume only a trusted run directory. Its copied `config.py` and
@@ -20,10 +20,12 @@ runs/<timestamp>_<name>/
 ├── dataset.json
 ├── source.json
 ├── source.patch                 # present only when needed
+├── arrays/                      # large ordered metadata; NPY or JSONL.gz
 ├── metrics.jsonl
 ├── selection.json
 ├── tracking.json
 ├── checkpoints/resume_<step>.msgpack
+├── checkpoints/arrays/          # large normalization arrays, when present
 ├── policies/<selected-or-final>.msgpack
 ├── evaluation.json
 └── evaluations/<evaluation-id>.json
@@ -59,6 +61,25 @@ checkpoint still supports resume; policy artifacts alone do not.
   array shape, dtype, and contents contribute to configuration identity.
   Reconstruction still executes the saved Python source, not this JSON.
 
+Large built-in numeric arrays (at least 2,048 elements) use an
+`__sageflex_artifact__` descriptor: relative `path`, `encoding`, `dtype`, `shape`
+and SHA-256 of the contiguous array bytes. The NPY payload is lossless and
+loads with `numpy.load(path, allow_pickle=False)`. Small or special-dtype
+arrays retain the explicit JSON representation above.
+
+Long ordered sequences, such as `agent_configs`, use one canonical JSON
+record per line in a compressed `.jsonl.gz` file. Their descriptors record
+the count and hash of the uncompressed lines. Device order, ownership,
+capacity and parameters are retained, not aggregated. Read these records
+with `gzip.open(path, 'rt')` and `json.loads(line)`.
+
+Run identity includes these descriptors, not machine-local paths. Opening a
+bundle verifies payload contents. Copy the entire run directory when moving
+an experiment. A standalone checkpoint with large normalization arrays also
+needs its sibling `arrays/` directory; loading checks these files before
+deserializing learner state. Resume reconstruction still uses the saved
+configuration and verified provider.
+
 `metadata.json`
 : Run identity; environment shapes; seeds; normalization; Python, JAX, backend,
   package and hardware details; declared network boundary/solver dtypes; the
@@ -71,7 +92,11 @@ checkpoint still supports resume; policy artifacts alone do not.
   recorded under accelerator packages. Supported `PF_NR_*` solver overrides
   and `SPINEAX_FACTOR_CACHE` are captured by name and value; arbitrary process
   environment variables remain excluded because they may contain secrets.
-  `details.data_assignments` retains every target-to-source mapping; the training
+  `details.data_assignments` retains the provider's assignment description;
+  custom providers may store a compact mapping manifest instead of every target.
+  `dataset.profile_mapping` records the effective mapping's shapes, dtypes and
+  content hashes for compatibility. The saved config reconstructs the arrays.
+  The training
   console shows only the first five targets per profile group.
 
 `dataset.json`
@@ -130,7 +155,7 @@ checkpoint still supports resume; policy artifacts alone do not.
 | Field | Scope |
 | --- | --- |
 | `compile_seconds` | Initial learner warm-up/compilation, not environment or dataset construction |
-| `learner_seconds` (`steady_seconds`) | Training chunks: batch retrieval/transfer, updates, and metric synchronization |
+| `learner_seconds` (`steady_seconds`) | Training chunks: batch retrieval/transfer, updates, metric synchronization, and optional episode-batch record writes |
 | `validation_seconds_including_compile` | Validation calls, including their first compilation |
 | `runner_seconds` | Remaining timed work, including checkpoint/metric/tracking and final-policy publication |
 | `end_to_end_training_seconds` | Learner + validation + runner time; **excludes** initial build and learner compilation, final metadata writing, and tracker shutdown |

@@ -29,8 +29,8 @@ def run_sageflex_learner(
         learner_state = learner.initialize(jax.random.PRNGKey(config.seed))
         iterator = runtime.episode_provider.batches(
             split="train",
-            batch_size=config.num_parallel_envs,
-            seed=config.seed,
+            batch_size=learner.episode_batch_size or config.num_parallel_envs,
+            seed=config.training_episode_order_seed,
             shuffle=True,
             repeat=True,
         )

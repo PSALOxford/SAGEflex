@@ -11,7 +11,7 @@ def ippo_config(**options):
     for name in ('proximal_updates', 'initial_proximal_coefficient',
                  'minimum_proximal_coefficient', 'maximum_proximal_coefficient',
                  'proximal_adjustment_factor', 'trust_region_radius',
-                 'checkpoint_environment_step'):
+                 'checkpoint_environment_step', 'record_episode_batches'):
         del configuration[name]
     configuration.update(algorithm=PRDL_IPPO, ppo_epochs=10, num_minibatches=1,
                          gamma=.9999, gae_lambda=.95, clip_epsilon=.2,

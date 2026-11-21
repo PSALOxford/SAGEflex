@@ -68,6 +68,7 @@ from sageflex.agents.batching import (
 from sageflex.agents.networks import IndependentGaussianPolicy, get_activation
 from sageflex.algorithm_tools.distributions import gaussian_entropy
 from sageflex.algorithm_tools.rollout import (
+    episode_gradient_keys,
     episode_next_time_indices,
     select_environment_rows,
     slice_episode_step,
@@ -143,6 +144,13 @@ class _GradMAConfig(BaseTrainingConfig):
 
     hidden_dims: tuple[int, ...] = field(kw_only=True)
     """Required ordered hidden-layer widths, for example (128, 64, 32)."""
+
+    record_episode_batches: bool = False
+    """Save ordered source IDs and update PRNG keys for matched baselines.
+
+    Optional host-side I/O after each actual update; excludes discarded warmup.
+    Records use ``episode_gradient_keys`` and contain no expanded profiles.
+    """
 
     actor_hidden_dims: tuple[int, ...] | None = None
     """Policy hidden widths; overrides hidden_dims when specified."""
@@ -771,17 +779,8 @@ class GradMALearner:
         learner_state: GradMALearnerState,
         episode_batch: EpisodeBatch,
     ) -> tuple[GradMALearnerState, TrainingMetrics]:
-        next_rng, reset_rng, step_rng, noise_rng = jax.random.split(
-            learner_state.rng,
-            4,
-        )
-        reset_keys = jax.random.split(
-            reset_rng,
-            self.episode_batch_size,
-        )
-        step_keys = jax.random.split(
-            step_rng,
-            (self.env.episode_length, self.episode_batch_size),
+        next_rng, reset_keys, step_keys, noise_rng = episode_gradient_keys(
+            learner_state.rng, self.episode_batch_size, self.env.episode_length,
         )
         action_noise = self._noise_by_group(noise_rng)
         constraint_weights = reward_penalties(
@@ -1162,7 +1161,7 @@ def _update_chunk(
     compiled_updates: dict[tuple[int, bool], Any],
 ) -> tuple[tuple[list[jax.Array], tuple[int, ...]], ...]:
     """Read one batch per update and advance independent learner states."""
-    from sageflex.algorithm_tools.training import print_metrics, update_seeds
+    from sageflex.algorithm_tools.training import print_metrics, update_seeds, record_episode_batch
 
     single_seed = len(runs) == 1
     snapshots = tuple(run.iterator.snapshot() for run in runs)
@@ -1207,7 +1206,12 @@ def _update_chunk(
             seconds_per_seed = (time.perf_counter() - compile_start) / len(runs)
             for run in runs:
                 run.compile_seconds += seconds_per_seed
+        parent_keys = (state.rng,) if single_seed else tuple(previous.rng for previous in state)
         state, metrics = update(state, profiles)
+        for run, key, batch in zip(runs, parent_keys, batches, strict=True):
+            if run.runtime.config.record_episode_batches:
+                jax.block_until_ready(metrics)
+                record_episode_batch(run, run.completed_updates + offset + 1, key, batch)
         metric_values = cast(jax.Array, metrics.metric_values)
         rows = (metric_values,) if single_seed else metric_values
         for index, (run, batch, row) in enumerate(

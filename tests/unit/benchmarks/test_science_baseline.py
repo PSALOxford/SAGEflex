@@ -161,6 +161,7 @@ def _aggregate(cost: float, observation_count: int) -> dict[str, Any]:
                 "applicable_events": observation_count,
                 "frequency": 0.0,
                 "mean_episode_magnitude": 0.0,
+                "mean_episode_normalized_magnitude": 0.0,
                 "violation_events": 0,
             }
         },
@@ -169,6 +170,7 @@ def _aggregate(cost: float, observation_count: int) -> dict[str, Any]:
                 "applicable_events": observation_count,
                 "frequency": 0.0,
                 "mean_episode_magnitude": 0.0,
+                "mean_episode_normalized_magnitude": 0.0,
                 "violation_events": 0,
             }
         },
@@ -196,6 +198,7 @@ def _episode(cost: float, source_block_id: int, episode_index: int) -> dict[str,
                 "applicable_events": 96,
                 "frequency": 0.0,
                 "cumulative_magnitude": 0.0,
+                "normalized_cumulative_magnitude": 0.0,
                 "violation_events": 0,
             }
         },
@@ -204,6 +207,7 @@ def _episode(cost: float, source_block_id: int, episode_index: int) -> dict[str,
                 "applicable_events": 96,
                 "frequency": 0.0,
                 "cumulative_magnitude": 0.0,
+                "normalized_cumulative_magnitude": 0.0,
                 "violation_events": 0,
             }
         },
@@ -277,10 +281,7 @@ def _create_run(
         path,
         algorithm="ippo",
         environment={
-            "differentiability": {
-                "certification_id": "hems-copper-plate/action-v2",
-                "status": "pending",
-            }
+            "environment_type": "sageflex.envs.hems:HEMS",
         },
         shapes={},
         normalization=NormalizationProvenance(
@@ -328,6 +329,7 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
         "content_digest": "c" * 64,
         "portable": True,
         "split_episode_ids": splits,
+        "profile_mapping": {},
     }
     dataset_fingerprint = fingerprint_json(portable_dataset)
     config_path = repository / definition.config_path
@@ -569,6 +571,7 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
             "deterministic": True,
             "information_set": "current_observation",
             "requested_max_episodes": None,
+            "nominal_reset": False,
             "evaluation_seeds": [314159],
             "selected_policy": selected_policy,
             "selected_policy_sha256": hashlib.sha256(
@@ -593,10 +596,9 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
                 }
             ],
         }
-        evaluation_id = fingerprint_json(protocol)
         evaluation = {
-            "schema_version": "1.0.0",
-            "evaluation_id": evaluation_id,
+            "schema_version": "1.1.0",
+            "protocol_id": fingerprint_json(protocol),
             "protocol": protocol,
             "run_identity": opened.identity.to_document(),
             "deterministic": True,
@@ -616,6 +618,8 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
             ],
             "wall_time_seconds": 0.2,
         }
+        evaluation_id = SCIENCE_MODULE["evaluation_report_fingerprint"](evaluation)
+        evaluation["evaluation_id"] = evaluation_id
         _write_json(
             run / "evaluation.json",
             evaluation,
@@ -949,12 +953,11 @@ def test_exporter_rejects_non_test_episode_ids(tmp_path):
         / "final-candidate-0000-pilot-seed-7"
         / "evaluation.json"
     )
-    _mutate_json(
-        evaluation,
-        lambda document: document["per_seed"][0]["episodes"][0].update(
-            source_block_id=0
-        ),
-    )
+    def change_episode(document):
+        document["per_seed"][0]["episodes"][0]["source_block_id"] = 0
+        document["evaluation_id"] = SCIENCE_MODULE["evaluation_report_fingerprint"](document)
+
+    _mutate_json(evaluation, change_episode)
 
     with pytest.raises(ValueError, match="exact test episode IDs mismatch"):
         _export(bundle)

@@ -10,6 +10,8 @@ from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
+import jax
+import jax.numpy as jnp
 
 from sageflex.networks.distribution import DistributionNetwork
 from sageflex.networks.transmission_distribution import (
@@ -21,6 +23,41 @@ from sageflex.viz_tools.network_series import substation_power_series
 
 
 _MAX_INDIVIDUAL_TRACES = 8
+
+
+def build_power_bins(device_groups, bins_per_group=512):
+    """Build a JAX recorder for fixed display groups, without changing physics.
+
+    ``device_groups`` contains one ordered integer index array per resource
+    type. The returned callable maps a device vector ``(D,)`` to bin means
+    ``(sum(B_group),)``. It composes with jit, scan and vmap. The second return
+    value gives the number of devices per bin. With x64 enabled, sums use
+    float64 and return float32, as in :func:`block_mean_heatmap`.
+    Group order and uneven bin boundaries match the host plotting function.
+    """
+    bins = []
+    for indices in device_groups:
+        indices = np.asarray(indices, dtype=np.int32)
+        boundaries = np.linspace(0, len(indices), min(len(indices), bins_per_group) + 1,
+                                 dtype=int)
+        bins.extend(indices[first:last] for first, last in zip(boundaries[:-1], boundaries[1:]))
+    counts = np.asarray([len(indices) for indices in bins], dtype=np.int32)
+    # Each group has at most two bin widths. Gather exact-width rows, avoiding
+    # both a per-device scan output and padding a million-element vector.
+    by_width = []
+    for width in np.unique(counts):
+        positions = np.flatnonzero(counts == width)
+        by_width.append((jnp.asarray(positions), jnp.asarray(np.stack([bins[i] for i in positions]))))
+
+    def summarize(power_fraction):
+        means = jnp.zeros(len(bins), dtype=jnp.float32)
+        for positions, indices in by_width:
+            averaged = jnp.mean(power_fraction[indices], axis=1,
+                                dtype=jnp.float64 if jax.config.x64_enabled else jnp.float32)
+            means = means.at[positions].set(averaged.astype(jnp.float32))
+        return means
+
+    return summarize, counts
 
 
 def block_mean_heatmap(power_fraction, counts, bins_per_type=512):

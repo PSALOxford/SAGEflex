@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from run import ROOT, capture_source, hardware_metadata, source_hashes
+from benchmarks.case_study_1.run import ROOT, capture_source, hardware_metadata, source_hashes
 
 
 BOUNDARIES = ("host_bridge", "split_device", "step", "rollout", "update", "trainer")
@@ -111,7 +111,7 @@ def run_experiments(parameters):
         job_path = output / f"{job['id']}.job.json"
         job_path.write_text(json.dumps(job, indent=2) + "\n")
         environment = {**os.environ, "JAX_PLATFORMS": parameters.jax_platform,
-                       "PYTHONPATH": str(source / "src"), "PYTHONUNBUFFERED": "1",
+                       "PYTHONPATH": os.pathsep.join((str(source / "src"), str(source))), "PYTHONUNBUFFERED": "1",
                        "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
                        "XDG_CACHE_HOME": str(output / "cache"), "XLA_PYTHON_CLIENT_PREALLOCATE": "false",
                        "JAX_ENABLE_COMPILATION_CACHE": "false"}

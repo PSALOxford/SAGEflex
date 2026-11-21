@@ -147,6 +147,7 @@ def _prepare_evaluation_shell(
         load_policy=lambda policy, metadata: object(),
     )
     runtime = SimpleNamespace(
+        config=config,
         algorithm_definition=algorithm,
         environment_metadata=object(),
         environment=object(),

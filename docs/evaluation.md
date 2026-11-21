@@ -4,6 +4,72 @@ orphan: true
 
 # Evaluation
 
+## Custom baselines from a saved run
+
+Open the saved configuration and dataset through the same path used by
+`sageflex.evaluate`. This keeps the recorded splits and checks compatibility.
+
+```python
+import jax.numpy as jnp
+from sageflex.algorithm_tools.artifacts import RunBundle
+from sageflex.evaluation.policy import FixedPolicy
+from sageflex.evaluation.runs import open_evaluation_runtime
+from sageflex.evaluation.rollouts import iter_policy_records
+
+def record_cost(previous, current, time_step, actions, telemetry):
+    return {"cost": time_step.costs.raw_agent.sum() + time_step.costs.raw_global_extra}
+
+bundle = RunBundle.open("runs/<run>")
+with open_evaluation_runtime(bundle) as runtime:
+    env = runtime.environment
+    policy = FixedPolicy(
+        jnp.zeros(env.num_action_components, dtype=jnp.float32),
+        runtime.environment_metadata,
+    )
+    for day, records in iter_policy_records(
+        env, policy, evaluation_seed=1001, episode_indices=(0,),
+        deterministic=True, record_step=record_cost,
+    ):
+        print(day, records.keys())
+```
+
+This example uses zero **continuous policy commands**, not zero device power.
+For categorical actions, pass int32 indices. To replay a trained policy,
+use `load_selected_policy(bundle, runtime)` in the context instead.
+The runtime closes its profile provider when the context exits.
+
+## Nominal resets and compact records
+
+`sageflex.evaluate(run, nominal_reset=True)` uses the environment's nominal
+physical initial state. The default, `False`, retains the environment's usual
+reset behavior. The saved evaluation protocol records this choice. It is
+separate from `mode="chronological_carry"`, which carries physical state after
+the first reset.
+
+For large experiments, `sageflex.evaluation.rollouts.iter_policy_records`
+accepts a pure JAX function
+`record_step(previous_state, next_state, time_step, actions, telemetry)`.
+Return a dictionary of arrays; reduce large device arrays inside this function
+before the scan stores them. The iterator adds an `active` mask and yields
+`(episode_index, host_records)` with only active time rows. It runs independent
+test episodes chronologically through the last requested day, including earlier
+days needed to preserve policy state and random keys. Pass nominal arrays with
+`initial_state_arrays=env.initial_state_arrays(use_random_perturbation=False)`.
+
+`sageflex.viz_tools.dispatch.build_power_bins(device_groups)` returns a JAX
+function mapping `(devices,)` power fractions to fixed display-bin means and
+an array of bin populations. Groups are ordered integer device-index arrays.
+It changes displayed resolution, not device physics. With x64 enabled it uses
+the same float64 reduction and float32 output as `block_mean_heatmap`.
+`iter_policy_rollouts` remains available when full state/action traces are needed.
+
+For paired experiments, `scan_policy_episode(..., environment_step_keys=keys)`
+uses the supplied chronological keys, one per transition. Omit this argument
+to retain its normal key splitting. Supply the same reset key separately.
+CS4's `paired_training.py` reads these keys and episode IDs from a native run's
+`episode_batches/`, not from a reconstructed training schedule. A chunk-mean
+training metric is not a per-update cost and must not be paired with one day.
+
 ## Animate a saved policy
 
 ```python
