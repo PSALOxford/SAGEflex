@@ -22,7 +22,7 @@ transmission-distribution studies.
 
 ## Train a million agents on a million-node network
 
-**1,020,000 independent policies · 1,024,206 electrical nodes · 2 H100 GPUs**
+**1,020,000 no-parameter-sharing agents · 1,024,206-node network with exact AC power flow · 2 H100 GPUs · 9 hours**
 
 SAGEflex trained GradMAP across **120 connected IEEE8500 feeders**, with a
 separate policy for every battery, heat pump and generator: **165.24 million
@@ -53,11 +53,7 @@ terminal violations remain.
 [Measurement details and figure sources](docs/_static/gallery/million_agents.json)
 · [Multi-GPU experiments](benchmarks/multi_gpu/README.md).
 
-## Trained policy dispatch
-
-GradMAP on held-out profiles. Network examples use cuDSS; HEMS has no
-power-flow solver. These single-seed examples illustrate dispatch, not safety
-or algorithm superiority. [Configs, commands, and measurements](docs/reproducibility/policy-gallery.md).
+## GIF Illustration
 
 | HEMS · 3 agents | IEEE13 · 10 agents |
 | --- | --- |
