@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1050 200" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 380" role="img" aria-labelledby="title desc">
   <title id="title">SAGEflex</title>
-  <desc id="desc">Four quiet grid-edge flexibility signals converge into one blue coordinated response beside the SAGEflex wordmark.</desc>
+  <desc id="desc">The SAGEflex wordmark sits above four grid-edge flexibility signals that converge into one blue coordinated response.</desc>
   <style>
     .signal,
     .response,
@@ -57,7 +57,7 @@
     <path id="word-flex" d="M838.730 52.010 L828.615 0.000 L818.780 0.000 L828.895 52.010 L820.582 52.010 L822.000 59.168 L830.312 59.168 L831.572 65.853 Q832.832 71.978 834.880 75.005 Q836.928 78.033 840.322 79.590 Q843.717 81.165 849.020 81.165 Q853.062 81.165 855.793 80.500 L854.375 73.010 L851.908 73.343 L849.405 73.448 Q845.957 73.448 844.120 71.663 Q842.283 69.895 841.197 64.470 L840.165 59.168 L851.697 59.168 L850.280 52.010 L838.730 52.010 Z M847.920 0.000 L863.670 81.165 L873.522 81.165 L857.720 0.000 L847.920 0.000 Z M885.000 27.510 Q884.668 25.603 884.510 21.333 Q884.510 14.053 888.150 10.168 Q891.790 6.283 899.105 6.283 Q904.408 6.283 908.730 8.908 Q913.053 11.533 915.467 16.083 L923.010 12.635 Q919.020 5.478 912.860 2.188 Q906.717 -1.103 897.967 -1.103 Q886.977 -1.103 880.870 4.988 Q874.780 11.095 874.780 22.155 Q874.780 33.145 878.648 41.860 Q882.533 50.593 889.585 55.423 Q896.655 60.270 905.457 60.270 Q916.658 60.270 922.888 54.635 Q929.135 49.000 929.135 38.728 Q929.135 32.970 927.822 27.510 L885.000 27.510 Z M919.125 35.053 L919.352 38.990 Q919.352 45.780 915.817 49.385 Q912.283 52.990 905.668 52.990 Q898.352 52.990 893.347 48.318 Q888.342 43.645 886.312 35.053 L919.125 35.053 Z M971.894 0.000 L960.467 24.290 L939.694 0.000 L928.809 0.000 L955.707 30.415 L941.269 59.168 L951.612 59.168 L962.164 36.155 L981.309 59.168 L992.579 59.168 L966.924 30.520 L982.289 0.000 L971.894 0.000 Z"/>
   </defs>
 
-  <g aria-hidden="true">
+  <g aria-hidden="true" transform="translate(52.07 110) scale(1.42409)">
     <path class="signal individual" fill="none" stroke="#94a3b8" d="M24 28H79C129 28 126 94 205 94"/>
     <path class="signal individual" fill="none" stroke="#94a3b8" d="M24 72H86C134 72 137 94 205 94"/>
     <path class="signal individual" fill="none" stroke="#94a3b8" d="M24 116H84C132 116 139 94 205 94"/>
@@ -76,7 +76,7 @@
     <path class="particle response-particle" fill="none" stroke="#00a8ef" stroke-dasharray="1 32" d="M205 94H233C247 94 247 57 261 57s14 75 29 75 14-38 29-38h43"/>
   </g>
 
-  <g transform="translate(0 139) scale(1 -1)">
+  <g transform="translate(-332 96) scale(1 -1)">
     <use href="#word-sage" fill="#0b1d36"/>
     <use href="#word-flex" fill="#00a8ef" transform="translate(-88 0)"/>
   </g>

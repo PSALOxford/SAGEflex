@@ -23,7 +23,7 @@ html[data-theme="dark"] {
 .navbar-brand.logo img.logo__image {
   width: auto;
   max-width: min(220px, 34vw);
-  height: 36px;
+  height: 54px;
   object-fit: contain;
 }
 

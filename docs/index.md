@@ -9,15 +9,14 @@ html_theme.sidebar_secondary.remove: true
   <div class="sf-hero-copy">
     <div class="sf-hero-brand" role="img" aria-label="SAGEflex">
       <img class="sf-brand-light" src="_static/brand/sageflex-logo-light.svg" alt="">
-      <img class="sf-brand-dark" src="_static/brand/sageflex-logo-dark.svg" alt="">
+      <img class="sf-brand-dark dark-light" src="_static/brand/sageflex-logo-dark.svg" alt="">
     </div>
     <div class="sf-eyebrow"><span></span> JAX-native multi-agent research</div>
     <a class="sf-maturity" href="api-stability.html">Pre-1.0 · research software</a>
     <h1 id="sf-hero-title"><span>Control and coordination of</span><br><em>grid-edge flexibility</em></h1>
     <p class="sf-hero-lead">
-      <strong>SAGEflex</strong> (Scaling-up Agents-based Grid-Edge
-      Flexibility) is a JAX-native research platform for multi-agent control
-      and coordination of grid-edge flexibility.
+      <strong>SAGEflex: A Platform for at Scale Agent-based Grid-Edge Flexibility</strong>.
+      Built on JAX for multi-agent control and coordination.
     </p>
     <div class="sf-actions">
       <a class="sf-button sf-button-primary" href="quickstart.html">Run the CPU quickstart <span>→</span></a>

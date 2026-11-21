@@ -1,12 +1,12 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/_static/brand/sageflex-logo-dark.svg">
-    <img src="docs/_static/brand/sageflex-logo-light.svg" alt="SAGEflex" width="640">
+    <img src="docs/_static/brand/sageflex-logo-light.svg" alt="SAGEflex" width="400">
   </picture>
 </p>
 
 <p align="center">
-  <strong>Scaling-up Agents-based Grid-Edge Flexibility</strong>
+  <strong>SAGEflex: A Platform for at Scale Agent-based Grid-Edge Flexibility</strong>
 </p>
 
 <p align="center">
