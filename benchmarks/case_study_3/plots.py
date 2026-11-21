@@ -47,7 +47,10 @@ def validation_curves(records, output, *, clock):
                 for row in range(2):
                     axis = axes[row, column]
                     axis.plot(mean[:, 0], mean[:, row+1], color=colour, marker=marker,
-                              linewidth=1.1, markersize=3., label=label)
+                              linestyle='--' if method == 'gradmap_k1' else '-',
+                              markerfacecolor='none' if method == 'gradmap_k1' else colour,
+                              linewidth=1.1, markersize=5.5 if method == 'gradmap_k1' else 3.,
+                              label=label)
                     axis.fill_between(mean[:, 0], mean[:, row+1]-spread[:, row+1],
                         mean[:, row+1]+spread[:, row+1], color=colour, alpha=.13, linewidth=0.)
             axes[0, column].set_title(TITLES[column])
