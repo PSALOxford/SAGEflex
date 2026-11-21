@@ -27,6 +27,25 @@ def isolated_profile_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
 
 
+def test_gradmap_collects_transmission_adjoint_status(tmp_path):
+    """A complete learner update carries the diagnostic through both network layers."""
+    from benchmarks.case_study_1.direct_training import config_for
+
+    prepare_inputs(tmp_path, 10, "case14")
+    config = config_for(dict(environment="TransNetEnv", network="case14", method="klu_cpu",
+                             case_path=str(tmp_path / "case.npz"), algorithm="GradMAP",
+                             agents=3, envs=1, seed=42, order_seed=1241, evaluation_seed=12345, updates=1))
+    with build_experiment(config, purpose="training", data_path=tmp_path) as runtime:
+        episodes = runtime.episode_provider.contiguous(split="train", start=0, count=1)
+        learner = runtime.learner
+        state = learner.initialize(jax.random.PRNGKey(42))
+        _, metrics = learner.update(state, episodes.profiles)
+        observed = dict(zip(learner.metric_names, np.asarray(metrics.metric_values), strict=True))
+        assert observed["environment_gradient_norm"] > 0
+        assert observed["invalid_environment_gradient_fraction"] == 0
+        assert observed["rejected_environment_gradient_fraction"] == 0
+
+
 def test_full_episode_matches_independent_pandapower_task(tmp_path):
     """Protect bus placement, clipped battery dynamics, observations and rewards."""
     prepare_inputs(tmp_path, 4, "case14")

@@ -2,7 +2,14 @@
 
 This directory implements paper Section 3.2: six continuous-IPPO execution
 boundaries and a separate discrete-IPPO transmission comparison with EPyMARL.
-All experiments enter through `run.py`; `plot.ipynb` only reads saved records.
+The main studies enter through `run.py`; `plot.ipynb` only reads saved records.
+
+The supplementary direct-solver study uses `direct_training.py` with one JSON
+job file. It compares full IPPO or GradMAP updates and held-out policies on
+matched episodes. `direct_training_summary.py` reads its saved runs;
+`direct_scale_results.py` reads the fixed 2026-11-21 campaign, including its
+hardware IDs, time-limit records and source hashes. These summaries require
+the original ignored experiment archives; they are not new training runs.
 
 ## Policy-environment placement and compilation boundaries
 
