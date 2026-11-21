@@ -321,13 +321,9 @@ def learn_from_rollout(learner, learner_state, next_rng, update_rng, trajectory,
 
 def collect_rollout(learner, learner_state, episode_batch):
     next_rng, update_rng, rollout_state, penalties = prepare_rollout(learner, learner_state, episode_batch)
-    indices = episode_next_time_indices(
-        num_steps=learner.config.steps_per_environment_per_update,
-        episode_length=learner.env.episode_length,
+    _, trajectory, values = learner._collect_trajectories(
+        learner_state.params, rollout_state, episode_batch, penalties,
     )
-    step = lambda carry, index: rollout_step(learner, learner_state.params, carry, episode_batch, penalties, index)
-    final_state, trajectory = jax.lax.scan(step, rollout_state, indices)
-    values = final_policy_values(learner, learner_state.params, final_state)
     return next_rng, update_rng, trajectory, values
 
 

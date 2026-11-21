@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import hashlib
+import json
 import math
 
 import numpy as np
@@ -185,6 +186,26 @@ class ResolvedProfilePlan:
             if group.group == group_name:
                 return group
         raise KeyError(f"Profile group {group_name!r} is not in {self.group_names}.")
+
+
+def profile_plan_manifest(plan: ResolvedProfilePlan) -> dict:
+    """Describe exact source assignments without expanding target arrays to JSON."""
+    groups = []
+    for group in plan.groups:
+        arrays = {}
+        for name in ("target_indices", "owner_indices", "source_rows", "scales"):
+            array = np.asarray(getattr(group, name))
+            arrays[name] = dict(shape=list(array.shape), dtype=str(array.dtype),
+                               sha256=hashlib.sha256(array.tobytes()).hexdigest())
+        groups.append(dict(
+            group=group.group, target_kind=group.requirement.target_kind,
+            assignment_mode=group.assignment_mode,
+            schema=asdict(group.requirement.schema),
+            net_demand_signal=group.requirement.net_demand_signal,
+            net_demand_sign=group.requirement.net_demand_sign,
+            source_ids=list(group.source_ids), arrays=arrays))
+    encoded = json.dumps(groups, sort_keys=True, separators=(",", ":")).encode()
+    return dict(groups=groups, sha256=hashlib.sha256(encoded).hexdigest())
 
 
 def resolve_profile_plan(

@@ -268,6 +268,7 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
                 "evaluation_seeds": (4,),
                 "mode": "independent",
                 "deterministic": True,
+                "nominal_reset": False,
                 "max_episodes": 2,
                 "data_path": None,
             },

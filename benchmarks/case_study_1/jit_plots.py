@@ -7,6 +7,8 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import NullFormatter
 import numpy as np
 
+from benchmarks.paper_style import STYLE, save_figure
+
 BOUNDARIES = ("host_bridge", "split_device", "step", "rollout", "update", "trainer")
 COLOURS = {"host_bridge": "#9b5265", "split_device": "#7c6b98", "step": "#8295a5",
            "rollout": "#b18462", "update": "#32688e", "trainer": "#438575"}
@@ -14,15 +16,7 @@ LABELS = {"host_bridge": "Host bridge", "split_device": "Split GPU", "step": "St
           "rollout": "Rollout JIT", "update": "Update JIT", "trainer": "Trainer JIT"}
 MARKERS = {"host_bridge": "p", "split_device": "v", "step": "o", "rollout": "s", "update": "^", "trainer": "D"}
 LINE_STYLES = {"host_bridge": "-.", "split_device": "--", "step": "-", "rollout": "--", "update": ":", "trainer": "-"}
-STYLE = {"font.family": "Times New Roman", "font.size": 8, "axes.labelsize": 8, "axes.titlesize": 8,
-         "xtick.labelsize": 7, "ytick.labelsize": 7, "legend.fontsize": 7,
-         "axes.spines.top": False, "axes.spines.right": False,
-         "pdf.fonttype": 42, "ps.fonttype": 42, "lines.linewidth": 1.2,
-         "mathtext.fontset": "custom", "mathtext.rm": "Times New Roman",
-         "mathtext.it": "Times New Roman:italic", "mathtext.bf": "Times New Roman:bold",
-         "mathtext.cal": "Times New Roman:italic", "mathtext.sf": "Times New Roman",
-         "mathtext.tt": "Times New Roman",
-         "mathtext.fallback": None}
+
 
 
 def seed_statistics(records, environment, boundary, metric):
@@ -36,13 +30,6 @@ def seed_statistics(records, environment, boundary, metric):
             points[record["num_envs"]].append(record[metric])
     return [(batch, float(np.mean(samples)), float(np.std(samples, ddof=1)) if len(samples) > 1 else 0.)
             for batch, samples in sorted(points.items()) if len(samples) == len(expected_seeds)]
-
-
-def save_figure(figure, output, name):
-    with plt.rc_context(STYLE):
-        for extension in ("pdf", "png"):
-            figure.savefig(Path(output) / f"{name}.{extension}", dpi=300,
-                           bbox_inches="tight", pad_inches=0.025)
 
 
 def plot_jit_boundaries(records, output):

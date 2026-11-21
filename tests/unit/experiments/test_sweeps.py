@@ -2,10 +2,59 @@
 
 from dataclasses import replace
 import json
+from pathlib import Path
 
 import pytest
 
 from sageflex.algorithm_tools import sweeps
+
+
+def test_sweep_parent_uses_the_effective_provider_mapping(tmp_path, monkeypatch):
+    from sageflex import build_episode_provider, load_config
+    from sageflex.algorithm_tools.provenance import dataset_provenance
+    from sageflex.data.profile_schema import profile_plan_manifest
+
+    spec = _spec(tmp_path, train_seeds=(3,), candidate_count=1,
+                 parameters={"learning_rate": sweeps.Grid((0.001,))})
+    config_path = Path(spec.base_config_path)
+    config_path.write_text(
+        Path("conf/hems/ippo_smoke_2node.py").read_text()
+        + "\nfrom copy import deepcopy\nfrom dataclasses import replace\n"
+        "from sageflex import build_episode_provider\n"
+        "def scaled_profiles(config, **options):\n"
+        "    agents = deepcopy(config.agent_configs)\n"
+        "    for agent in agents:\n"
+        "        for device in agent['devices']:\n"
+        "            if device['type'] == 'demand':\n"
+        "                device['peak_power_kW'] *= 2\n"
+        "    return build_episode_provider(replace(config, agent_configs=agents,\n"
+        "        episode_provider_factory=None), **options)\n"
+        "config['episode_provider_factory'] = scaled_profiles\n"
+    )
+    config = load_config(config_path)
+    provider = build_episode_provider(config, purpose="training", data_path="data/hems")
+    direct = build_episode_provider(replace(config, episode_provider_factory=None),
+                                    purpose="training", data_path="data/hems")
+    try:
+        expected = sweeps._portable_dataset_document(dataset_provenance(provider).to_document())
+        assert expected["profile_mapping"] != profile_plan_manifest(direct.profile_plan)
+        expected = json.loads(sweeps.canonical_json(expected))
+    finally:
+        provider.close()
+        direct.close()
+
+    def train(directory, spec, parameters, seeds, device):
+        return tuple(replace(_record(parameters, seed, 1.0, 0.0, None),
+                             dataset_fingerprint=sweeps.fingerprint_json(expected))
+                     for seed in seeds)
+
+    monkeypatch.setattr(sweeps, "_train_seed_group", train)
+    monkeypatch.setattr(sweeps, "_write_compilation_report", lambda _: None)
+    sweeps.run_sweep(tmp_path / "sweep", spec, final_evaluation=False)
+    parent = json.loads((tmp_path / "sweep/sweep.json").read_text())["context_identity"]["parent_lock"]
+    child = json.loads((tmp_path / "sweep/selection.json").read_text())
+    assert parent["dataset"] == expected
+    assert parent["dataset_fingerprint"] == child["dataset_fingerprint"]
 
 
 def _spec(tmp_path, **changes):

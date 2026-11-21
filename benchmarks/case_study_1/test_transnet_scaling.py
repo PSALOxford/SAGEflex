@@ -2,7 +2,6 @@
 
 import argparse
 from pathlib import Path
-import sys
 
 import jax
 import jax.numpy as jnp
@@ -14,12 +13,11 @@ from sageflex.algorithm_tools.rollout import slice_episode_step
 
 
 STUDY = Path(__file__).resolve().parent
-sys.path.insert(0, str(STUDY))
-from run import experiment_jobs, summarize_record
-from prepare import prepare_inputs
-from sageflex_run import training_config
-from transnet_ep_env import TransNetBatteryEnv
-from transnet_common import load_case
+from benchmarks.case_study_1.run import experiment_jobs, summarize_record
+from benchmarks.case_study_1.prepare import prepare_inputs
+from benchmarks.case_study_1.sageflex_run import training_config
+from benchmarks.case_study_1.transnet_ep_env import TransNetBatteryEnv
+from benchmarks.case_study_1.transnet_common import load_case
 from sageflex.networks.transmission_nr_sparse import transmission_case_from_ppc
 
 
@@ -27,6 +25,25 @@ from sageflex.networks.transmission_nr_sparse import transmission_case_from_ppc
 def isolated_profile_cache(tmp_path, monkeypatch):
     """Keep these standalone benchmark checks outside the researcher cache."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+
+def test_gradmap_collects_transmission_adjoint_status(tmp_path):
+    """A complete learner update carries the diagnostic through both network layers."""
+    from benchmarks.case_study_1.direct_training import config_for
+
+    prepare_inputs(tmp_path, 10, "case14")
+    config = config_for(dict(environment="TransNetEnv", network="case14", method="klu_cpu",
+                             case_path=str(tmp_path / "case.npz"), algorithm="GradMAP",
+                             agents=3, envs=1, seed=42, order_seed=1241, evaluation_seed=12345, updates=1))
+    with build_experiment(config, purpose="training", data_path=tmp_path) as runtime:
+        episodes = runtime.episode_provider.contiguous(split="train", start=0, count=1)
+        learner = runtime.learner
+        state = learner.initialize(jax.random.PRNGKey(42))
+        _, metrics = learner.update(state, episodes.profiles)
+        observed = dict(zip(learner.metric_names, np.asarray(metrics.metric_values), strict=True))
+        assert observed["environment_gradient_norm"] > 0
+        assert observed["invalid_environment_gradient_fraction"] == 0
+        assert observed["rejected_environment_gradient_fraction"] == 0
 
 
 def test_full_episode_matches_independent_pandapower_task(tmp_path):

@@ -11,7 +11,7 @@ from sageflex.envs.grid_env import GridEnv
 from sageflex.networks.api import NetworkNumericBounds, NetworkNumericPrecision
 from sageflex.networks.transmission import TransmissionNetwork
 
-from transnet_common import connection_bus_rows, load_case
+from benchmarks.case_study_1.transnet_common import connection_bus_rows, load_case
 
 
 @struct.dataclass
@@ -56,7 +56,7 @@ class DirectTransmissionNetwork:
     def initial_solver_state(self):
         return self.transmission.initial_solver_state()
 
-    def solve_pf(self, p_kW, q_kVAr, *, solver_state=None):
+    def solve_pf(self, p_kW, q_kVAr, *, solver_state=None, adjoint_diagnostic=None):
         p_inj, q_inj = self.transmission.specified_power()
         base_kVA = self.transmission.base_mva * 1000.0
         p_inj = p_inj.at[self.meter_to_bus].add(-p_kW.astype(jnp.float64) / base_kVA)
@@ -64,6 +64,7 @@ class DirectTransmissionNetwork:
         power_flow = self.transmission.solve_pf(
             p_inj, q_inj, solver_state=solver_state,
             max_iterations=self.max_iterations, convergence_tolerance=self.tolerance,
+            adjoint_diagnostic=adjoint_diagnostic,
         )
         return power_flow.replace(substation_p_kW=jnp.sum(p_kW),
                                   substation_q_kVAr=jnp.sum(q_kVAr))
@@ -107,9 +108,10 @@ class TransNetEnv(GridEnv):
         )
         self.line_normalisation = np.float32(parameters.line_mva_limit * self.episode_length)
 
-    def network_step(self, state, meter_p_kW, meter_q_kVAr):
+    def network_step(self, state, meter_p_kW, meter_q_kVAr, *, adjoint_diagnostic=None):
         power_flow = self.network.solve_pf(
             meter_p_kW, meter_q_kVAr, solver_state=state.network_state,
+            adjoint_diagnostic=adjoint_diagnostic,
         )
         measurements = power_flow.measurements
         voltage = measurements.bus_voltage_pu

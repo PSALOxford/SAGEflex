@@ -7,7 +7,7 @@ from pathlib import Path
 
 import matplotlib.font_manager as font_manager
 
-from benchmarks.case_study_1.jit_plots import save_figure
+from benchmarks.paper_style import save_figure
 from benchmarks.case_study_4.dispatch_plots import plot_dispatch
 from benchmarks.case_study_4.plots import (
     comparison_records, plot_comparison, plot_training, training_records,

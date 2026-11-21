@@ -6,7 +6,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from benchmarks.case_study_1.jit_plots import STYLE, save_figure
+from benchmarks.paper_style import STYLE, save_figure
 
 
 METHODS = ('ippo', 'gradma', 'gradmap_k1', 'gradmap')

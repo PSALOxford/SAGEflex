@@ -19,7 +19,7 @@ from sageflex.algorithm_tools.rollout import slice_episode_step
 from sageflex.algorithms.api import PolicyEpisodeContext
 from sageflex.evaluation.rollouts import scan_policy_episode
 from sageflex.viz_tools.dispatch import block_mean_heatmap
-from benchmarks.case_study_4.fixed_actions import FixedPolicy
+from sageflex.evaluation.policy import FixedPolicy
 
 
 DEVICE_TYPES = ('battery', 'heat_pump', 'gen')

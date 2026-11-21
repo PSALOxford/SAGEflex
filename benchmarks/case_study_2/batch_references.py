@@ -34,6 +34,15 @@ class PandapowerBatchReference:
         self.voltage_initial[controlled] = self.ppci["bus"][controlled, 7]
         self.voltage_initial[self.ref] *= np.exp(1j * np.deg2rad(self.ppci["bus"][self.ref, 8]))
 
+    def solve_specified_power(self, power):
+        """Run the prepared Newton model from its original flat start."""
+        from pandapower.pypower.newtonpf import newtonpf
+
+        return newtonpf(
+            self.ybus, power, self.voltage_initial.copy(),
+            self.ref, self.pv, self.pq, self.ppci, self.options,
+        )
+
     def solve_public(self):
         import pandapower as pp
 
@@ -92,19 +101,13 @@ def solve_scenarios(multipliers):
             solved_bus = _reference.network._ppc["internal"]["bus"]
             voltages.append(solved_bus[_voltage_rows, 7].copy())
         else:
-            from pandapower.pypower.newtonpf import newtonpf
-
             power = _reference.nominal_power.copy()
             np.add.at(
                 power, _load_bus_rows,
                 ((1 - scale) * _setup["nominal_load_kVA"])[_setup["active_loads"]]
                 / (1000 * _setup["base_mva"]),
             )
-            voltage, success, *_ = newtonpf(
-                _reference.ybus, power, _reference.voltage_initial.copy(),
-                _reference.ref, _reference.pv, _reference.pq,
-                _reference.ppci, _reference.options,
-            )
+            voltage, success, *_ = _reference.solve_specified_power(power)
             converged.append(bool(success))
             voltages.append(np.abs(voltage[_voltage_rows]))
     return np.stack(voltages), np.asarray(converged)

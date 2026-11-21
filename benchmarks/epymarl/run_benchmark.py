@@ -16,6 +16,7 @@ Results → benchmarks/epymarl/results/   (.npz per run + timing_summary.json)
 from __future__ import annotations
 
 import json
+import argparse
 import os
 from pathlib import Path
 import subprocess
@@ -36,6 +37,9 @@ EPYMARL_PYTHON = EPYMARL_VENV / (
 sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(REPO_ROOT / "conf"))
 sys.path.insert(0, str(BENCHMARK_DIR))
+
+from data_protocol import (VALIDATION_FRACTION, TEST_FRACTION, configure_data,
+                           configured_data_subpath, configured_protocol_hash)
 
 from fleet_configs import (
     COMPARISON_FLEET_CONTRACT,
@@ -95,8 +99,10 @@ def _build_agent_configs(n_agents: int, fleet: str) -> list[dict]:
 
 def _save(name: str, h: dict):
     path = RESULTS_DIR / f"{name}.npz"
+    h = dict(h, data_protocol_sha256=[configured_protocol_hash()])
     np.savez(path, **{k: np.array(v) for k, v in h.items()})
     print(f"    Saved → {path}")
+    return h
 
 
 def _load_result(name: str) -> dict:
@@ -223,6 +229,8 @@ def _needs_rerun(
     n_updates: int,
     epymarl_config: str,
 ) -> bool:
+    if str(np.asarray(h.get('data_protocol_sha256', '')).flat[0]) != configured_protocol_hash():
+        return True
     try:
         if is_jax:
             validate_completed_sageflex_result(
@@ -424,6 +432,9 @@ def _sageflex_config(
     )
     return replace(
         base_config,
+        data_path=configured_data_subpath(),
+        validation_fraction=VALIDATION_FRACTION,
+        test_fraction=TEST_FRACTION,
         agent_configs=agent_configs,
         environment_options=environment_options,
         constraint_penalties=build_benchmark_constraint_penalties(
@@ -548,6 +559,10 @@ def _run_sageflex_subprocess(
 # ===========================================================================
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--data-path', required=True, help='Verified dataset subpath below data/.')
+    args = parser.parse_args()
+    configure_data(args.data_path, RESULTS_DIR)
     os.chdir(str(REPO_ROOT))
 
     summary_path = RESULTS_DIR / "timing_summary.json"
@@ -602,7 +617,7 @@ def main():
                         n_updates,
                         epymarl_config,
                     )
-                _save(tag, h)
+                h = _save(tag, h)
 
             if _needs_rerun(
                 h,

@@ -245,6 +245,27 @@ def test_training_extrema_preserve_full_device_sums_across_owner_chunks(tmp_path
         stats = provider.get_normalization_stats('train')
         np.testing.assert_array_equal(stats['net_demand_min'], expected.min(axis=1))
         np.testing.assert_array_equal(stats['net_demand_max'], expected.max(axis=1))
+        # A custom provider can change source ownership and capacity without
+        # fitting on validation/test rows or rebuilding a source bank per day.
+        from dataclasses import replace
+        changed = replace(demand, owner_indices=demand.owner_indices[::-1].copy(),
+                          scales=demand.scales * np.float32(1.7))
+        plan = replace(provider.profile_plan, groups=tuple(
+            changed if group.group == 'demand' else group
+            for group in provider.profile_plan.groups))
+        low, high = provider.net_demand_extrema(plan, split='train')
+        totals = []
+        for index in range(provider.get_split_episode_count('train')):
+            episode = provider.get_episode(split='train', index=index)
+            net = np.zeros((len(agents), 4), dtype=np.float32)
+            np.add.at(net, changed.owner_indices,
+                np.asarray(episode.profiles['demand']['demand'])[changed.source_rows] * changed.scales[:, None])
+            np.add.at(net, solar.owner_indices,
+                -np.asarray(episode.profiles['solar']['solar'])[solar.source_rows] * solar.scales[:, None])
+            totals.append(net)
+        expected = np.concatenate(totals, axis=1)
+        np.testing.assert_array_equal(low, expected.min(axis=1))
+        np.testing.assert_array_equal(high, expected.max(axis=1))
 
 
 def test_portable_cache_roundtrip_preserves_source_arrays_and_target_bounds(tmp_path, monkeypatch):

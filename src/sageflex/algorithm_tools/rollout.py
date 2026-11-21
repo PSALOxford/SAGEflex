@@ -4,6 +4,23 @@ import jax
 import jax.numpy as jnp
 
 
+def episode_gradient_keys(
+    key: jax.Array, episode_batch_size: int, episode_length: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Return next-update, reset, time-major step and noise keys for GradMA/P.
+
+    Sample across the complete effective episode batch before splitting it
+    for accumulation or sharding. Paired baselines use this same rule.
+    """
+    next_key, reset_key, step_key, noise_key = jax.random.split(key, 4)
+    return (
+        next_key,
+        jax.random.split(reset_key, episode_batch_size),
+        jax.random.split(step_key, (episode_length, episode_batch_size)),
+        noise_key,
+    )
+
+
 #: Update diagnostics shared by the clipped-surrogate learners.
 PPO_DIAGNOSTIC_METRICS = (
     "actor_loss",

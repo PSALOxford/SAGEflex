@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 from gymnasium import spaces
 from gymnasium.envs.registration import register
+from data_protocol import data_protocol
 
 from fleet_configs import (
     BENCHMARK_CONSTRAINT_PENALTY,
@@ -53,10 +54,6 @@ SUBSTATION_CAP = HEMS_SUBSTATION_CAP_KW
 SUBSTATION_CAP_REVERSE = HEMS_REVERSE_SUBSTATION_CAP_KW
 DT             = 0.25    # hours per step
 EPISODE_LENGTH = 96      # steps per episode (24 h / 0.25 h)
-SHARED_PROFILE_ID = "profile_0"
-NUM_SHARED_EPISODES = 8
-NUM_TRAIN_EPISODES = 6
-DATA_SPLIT_SEED = 42
 DEMAND_PEAK_POWER_KW = np.float32(CANONICAL_DEMAND_PEAK_POWER_KW)
 SOLAR_PEAK_POWER_KW = np.float32(CANONICAL_SOLAR_PEAK_POWER_KW)
 
@@ -79,38 +76,35 @@ N_ACTIONS = 5
 
 
 def _shared_episode_signals(
-    path: Path,
-    id_column: str,
-    value_columns: tuple[str, ...],
+    data_dir: Path,
+    group_name: str,
 ) -> dict[str, np.ndarray]:
-    """Read ``profile_0`` signals as float32 arrays shaped ``(8, 96)``."""
-    frame = pd.read_csv(path, usecols=("time_idx", id_column, *value_columns))
+    """Read the shared source in chronological episode order."""
+    protocol = data_protocol(str(data_dir))
+    group = protocol['groups'][group_name]
+    id_column = group['id_column']
+    time_column = protocol['time_axis']['column']
+    frame = pd.read_csv(data_dir / group['file'],
+                        usecols=(time_column, id_column, *group['signals'].values()),
+                        dtype={id_column: 'string'}, keep_default_na=False)
+    source_id = protocol["source_ids"][group_name]
     source_rows = frame.loc[
-        frame[id_column].astype(str) == SHARED_PROFILE_ID
-    ].sort_values("time_idx")
-    timeline = source_rows["time_idx"].to_numpy(dtype=np.int64)
-    expected_timeline = np.arange(
-        NUM_SHARED_EPISODES * EPISODE_LENGTH,
-        dtype=np.int64,
-    )
-    if not np.array_equal(timeline, expected_timeline):
-        raise ValueError(
-            f"{path} must contain the canonical {SHARED_PROFILE_ID!r} "
-            f"timeline 0..{expected_timeline[-1]}."
-        )
+        frame[id_column] == source_id
+    ].sort_values(time_column)
+    complete_rows = len(source_rows) // EPISODE_LENGTH * EPISODE_LENGTH
     return {
-        column: source_rows[column]
+        signal: source_rows[column].iloc[:complete_rows]
         .to_numpy(dtype=np.float32)
-        .reshape(NUM_SHARED_EPISODES, EPISODE_LENGTH)
-        for column in value_columns
+        .reshape(-1, EPISODE_LENGTH)
+        for signal, column in group['signals'].items()
     }
 
 
 def _broadcast_shared_profile(values: np.ndarray, n_agents: int) -> np.ndarray:
-    """Broadcast float32 ``(8, 96)`` profiles to read-only ``(8, A, 96)``."""
+    """Broadcast float32 ``(days, 96)`` profiles to ``(days, agents, 96)``."""
     return np.broadcast_to(
         values[:, None, :],
-        (NUM_SHARED_EPISODES, n_agents, EPISODE_LENGTH),
+        (len(values), n_agents, EPISODE_LENGTH),
     )
 
 
@@ -118,27 +112,15 @@ def _load_all_profiles(
     data_dir: Path,
     n_agents: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    agent_signals = _shared_episode_signals(
-        data_dir / "agent.csv",
-        "agent_id",
-        ("import_price__GBP_per_kWh", "export_price__GBP_per_kWh"),
-    )
+    agent_signals = _shared_episode_signals(data_dir, 'agent')
     import_price = _broadcast_shared_profile(
-        agent_signals["import_price__GBP_per_kWh"], n_agents
+        agent_signals["import_price"], n_agents
     )
     export_price = _broadcast_shared_profile(
-        agent_signals["export_price__GBP_per_kWh"], n_agents
+        agent_signals["export_price"], n_agents
     )
-    demand_signal = _shared_episode_signals(
-        data_dir / "demand.csv",
-        "device_id",
-        ("demand__unitless",),
-    )["demand__unitless"]
-    solar_signal = _shared_episode_signals(
-        data_dir / "solar.csv",
-        "device_id",
-        ("solar__unitless",),
-    )["solar__unitless"]
+    demand_signal = _shared_episode_signals(data_dir, 'demand')['demand']
+    solar_signal = _shared_episode_signals(data_dir, 'solar')['solar']
     demand = (
         _broadcast_shared_profile(demand_signal, n_agents)
         * DEMAND_PEAK_POWER_KW
@@ -150,7 +132,7 @@ def _load_all_profiles(
     # Battery-only configs have no heat-pump profile, so this observation leaf
     # is zero in SAGEflex for every controllable device.
     outdoor_temp = np.zeros(
-        (NUM_SHARED_EPISODES, n_agents, EPISODE_LENGTH),
+        import_price.shape,
         dtype=np.float32,
     )
 
@@ -222,6 +204,9 @@ class HEMSBatteryEnv(gym.Env):
         self._soc = np.zeros(n_agents, np.float32)
         self._episode_idx = 0
         self._rng = np.random.default_rng(seed)
+        self._mode = mode
+        self._episode_order = np.arange(self._n_episodes)
+        self._episode_cursor = self._n_episodes
 
     def _load_data(self, mode: str):
         if not self._data_dir.is_dir():
@@ -229,16 +214,9 @@ class HEMSBatteryEnv(gym.Env):
         imp, exp, solar, demand, temp = _load_all_profiles(
             self._data_dir, self.n_agents
         )
-        episode_ids = np.arange(NUM_SHARED_EPISODES, dtype=np.int32)
-        np.random.default_rng(DATA_SPLIT_SEED).shuffle(episode_ids)
-        train_ids = episode_ids[:NUM_TRAIN_EPISODES]
-        test_ids = episode_ids[NUM_TRAIN_EPISODES:]
-        if mode == "train":
-            self._source_episode_ids = train_ids
-        elif mode == "test":
-            self._source_episode_ids = test_ids
-        else:
-            raise ValueError("mode must be exactly 'train' or 'test'.")
+        protocol = data_protocol(str(self._data_dir))
+        train_ids = np.asarray(protocol['splits']['train'], dtype=np.int32)
+        self._source_episode_ids = np.asarray(protocol['splits'][mode], dtype=np.int32)
 
         self.import_price = imp[self._source_episode_ids]
         self.export_price = exp[self._source_episode_ids]
@@ -264,6 +242,7 @@ class HEMSBatteryEnv(gym.Env):
     def reset(self, *, seed: Optional[int] = None, options=None):
         if seed is not None:
             self._rng = np.random.default_rng(seed)
+            self._episode_cursor = self._n_episodes
         self._t = 0
         self._soc = self.bat_esoc.copy()
         if self.perturb_init:
@@ -276,7 +255,12 @@ class HEMSBatteryEnv(gym.Env):
                 self.bat_cap,
             ).astype(np.float32)
 
-        idx = int(self._rng.integers(0, self._n_episodes))
+        if self._episode_cursor == self._n_episodes:
+            self._episode_order = (self._rng.permutation(self._n_episodes)
+                                   if self._mode == 'train' else np.arange(self._n_episodes))
+            self._episode_cursor = 0
+        idx = int(self._episode_order[self._episode_cursor])
+        self._episode_cursor += 1
         self._episode_idx = idx
         self._ep_imp = self.import_price[idx]  # float32 (A, 96)
         self._ep_exp = self.export_price[idx]
@@ -291,10 +275,11 @@ class HEMSBatteryEnv(gym.Env):
         ep_len = self.episode_limit
         t_norm = np.float32(t / ep_len)
 
-        imp_range = max(self._imp_max - self._imp_min, 1e-5)
-        exp_range = max(self._exp_max - self._exp_min, 1e-5)
-        tmp_range = max(self._tmp_max - self._tmp_min, 1e-5)
-        nd_range = np.maximum(self._nd_max - self._nd_min, 1e-5)
+        # Match the core's float32 range plus epsilon, including small ranges.
+        imp_range = np.float32(self._imp_max - self._imp_min) + np.float32(1e-5)
+        exp_range = np.float32(self._exp_max - self._exp_min) + np.float32(1e-5)
+        tmp_range = np.float32(self._tmp_max - self._tmp_min) + np.float32(1e-5)
+        nd_range = (self._nd_max - self._nd_min).astype(np.float32) + np.float32(1e-5)
 
         obs_list = []
         for i in range(self.n_agents):

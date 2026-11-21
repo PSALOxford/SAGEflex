@@ -17,7 +17,7 @@ from sageflex.algorithms.ippo import IPPO, IPPOLearner, TrainingConfig
 from sageflex.envs import HEMS, DistNetEnv
 from sageflex.envs.distnet_env import EnvironmentParameters
 
-from jit_boundaries import (
+from benchmarks.case_study_1.jit_boundaries import (
     compile_boundary, diagnose_training, evaluate_and_sample_policy, prepare_rollout,
 )
 

@@ -56,6 +56,7 @@ def snapshot(output):
                         ignore=shutil.ignore_patterns('results', '__pycache__'))
     for name in ('pyproject.toml', 'uv.lock'):
         shutil.copy2(ROOT/name, source/name)
+    shutil.copy2(ROOT/'benchmarks/paper_style.py', source/'benchmarks/paper_style.py')
     hashes = {str(p.relative_to(source)): hashlib.sha256(p.read_bytes()).hexdigest()
               for p in sorted(source.rglob('*')) if p.is_file()}
     return source, hashes

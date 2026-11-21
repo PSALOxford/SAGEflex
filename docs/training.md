@@ -39,6 +39,54 @@ print(training.run_directory)
 The return dataclass is provisional. The versioned run format is documented in
 {doc}`reference/run-artifacts`.
 
+## Custom profile providers
+
+`sageflex.build_episode_provider(config, purpose="training")` constructs only
+the profile reader, without an environment or learner. Close it after use.
+`build_experiment` uses this function before constructing the environment.
+
+For a project-specific reader, set `episode_provider_factory` in the Python
+config to an importable function. Its signature is:
+
+```python
+def provider_factory(config, *, purpose, config_path, data_path, saved_split_episode_ids):
+    ...
+```
+
+It must return a `BaseEpisodeProvider` with dataset identity, resolved profile
+mapping, chronological split IDs, training-only normalization, resumable
+`batches`/`restore_batches`, and the metadata fields declared on that class.
+Implement `get_episode_profiles` and `get_episode_metadata`; the base class
+combines them in `get_episode`. For state-carry evaluation, implement
+`contiguous` with the source's continuous-segment boundaries.
+Forward the saved split IDs and any data-path override when constructing the
+underlying reader. The factory source is captured with the run; train, resume,
+and evaluate reconstruct the reader from the same saved config. A live reader
+object is not a configuration value.
+
+The CS4 example is `benchmarks/multi_gpu/arc_control180/config.py`.
+Its repeated-feeder data mapping stays in the benchmark, while training and
+checkpointing use the standard runner. This interface is provisional.
+
+## Paired training baselines
+
+GradMA/GradMAP accept `record_episode_batches=True` (default: `False`). Each
+completed update writes `episode_batches/00000001.json`, etc., with ordered
+source episode IDs (including duplicates), the parent PRNG key, episode length,
+and dataset fingerprint. Warmup is not recorded. Resume discards records past
+the restored checkpoint and writes the re-executed updates again.
+
+`sageflex.algorithm_tools.rollout.episode_gradient_keys` is the shared key
+rule used by both learners and paired baselines: split the parent into next,
+reset, step, and noise keys; then split reset across `E` episodes and step
+across `(T, E)`. Sample these keys for the full effective batch **before**
+dividing it across devices or accumulation groups. The record's
+`key_rule="episode_gradient_keys-v1"` identifies this ordering.
+
+See `benchmarks/case_study_4/paired_training.py` for a zero-
+control baseline that reads these records instead of guessing the training
+stream. This is an optional research output, not part of the numerical update.
+
 ## What one update means
 
 `num_parallel_envs=B` environment instances run simultaneously. Each collects

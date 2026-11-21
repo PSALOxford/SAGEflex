@@ -9,6 +9,7 @@ from flax import struct
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from sageflex.algorithms.api import PolicyDiagnostics
 from sageflex.envs import HEMS
@@ -16,6 +17,8 @@ from sageflex.api import build_experiment
 from sageflex.algorithm_tools.configuration import load_config
 from sageflex.evaluation.rollouts import collect_policy_rollout, iter_policy_rollouts
 from sageflex.evaluation.rollouts import scan_policy_episode
+from sageflex.evaluation.rollouts import iter_policy_records
+from sageflex.viz_tools.dispatch import block_mean_heatmap, build_power_bins
 from sageflex.algorithms.api import PolicyEpisodeContext
 
 
@@ -24,6 +27,41 @@ class EarlyEndHEMS(HEMS):
 
     def termination(self, previous_state, next_state, rewards, costs, constraints, power_flow_output):
         return next_state.t >= 2
+
+    def step_arrays_with_telemetry(self, key, state, actions, next_episode_step):
+        state, time_step, telemetry = super().step_arrays_with_telemetry(
+            key, state, actions, next_episode_step)
+        return state, time_step, dict(telemetry, used_physics_key=key)
+
+
+def test_device_bins_and_nonzero_day_records_match_full_replay():
+    with jax.enable_x64(True):
+        rng = np.random.default_rng(19)
+        power = rng.normal(size=(4, 29)).astype(np.float32)
+        order = rng.permutation(29)
+        groups = (order[:11], np.array([], dtype=int), order[11:])
+        summarize, counts = build_power_bins(groups, bins_per_group=4)
+        means = jax.jit(jax.vmap(summarize))(jnp.asarray(power)).T
+        expected, expected_counts = block_mean_heatmap(power[:, order], (11, 0, 18), 4)
+        np.testing.assert_allclose(means, expected, atol=1e-7)
+        np.testing.assert_array_equal(counts, expected_counts)
+    config = replace(load_config("conf/hems/ippo_smoke_2node.py"), environment=EarlyEndHEMS,
+                     action_type="continuous")
+    with build_experiment(config, purpose="evaluation") as runtime:
+        env = runtime.environment
+        policy = EpisodeAwarePolicy(tuple((name, env.action_spaces[name].shape) for name in env.agents))
+        nominal = env.initial_state_arrays(use_random_perturbation=False)
+        settings = dict(evaluation_seed=19, episode_indices=(1,), deterministic=False,
+                        initial_state_arrays=nominal)
+        full = next(iter_policy_rollouts(env, policy, **settings))
+        def record(previous, candidate, step, actions, telemetry):
+            return dict(cost=jnp.sum(step.costs.raw_agent) + step.costs.raw_global_extra,
+                        actions=actions)
+        index, compact = next(iter_policy_records(env, policy, record_step=record, **settings))
+        assert index == 1 and len(compact['cost']) == 2
+        np.testing.assert_array_equal(compact['actions'], np.concatenate(list(full.actions.values()), axis=1))
+        np.testing.assert_allclose(compact['cost'], full.time_steps.costs.raw_agent.sum(axis=1)
+                                   + full.time_steps.costs.raw_global_extra, rtol=1e-6)
 
 
 @struct.dataclass
@@ -55,7 +93,8 @@ class EpisodeAwarePolicy:
         )
 
 
-def test_compact_and_full_recorders_preserve_policy_physics_and_random_keys():
+@pytest.mark.parametrize('supplied_keys', [False, True])
+def test_compact_and_full_recorders_preserve_policy_physics_and_random_keys(supplied_keys):
     config_path = Path(__file__).resolve().parents[3] / 'conf/hems/ippo_smoke_2node.py'
     config = replace(load_config(config_path), environment=EarlyEndHEMS, action_type='continuous')
     with build_experiment(config, purpose='evaluation') as runtime:
@@ -77,6 +116,8 @@ def test_compact_and_full_recorders_preserve_policy_physics_and_random_keys():
                 env, controller, state, time_step, policy_state,
                 jax.random.PRNGKey(12), jax.random.PRNGKey(13), episode.profiles,
                 deterministic=False, record_step=record,
+                environment_step_keys=jax.random.split(jax.random.PRNGKey(99), env.episode_length)
+                    if supplied_keys else None,
             ))(policy)
 
         full_carry, (valid, records) = run(full)
@@ -86,6 +127,14 @@ def test_compact_and_full_recorders_preserve_policy_physics_and_random_keys():
         for first, second in zip(jax.tree.leaves(full_carry), jax.tree.leaves(compact_carry), strict=True):
             np.testing.assert_array_equal(first, second)
         steps = records[1]
+        expected_keys = []
+        key = jax.random.PRNGKey(13)
+        for _ in range(2):
+            key, step_key = jax.random.split(key)
+            expected_keys.append(step_key)
+        if supplied_keys:
+            expected_keys = jax.random.split(jax.random.PRNGKey(99), env.episode_length)[:2]
+        np.testing.assert_array_equal(records[3]['used_physics_key'][:2], expected_keys)
         np.testing.assert_allclose(np.asarray(costs)[valid],
             (np.asarray(steps.costs.raw_agent).sum(axis=-1) + np.asarray(steps.costs.raw_global_extra))[valid],
             atol=1e-6, rtol=1e-6)

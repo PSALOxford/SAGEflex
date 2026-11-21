@@ -12,6 +12,7 @@ from sageflex.devices.solar import DEVICE_SPEC as SOLAR_SPEC
 from sageflex.env_tools.numerics import float32_reduction_upper_bound
 from sageflex.envs.distnet_env import DistNetEnv, EnvironmentParameters
 from sageflex.networks import DistributionNetwork
+from sageflex.networks.ieee8500 import feeder_node_maps
 
 from benchmarks.case_study_4.environment import CLOCK, CS4DistNetEnv
 from benchmarks.case_study_4.gradmap_configuration import gradmap_config, historical_mixed_fleet
@@ -24,13 +25,8 @@ def repeated_placements(agents_per_feeder, feeders):
         names = archive['node_names']
     chosen = np.random.RandomState(42).choice(
         placement, agents_per_feeder, replace=agents_per_feeder > len(placement))
-    if feeders == 1:
-        return chosen
-    high_voltage = np.flatnonzero(np.char.startswith(names, 'HVMV_SUB_HSB.'))
-    private = np.setdiff1d(np.arange(len(names)), np.r_[0:3, high_voltage])
-    local_positions = np.searchsorted(private, chosen + 3)
-    return np.concatenate([3 + feeder * len(private) + local_positions
-                           for feeder in range(feeders)])
+    maps = feeder_node_maps(names, feeders)
+    return (maps[:, chosen + 3] - 3).ravel()
 
 
 class SingleDeviceDistNetEnv(CS4DistNetEnv):
@@ -128,32 +124,34 @@ class SingleDeviceDistNetEnv(CS4DistNetEnv):
 
 def single_device_config(*, data_path='cs4_ieee8500_single_device_20261116',
                          runs_directory='runs', agents_per_feeder=8500, feeders=1,
-                         batch=5, seed=42, solver='spineax_cudss', dual_updates=20):
+                         batch=5, seed=42, solver='spineax_cudss', dual_updates=20,
+                         agent_configs=None):
     """Match the reference aggregate rating, then repeat the same feeder fleet."""
     scale = .012 * 100000 / agents_per_feeder
-    base = historical_mixed_fleet(agents_per_feeder, scale, 32., 2.)
-    placements = repeated_placements(agents_per_feeder, feeders)
-    fleet = []
-    for feeder in range(feeders):
-        for local, agent in enumerate(base):
-            control, demand, solar = agent['devices']
-            index = feeder * agents_per_feeder + local
-            control = dict(control, net_index=int(placements[index]),
-                passive_demand_peak_kW=demand['peak_power_kW'],
-                passive_solar_peak_kW=solar['peak_power_kW'],
-                agents_per_feeder=agents_per_feeder)
-            fleet.append(dict(agent_name=f'agent_{index}', devices=[control]))
+    if agent_configs is None:
+        base = historical_mixed_fleet(agents_per_feeder, scale, 32., 2.)
+        placements = repeated_placements(agents_per_feeder, feeders)
+        agent_configs = []
+        for feeder in range(feeders):
+            for local, agent in enumerate(base):
+                control, demand, solar = agent['devices']
+                index = feeder * agents_per_feeder + local
+                control = dict(control, net_index=int(placements[index]),
+                    passive_demand_peak_kW=demand['peak_power_kW'],
+                    passive_solar_peak_kW=solar['peak_power_kW'],
+                    agents_per_feeder=agents_per_feeder)
+                agent_configs.append(dict(agent_name=f'agent_{index}', devices=[control]))
     config = gradmap_config(data_path=data_path, runs_directory=runs_directory,
         agents=agents_per_feeder, feeders=feeders, batch=batch, seed=seed,
-        training_device_ids=None, solver=solver)
-    config.update(environment=SingleDeviceDistNetEnv, agent_configs=fleet,
+        training_device_ids=None, solver=solver, agent_configs=agent_configs)
+    config.update(environment=SingleDeviceDistNetEnv,
         dual_updates=dual_updates,
         environment_options=dict(network_seed=42, environment_parameters=EnvironmentParameters(
             capacity_scale=scale, feeder_base_load_scale=.2, v_min=.9, v_max=1.1,
             distribution_power_flow='implicit_zbus', distribution_derivative='implicit',
             distribution_linear_solver=solver, native_adjoint_tolerance=1e-8,
             native_adjoint_regularization=0.)),
-        run_name=f'cs4_single_device_n{len(fleet)}_f{feeders}_b{batch}_s{seed}')
+        run_name=f'cs4_single_device_n{len(agent_configs)}_f{feeders}_b{batch}_s{seed}')
     config['profile_assignments']['assignment']['network'].update(
         demand='sample_with_replacement', solar='shared')
     return config

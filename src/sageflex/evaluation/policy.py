@@ -16,10 +16,12 @@ import numpy as np
 from flax import struct
 
 from sageflex.algorithms.api import (
+    PolicyDiagnostics,
     PolicyEpisodeContext,
     Policy,
     align_constraint_weights,
 )
+from sageflex.agents.batching import agent_action_dict
 from sageflex.algorithm_tools.rollout import (
     slice_episode_step,
 )
@@ -34,6 +36,54 @@ EpisodeBatchSource = (
     Sequence[EpisodeBatchWithMetadata]
     | Callable[[], Iterable[EpisodeBatchWithMetadata]]
 )
+
+
+@struct.dataclass
+class FixedPolicy:
+    """Repeat a fixed action vector for baseline evaluation.
+
+    Parameters
+    ----------
+    actions : jax.Array
+        Flat agent-order actions, shape ``(sum(U_agent),)``. Use float32
+        for continuous controls and int32 for categorical action indices.
+        Values are policy commands, not applied device power.
+    metadata : EnvironmentMetadata or None
+        The environment's action layout for the agent-dictionary ``act``
+        method. Array-only evaluation may pass ``None``.
+
+    Notes
+    -----
+    The action vector is a dynamic PyTree leaf; metadata is static. The policy
+    has empty state and no diagnostics. It ignores observations and random
+    keys, supports JIT and vmap, and does not clip or convert the commands.
+    Zero commands do not necessarily mean zero device power.
+    """
+
+    actions: jax.Array
+    metadata: Any = struct.field(pytree_node=False)
+    diagnostic_names = ()
+
+    def initial_state(self, batch_shape):
+        return ()
+
+    def prepare_episode(self, state, context):
+        return state
+
+    def reset(self, state, episode_start):
+        return state
+
+    def act_arrays(self, state, time_step, key, *, deterministic):
+        batch_shape = time_step.costs.raw_agent.shape[:-1]
+        actions = jnp.broadcast_to(self.actions, (*batch_shape, self.actions.shape[-1]))
+        diagnostics = PolicyDiagnostics(jnp.empty(
+            (time_step.costs.raw_agent.shape[-1], *batch_shape, 0), dtype=jnp.float32))
+        return actions, state, diagnostics
+
+    def act(self, state, time_step, key, *, deterministic):
+        actions, state, diagnostics = self.act_arrays(
+            state, time_step, key, deterministic=deterministic)
+        return agent_action_dict(actions, self.metadata), state, diagnostics
 
 
 @dataclass(frozen=True, slots=True)

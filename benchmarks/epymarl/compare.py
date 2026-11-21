@@ -19,6 +19,7 @@ from pathlib import Path
 from zipfile import BadZipFile
 
 import numpy as np
+from data_protocol import configure_data, configured_protocol_hash
 
 from fleet_configs import (
     COMPARISON_FLEET_CONTRACT,
@@ -73,6 +74,7 @@ def _parse_args() -> argparse.Namespace:
         required=True,
         help="Benchmark network name, e.g. ieee13.",
     )
+    parser.add_argument("--data-path", required=True, help="Verified package below data/ used by both frameworks.")
     parser.add_argument("--n-agents", type=int, required=True, help="Number of agents.")
     parser.add_argument(
         "--n-updates",
@@ -115,6 +117,8 @@ def _matching_npz_exists(
         return False
     try:
         result = _load_result(tag)
+        if str(np.asarray(result.get('data_protocol_sha256', '')).flat[0]) != configured_protocol_hash():
+            return False
         if framework == "epymarl":
             validate_completed_epymarl_result(
                 result,
@@ -164,6 +168,7 @@ def _load_result(tag: str) -> dict[str, np.ndarray]:
 
 
 def _save_result(tag: str, result: dict) -> None:
+    result = dict(result, data_protocol_sha256=[configured_protocol_hash()])
     path = RESULTS_DIR / f"{tag}.npz"
     np.savez(path, **{key: np.asarray(value) for key, value in result.items()})
 
@@ -218,6 +223,7 @@ def _plot(cfg: dict, ep_tag: str, jax_tag: str, out_name: str) -> None:
 
 def main() -> None:
     args = _parse_args()
+    configure_data(args.data_path, RESULTS_DIR)
     network = str(args.network).strip().lower()
     n_agents = int(args.n_agents)
     n_updates = int(args.n_updates)

@@ -9,7 +9,7 @@ from sageflex.data.assignments import gather_profile_values
 from benchmarks.case_study_4.dispatch import (
     DEVICE_TYPES, block_mean_heatmap, compile_dispatch_rollout,
 )
-from benchmarks.case_study_4.fixed_actions import FixedPolicy
+from sageflex.evaluation.policy import FixedPolicy
 from sageflex.algorithms.api import PolicyEpisodeContext
 from benchmarks.case_study_4.repeated_profiles import build_repeated_runtime
 from benchmarks.case_study_4.test_repeated_profiles import single_feeder_profiles

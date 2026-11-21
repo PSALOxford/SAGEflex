@@ -127,14 +127,11 @@ def prepare_network(job):
     q_error = float(np.max(np.abs(np.asarray(nominal_q)[pq] - ref_power.imag[pq]), initial=0.))
     initial_voltage = np.asarray(network.solver.V_mag_base) * np.exp(1j * np.asarray(network.solver.Theta_base))
     initial_voltage_error = float(np.max(np.abs(initial_voltage - external.voltage_initial[rows])))
-    from pandapower.pypower.newtonpf import newtonpf
     demand = (external.ppci['bus'][:, 2] + 1j * external.ppci['bus'][:, 3]) / external.ppci['baseMVA']
 
     def reference_solve(scale):
-        voltage, success, *_ = newtonpf(
-            external.ybus, external.nominal_power + (1 - scale) * demand,
-            external.voltage_initial.copy(), external.ref, external.pv, external.pq,
-            external.ppci, external.options,
+        voltage, success, *_ = external.solve_specified_power(
+            external.nominal_power + (1 - scale) * demand,
         )
         current = external.ybus @ voltage
         slack_p = (voltage * np.conj(current)).real[external.ref].sum() * external.ppci['baseMVA'] * 1000

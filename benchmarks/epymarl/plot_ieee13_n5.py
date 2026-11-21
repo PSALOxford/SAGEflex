@@ -31,11 +31,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from fleet_configs import (
-    BENCHMARK_CONSTRAINT_PENALTY,
     COMPARISON_FLEET_CONTRACT,
     COMPARISON_RETURN_CONTRACT,
     DISTNET_BATTERIES,
-    DISTNET_CAPACITY_SCALE,
 )
 from result_contracts import (
     BENCHMARK_CONFIG_CONTRACT,
@@ -160,34 +158,12 @@ def _smooth(y: np.ndarray, w: int = 20) -> np.ndarray:
 
 
 def _jax_return(jax: dict) -> np.ndarray:
-    """Reconstruct the matched team return from learner-native metrics."""
+    """Convert the learner's agent mean to the observed team return."""
     validate_matched_distnet_return_metrics(
         jax,
-        n_updates=int(np.asarray(jax["cost"]).size),
+        n_updates=int(np.asarray(jax["episode_return_mean"]).size),
     )
-    battery_max_power = np.asarray(
-        [battery["max_power"] for battery in DISTNET_BATTERIES],
-        dtype=np.float64,
-    )  # float64 (N_AGENTS,)
-    mean_power_scale = float(
-        np.mean(battery_max_power) * DISTNET_CAPACITY_SCALE
-    )
-    cost = np.asarray(jax["cost"], dtype=np.float64).ravel()  # float64 (U,)
-    vio_soc_step = np.asarray(
-        jax["vio_soc_step"], dtype=np.float64
-    ).ravel()  # float64 (U,)
-    vio_soc_end = np.asarray(
-        jax["vio_soc_end"], dtype=np.float64
-    ).ravel()  # float64 (U,)
-    vio_voltage = np.asarray(
-        jax["vio_voltage"], dtype=np.float64
-    ).ravel()  # float64 (U,)
-    total_lagrangian = (
-        cost / mean_power_scale * 200.0
-        + BENCHMARK_CONSTRAINT_PENALTY
-        * (vio_soc_step + vio_soc_end + N_AGENTS * vio_voltage)
-    )
-    return -total_lagrangian / 1000.0
+    return N_AGENTS * np.asarray(jax["episode_return_mean"], dtype=np.float64)
 
 
 def _result_path(out: str) -> Path:
@@ -211,6 +187,8 @@ def main():
     try:
         ep_n = _validate_result(ep, "EPyMARL")
         jax_n = _validate_result(jax, "SAGEflex")
+        if _scalar_text(ep, "data_protocol_sha256") != _scalar_text(jax, "data_protocol_sha256"):
+            raise ValueError("The two results use different datasets or chronological splits.")
     except (KeyError, TypeError, ValueError) as exc:
         print(f"Refusing to plot incompatible benchmark results: {exc}")
         sys.exit(2)
@@ -302,7 +280,7 @@ def main():
         0.04,
         "Point 0 evaluates the initial policy; each later point is the\n"
         "rollout collected after that many completed learner updates.\n"
-        "Both curves use the matched team Lagrangian return contract.\n"
+        "Observed team returns; training PF failure counts are not recorded.\n"
         f"Tags: EPyMARL={args.ep_tag}, SAGEflex={args.jax_tag}",
         transform=ax.transAxes,
         fontsize=8.5,

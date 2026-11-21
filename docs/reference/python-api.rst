@@ -52,6 +52,17 @@ persistent experiment record.
 Related functions
 -----------------
 
+Fixed-action baselines
+~~~~~~~~~~~~~~~~~~~~~~
+
+.. autoclass:: sageflex.evaluation.policy.FixedPolicy
+   :members: act, act_arrays
+
+Custom saved-run evaluation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. autofunction:: sageflex.evaluation.runs.open_evaluation_runtime
+
 Low-memory policy recording
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

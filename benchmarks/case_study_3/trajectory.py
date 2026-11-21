@@ -1,6 +1,7 @@
 """Measure raw full-state trajectory derivatives through public array physics."""
 
 import argparse
+from contextlib import closing
 from dataclasses import replace
 import hashlib
 import json
@@ -66,9 +67,11 @@ def main():
     config_path.write_text('from benchmarks.case_study_3.trajectory import gradient_config\n\n'
                           'config = gradient_config(**'+repr(options)+')\n')
     config = sageflex.load_config(config_path)
-    with sageflex.build_experiment(config, purpose='training', config_path=config_path) as runtime:
-        env = runtime.environment
-        episode = runtime.episode_provider.get_episode(split='train', index=0)
+    with closing(sageflex.build_episode_provider(
+        config, purpose='training', config_path=config_path,
+    )) as provider:
+        env = sageflex.build_environment(config, data_split='train', episode_provider=provider)
+        episode = provider.get_episode(split='train', index=0)
         profiles = episode.profiles
         reset_key = jax.random.PRNGKey(610)
         keys = jax.random.split(jax.random.PRNGKey(611), args.steps)

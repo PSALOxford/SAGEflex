@@ -1,6 +1,7 @@
 """Validate a repeated stressed feeder and retain it for complete GradMAP learning."""
 
 import argparse
+import gc
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -12,11 +13,8 @@ import numpy as np
 import sageflex
 
 from benchmarks.case_study_4.fixed_actions import evaluate_fixed_actions
-from benchmarks.case_study_4.learning import train_and_test
-from benchmarks.case_study_4.paired_training import measure_paired_training
 from benchmarks.case_study_4.repeated_profiles import build_repeated_runtime
 from benchmarks.case_study_4.single_device_run import naive_training_day
-from benchmarks.case_study_4.dispatch import evaluate_dispatch
 
 
 def main():
@@ -32,7 +30,9 @@ def main():
     started=time.perf_counter()
     config_path=output/'config.py'
     config_path.write_text('from benchmarks.case_study_4.single_device import single_device_config\n'
-        f'config=single_device_config(feeders={args.feeders},batch={args.batch},dual_updates={args.dual_updates},runs_directory={str(output/"unused-runner")!r})\n')
+        'from benchmarks.case_study_4.repeated_profiles import build_repeated_provider\n'
+        f'config=single_device_config(feeders={args.feeders},batch={args.batch},dual_updates={args.dual_updates},runs_directory={str(output/"runs")!r})\n'
+        'config["episode_provider_factory"] = build_repeated_provider\n')
     base_path=output/'base-config.py'
     base_path.write_text('from benchmarks.case_study_4.single_device import single_device_config\n'
         f'config=single_device_config(feeders=1,batch=1,runs_directory={str(output/"unused-base-runner")!r})\n')
@@ -45,7 +45,7 @@ def main():
         voltage_observation_scale_pu=.05,physical_voltage_limits_pu=[.9,1.1],
         source_sha256={name:hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
             for name in ('single_device.py','repeated_profiles.py','repeated_device_run.py',
-                         'learning.py','paired_training.py','train_naive.py','dispatch.py')},
+                         'paired_training.py','train_naive.py','dispatch.py')},
         stress_training_day=120, scope='Repeat the verified single-feeder device and household mapping; all agents execute together in one connected PF, without agent chunks or environment microbatches.')
     workflow=output/'workflow.json'
     def save(): workflow.write_text(json.dumps(plan,indent=2)+'\n')
@@ -86,18 +86,18 @@ def main():
         assert comparison['all_single_and_repeated_steps_converged']
         assert voltage_error <= 2e-6
         if not args.physical_check_only:
-            plan['phase']='gradmap_training';save()
-            train_and_test(config,runtime,output/'gradmap',
-                construction_seconds=plan['construction_seconds'])
             plan['phase']='naive_final_test';save()
             (output/'naive').mkdir()
             evaluate_fixed_actions(config,runtime,output/'naive',pilot=False)
-            plan['phase']='paired_training_naive';save()
-            (output/'paired-naive').mkdir()
-            measure_paired_training(config,runtime,output/'gradmap',output/'paired-naive')
-            plan['phase']='training_day_dispatch';save()
-            evaluate_dispatch(runtime,config,output/'gradmap/final-policy.msgpack',
-                output/'dispatch',split='train',day_index=120,passive_meter_profiles=True)
+    base_runtime.close()
+    if not args.physical_check_only:
+        del base_runtime, runtime, env, episode, reference, repeated
+        jax.clear_caches()
+        gc.collect()
+        plan['phase']='gradmap_training';save()
+        training = sageflex.train(config, config_path=str(config_path))
+        sageflex.evaluate(training.run_directory, nominal_reset=True)
+        plan['run_directory'] = str(training.run_directory)
     plan.update(phase='complete',total_seconds=time.perf_counter()-started);save()
 
 

@@ -16,16 +16,12 @@ BENCHMARK_DIR = Path(__file__).parent
 REPO_ROOT     = BENCHMARK_DIR.parents[1]
 EPYMARL_SRC   = BENCHMARK_DIR / "epymarl" / "src"
 
-# Use the same canonical manifest-backed example as SAGEflex.
-DATA_DIR = str(
-    REPO_ROOT / "src" / "sageflex" / "data" / "envs" / "example_device_data"
-)
 
 
 def _merge_environment_options(name: str) -> None:
     """Force one EPyMARL env onto the benchmark's canonical dataset."""
     raw = json.loads(os.environ.get(name, "{}"))
-    raw["data_dir"] = DATA_DIR
+    raw["data_dir"] = os.environ["SAGEFLEX_BENCHMARK_DATA"]
     os.environ[name] = json.dumps(raw)
 
 

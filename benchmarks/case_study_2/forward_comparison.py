@@ -15,7 +15,7 @@ PRIMARY = ROOT / "benchmarks/case_study_2/records/2026-11-16-primary-matched"
 NOMINAL = ROOT / "benchmarks/case_study_2/records/2026-11-15-gpu0/summary.json"
 
 
-def forward_records(extension_path=None):
+def forward_records(extension_path=None, native_direct_path=None):
     """Join timings and counts for identical saved network/scenario batches."""
     manifest = json.loads((PRIMARY / "MANIFEST.json").read_text())
     for name, digest in manifest["files"].items():
@@ -29,6 +29,8 @@ def forward_records(extension_path=None):
     cpu = {(row["network"], row["measurement"]["batch_size"], row["measurement"]["processes"]): row
            for row in measurements["cpu"]}
     extensions = (json.loads(Path(extension_path).read_text())["points"] if extension_path is not None else [])
+    if native_direct_path is not None:
+        extensions.extend(json.loads(Path(native_direct_path).read_text())["points"])
     extra = {(row["network"], row["batch_size"], row["option"]): row for row in extensions}
     rows = []
     for gpu in sorted(measurements["gpu"], key=lambda row: (
@@ -37,10 +39,11 @@ def forward_records(extension_path=None):
         measured = gpu["measurement"]
         network, batch = measured["case"], measured["batch_size"]
         reference = "OpenDSS" if measured["kind"] == "distribution" else "pandapower"
+        direct_suffix = " (impY)" if measured["kind"] == "distribution" else ""
         baseline = cpu[(network, batch, 100)]["measurement"]
         comparisons = [(f"{reference}, W={workers}", workers, f"reference_{workers}", cpu[(network, batch, workers)])
                        for workers in (1, 100)]
-        comparisons.append(("SAGEflex cuDSS GPU", None, "cudss_gpu", gpu))
+        comparisons.append(("SAGEflex cuDSS GPU" + direct_suffix, None, "cudss_gpu", gpu))
         for solver, workers, option, saved in comparisons:
             point = saved["measurement"]
             count = (point["converged_count"] if workers is not None else
@@ -55,8 +58,14 @@ def forward_records(extension_path=None):
                 converged_count=count, cpu_model_unrecorded=(network == "ieee8500_multi_100"),
                 source_report=saved["source_report"], source_report_sha256=saved["source_report_sha256"],
             ))
-        for option, label in (("native_gpu", "SAGEflex native GPU"), ("cpu_direct", "SAGEflex CPU direct")):
-            if extension_path is None:
+        native_gpu_label = ("SAGEflex native Z GPU" if measured["kind"] == "distribution"
+                            else "SAGEflex native indirect GPU")
+        options = [("native_gpu", native_gpu_label), ("cpu_direct", "SAGEflex KLU direct CPU" + direct_suffix)]
+        if native_direct_path is not None:
+            options.extend((("native_direct_gpu", "SAGEflex native direct GPU" + direct_suffix),
+                            ("native_direct_cpu", "SAGEflex native direct CPU" + direct_suffix)))
+        for option, label in options:
+            if extension_path is None and option in ("native_gpu", "cpu_direct"):
                 continue
             point = extra[(network, batch, option)]
             is_comparable = (point["matched"] is True and baseline["matched"] is True
@@ -71,7 +80,10 @@ def forward_records(extension_path=None):
     sources = [PRIMARY / "measurements.json", PRIMARY / "MANIFEST.json", NOMINAL, Path(__file__)]
     if extension_path is not None:
         sources.append(Path(extension_path).resolve())
+    if native_direct_path is not None:
+        sources.append(Path(native_direct_path).resolve())
     return dict(
+        includes_native_lu=native_direct_path is not None,
         scope="All 73 saved heterogeneous networks, B=1/100; no solver replay by this exporter.",
         has_native_direct=extension_path is not None,
         speedup_definition="External W=100 median seconds divided by this row's median seconds, for the same network and B; only complete matched batches. IEEE8500_multi_100 is an observed timing ratio with an unrecorded original CPU model, not a controlled hardware comparison.",
@@ -101,12 +113,23 @@ def appendix_tables(document):
              "minimum saved repeat count. Counts are out of scenarios, not repetitions.",
              "A dash denotes an unmeasured or unavailable quantity, never zero.", ""]
     if document["has_native_direct"]:
-        lines.extend(["SAGEflex native GPU uses dense Z-bus for distribution and GMRES Newton solves",
-                      "for transmission. SAGEflex CPU direct uses KLU; its native library uses one thread.",
+        lines.extend(["For distribution, SAGEflex native Z GPU uses an explicit dense Z-bus matrix.",
+                      "The distribution direct solvers use the implicit Y-bus formulation (impY).",
+                      "For transmission, SAGEflex native indirect GPU uses GMRES for the Newton systems.",
+                      "SAGEflex KLU direct CPU uses one KLU library thread.",
                       "The additional CPU direct runs use one CPU core. Dense matrices larger than the",
                       "32 GiB study budget remain unmeasured. Partial convergence speedups are left blank.",
                       "Additional measurements are checked against saved externally validated cuDSS",
                       r"voltages ($2\times10^{-5}$ pu tolerance); no new external solves are run.", ""])
+    if document.get("includes_native_lu"):
+        lines.extend(["SAGEflex native direct GPU and SAGEflex native direct CPU use the same JAX sparse LU",
+                      "solver for transmission Newton systems and distribution fixed-admittance systems.",
+                      "Each native direct CPU measurement uses one CPU core.", ""])
+        budgets = [row for row in document["rows"] if row.get("status") == "time_budget"
+                   and row["option"] in ("native_direct_gpu", "native_direct_cpu")]
+        if budgets:
+            lines.extend(["Native direct rows that exceeded the process time budget show dashes",
+                          "for unavailable measurements.", ""])
     header = r"Network & $N$ & $B$ & Solver & Time (ms) & Speedup ($\times$) & Converged \\"
     for kind, reference, family in (("distribution", "OpenDSS", "Distribution"),
                                      ("transmission", "pandapower", "Transmission")):
@@ -119,9 +142,11 @@ def appendix_tables(document):
                     r"for IEEE8500 $\times100$, whose original CPU model was not recorded; these are not controlled hardware comparisons."
                     if kind == "distribution" else
                     r"pandapower uses prepared \texttt{newtonpf} kernels, rather than the public \texttt{runpp} entry.")
+        columns = (r"@{}p{.18\linewidth}rrp{.33\linewidth}rrr@{}" if kind == "distribution" else
+                   r"@{}p{.225\linewidth}rrp{.245\linewidth}rrr@{}")
         lines.extend([r"\begingroup", r"\setlength{\tabcolsep}{2.2pt}",
                       r"\renewcommand{\arraystretch}{1.08}", r"\fontsize{8}{9.2}\selectfont",
-                      r"\begin{longtable}{@{}p{.225\linewidth}rrp{.245\linewidth}rrr@{}}",
+                      r"\begin{longtable}{" + columns + "}",
                       r"\caption{" + caption + r"}\label{" + label + r"}\\",
                       r"\toprule", header, r"\midrule", r"\endfirsthead",
                       r"\multicolumn{7}{l}{\textit{" + family + " networks: " + reference + r" comparison continued}}\\",
@@ -154,7 +179,7 @@ def forward_figures(document, output):
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
-    from benchmarks.case_study_1.jit_plots import STYLE, save_figure
+    from benchmarks.paper_style import STYLE, save_figure
 
     plotted = [row for row in document["rows"] if row["option"] in ("reference_1", "reference_100", "cudss_gpu")]
     colours = {1: "#9b5265", 100: "#b18462", None: "#448779"}
@@ -220,10 +245,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--extension", type=Path, help="Frozen native GPU and CPU direct measurements.")
+    parser.add_argument("--native-direct", type=Path, help="Measured JAX native LU CPU and GPU rows.")
     args = parser.parse_args()
     output = args.output
     output.mkdir(parents=True, exist_ok=True)
-    document = forward_records(args.extension)
+    document = forward_records(args.extension, args.native_direct)
     (output / "comparison.json").write_text(json.dumps(document, indent=2) + "\n")
     with (output / "comparison.csv").open("w", newline="") as stream:
         fields = list(dict.fromkeys(key for row in document["rows"] for key in row))

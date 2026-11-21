@@ -11,7 +11,7 @@ from matplotlib.lines import Line2D
 from matplotlib.ticker import NullFormatter
 import numpy as np
 
-from benchmarks.case_study_1.jit_plots import STYLE, save_figure
+from benchmarks.paper_style import STYLE, save_figure
 
 
 SERIES = ('cudss_gpu', 'klu_cpu', 'reference_1', 'reference_100')

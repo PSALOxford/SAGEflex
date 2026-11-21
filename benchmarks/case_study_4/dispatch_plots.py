@@ -44,7 +44,7 @@ def plot_dispatch(directory, output):
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
     from matplotlib.ticker import FormatStrFormatter
-    from benchmarks.case_study_1.jit_plots import STYLE, save_figure
+    from benchmarks.paper_style import STYLE, save_figure
 
     report, methods = dispatch_records(directory)
     output.mkdir(parents=True, exist_ok=True)

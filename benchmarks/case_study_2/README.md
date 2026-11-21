@@ -1,14 +1,27 @@
 # CS2: sparse power-flow accuracy and scaling
 
-## Current paper: forward comparisons only
+## Archived forward comparisons
 
-The paper now includes exactly two appendix tables: distribution with OpenDSS
+The original export contains two appendix tables: distribution with OpenDSS
 and transmission with pandapower. They cover all 73 networks at B=1/100, with
 explicit external W=1/100, SAGEflex cuDSS GPU, native GPU and CPU direct rows.
 Native GPU uses dense Z-bus for distribution and GMRES for transmission;
 CPU direct uses KLU. The only reported
 metrics are median forward time, speedup against the same network/batch's
 100-worker external baseline, and converged scenarios out of B.
+
+The later `--native-direct` option adds measured JAX sparse-LU CPU/GPU rows
+from a supplied summary. Distribution labels distinguish explicit Z from
+implicit Y; solver labels do not change the saved measurements.
+
+The supplementary `joint_direct.py`, `joint_reference.py` and `joint_tables.py`
+measure or summarize complete forward-and-gradient calls on the archived
+heterogeneous inputs. They require the ignored `records/2026-11-16-primary-matched`
+catalog and the source/reference files named in it; `joint_tables.py` also reads
+`records/2026-11-16-forward-only/comparison.json`. Saved manifests can contain
+absolute paths from the original checkout. Restore that archive layout before
+running these scripts; a fresh clone alone does not contain the raw inputs.
+Keep archived source hashes and numerical results unchanged when updating code.
 
 ```bash
 python -m benchmarks.case_study_2.forward_comparison \
@@ -24,7 +37,7 @@ The IEEE8500 x100 ratios carry an asterisk: its original CPU model was not
 captured, so these are observed timing ratios, not controlled hardware
 comparisons. Original qualified ratios remain unchanged in the source
 measurements. Nominal-point, derivative, H100 and additional batch-sweep
-records below remain benchmark evidence but are outside the current paper.
+records below are separate benchmark evidence, not rows in this forward-only export.
 
 The extension reuses 138 complete CPU KLU measurement records on the exact
 saved heterogeneous inputs. Additional native GPU runs use GPU0 and four

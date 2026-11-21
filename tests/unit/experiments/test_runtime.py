@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from sageflex.data.providers import GrainEpisodeProvider
-from sageflex.api import build_experiment
+from sageflex.api import build_experiment, build_episode_provider
 from sageflex.algorithm_tools.provenance import shape_document
 from sageflex.envs import HEMS
 from sageflex.algorithm_tools.configuration import load_config
@@ -17,6 +17,34 @@ CONFIG_PATH = "conf/hems/ippo_smoke_2node.py"
 
 class _ProjectHEMS(HEMS):
     pass
+
+
+def test_provider_only_construction_and_factory_preserve_batches(monkeypatch):
+    import sageflex.api
+
+    def forbidden_environment(*args, **kwargs):
+        raise AssertionError("Provider construction must not build an environment")
+
+    def provider_factory(config, **options):
+        return build_episode_provider(replace(config, episode_provider_factory=None), **options)
+
+    monkeypatch.setattr(sageflex.api, "build_environment", forbidden_environment)
+    config = load_config(CONFIG_PATH)
+    direct = build_episode_provider(config, purpose="training")
+    custom = build_episode_provider(replace(config, episode_provider_factory=provider_factory),
+                                    purpose="training", saved_split_episode_ids=direct.dataset_splits)
+    try:
+        assert custom.dataset_splits == direct.dataset_splits
+        assert custom.allowed_splits == frozenset({"train", "validation"})
+        for name, expected in direct.get_normalization_stats("train").items():
+            np.testing.assert_array_equal(custom.get_normalization_stats("train")[name], expected)
+        first = direct.batches(split="train", batch_size=2, seed=17, shuffle=True, repeat=True)
+        next(first)
+        restored = custom.restore_batches(first.snapshot())
+        assert next(first).metadata == next(restored).metadata
+    finally:
+        direct.close()
+        custom.close()
 
 
 def test_loaded_config_is_immutable_experiment_intent() -> None:

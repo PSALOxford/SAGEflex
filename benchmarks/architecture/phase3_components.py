@@ -30,19 +30,14 @@ from .benchmark_runtime import (
     _source_metadata,
 )
 from sageflex import build_experiment, load_config
-from sageflex.algorithms.tools.rollout import slice_episode_step
+from sageflex.algorithm_tools.rollout import slice_episode_step
 from sageflex.data.profile_manifest import (
     parse_profile_config,
     resolve_config_data_path,
 )
 from sageflex.data.profile_schema import resolve_profile_plan
-from sageflex.envs.device_catalog import build_profile_requirements
-from sageflex.envs.networks import CopperPlateNetwork
-from sageflex.envs.tools.construction import (
-    require_environment_class,
-    resolve_environment_profile_specs,
-)
-from sageflex.envs.tools.env_runtime import gather_profile_values
+from sageflex.data.assignments import build_profile_requirements, gather_profile_values
+from sageflex.networks import CopperPlateNetwork
 
 
 ROOT = Path(__file__).parents[2]
@@ -199,11 +194,8 @@ def phase2_state_bytes(num_agents: int, num_devices: int) -> dict[str, Any]:
 def hems_fixture() -> dict[str, Any]:
     """Build one real HEMS reset plus its compact batch and resolved plan."""
     config = load_config(str(HEMS_CONFIG))
-    environment_class = require_environment_class(config)
-    agent_spec, device_specs = resolve_environment_profile_specs(
-        config,
-        environment_class,
-    )
+    environment_class = config.environment
+    agent_spec, device_specs = environment_class.agent_spec, environment_class.device_specs
     start = time.perf_counter()
     requirements = build_profile_requirements(
         config.agent_configs,

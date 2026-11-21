@@ -23,6 +23,8 @@ def measure_option(job):
     option, kind = job["option"], job["kind"]
     solver = ("sparsax_klu" if option == "cpu_direct" else "spineax_cudss"
               if option == "cudss_gpu" else "native_gmres" if kind == "transmission" else "native_bicgstab")
+    if option in ("native_direct_gpu", "native_direct_cpu"):
+        solver = "native_lu"
     parameters = SimpleNamespace(case=job["case"], kind=kind, solver=solver,
         power_flow="explicit_zbus" if option == "native_gpu" and kind == "distribution" else "implicit_zbus",
         reference="prepared", batch_sizes=[1, 100], max_iterations=100, tolerance=1e-8)

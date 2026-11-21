@@ -3,16 +3,14 @@
 from pathlib import Path
 import argparse
 from functools import partial
-import sys
 
 import jax
 import numpy as np
 import pytest
 
 STUDY = Path(__file__).resolve().parent
-sys.path.insert(0, str(STUDY))
-from jit_boundaries import compile_boundary, diagnose_training
-from jit_worker import preload_training, training_config
+from benchmarks.case_study_1.jit_boundaries import compile_boundary, diagnose_training
+from benchmarks.case_study_1.jit_worker import preload_training, training_config
 from sageflex import build_experiment
 from sageflex.algorithms.ippo import IPPOLearner
 
@@ -75,7 +73,7 @@ def test_six_boundaries_match_current_complete_learner_state(environment, networ
 
 def test_boundary_records_count_complete_trainers_and_null_incomplete_work(tmp_path):
     """Keep repeated trainer work and environment transitions distinct from agents."""
-    from jit_scaling import experiment_jobs, summarize_record
+    from benchmarks.case_study_1.jit_scaling import experiment_jobs, summarize_record
     parameters = argparse.Namespace(
         jit_envs=("HEMS", "DistNetEnv"), jit_network="ieee123", jit_distnet_agents=100,
         jit_batches=(10,60,120,240,480), jit_seeds=(42,43,44), jit_agents=10,

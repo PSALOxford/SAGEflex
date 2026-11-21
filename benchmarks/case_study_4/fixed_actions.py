@@ -1,46 +1,20 @@
 """Declared fixed per-device controls for the CS4 naive baseline."""
 
 from dataclasses import asdict
+from contextlib import closing
 import hashlib
+from itertools import islice
 import time
 
 import jax.numpy as jnp
-from flax import struct
 import numpy as np
 
 from sageflex.algorithm_tools.artifacts import write_json_document
 from sageflex.algorithm_tools.provenance import to_json_value
-from benchmarks.case_study_4.evaluation import evaluate_cs4_policy
-from sageflex.algorithms.api import PolicyDiagnostics
-from sageflex.agents.batching import agent_action_dict
+from sageflex.evaluation.policy import FixedPolicy, evaluate_policy
 
 
 FIXED_ACTIONS = {'battery': 0., 'heat_pump': 0., 'gen': 0.}
-
-
-@struct.dataclass
-class FixedPolicy:
-    """Declared baseline actions, with the ordinary policy lifecycle."""
-
-    actions: object
-    metadata: object = struct.field(pytree_node=False)
-    diagnostic_names = ()
-
-    def initial_state(self, batch_shape):
-        return ()
-
-    def prepare_episode(self, state, context):
-        return state
-
-    def reset(self, state, episode_start):
-        return state
-
-    def act_arrays(self, state, time_step, key, *, deterministic):
-        return self.actions, state, PolicyDiagnostics(jnp.empty((len(self.metadata.agent_names), 0), dtype=jnp.float32))
-
-    def act(self, state, time_step, key, *, deterministic):
-        actions, state, diagnostics = self.act_arrays(state, time_step, key, deterministic=deterministic)
-        return agent_action_dict(actions, self.metadata), state, diagnostics
 
 
 def evaluate_fixed_actions(config, runtime, output, *, pilot):
@@ -58,8 +32,15 @@ def evaluate_fixed_actions(config, runtime, output, *, pilot):
         scope='Fixed normalized controls, no training, one scalar control per agent.',
         initial_state='Nominal reset on each held-out day.', test_days=test_days,
         is_pilot=pilot))
-    evaluation = evaluate_cs4_policy(env, FixedPolicy(jnp.asarray(actions), runtime.environment_metadata), runtime.episode_provider,
-        evaluation_seed=config.evaluation_seed, test_days=test_days,
+    def episodes():
+        with closing(runtime.episode_provider.batches(split='test', batch_size=1,
+                seed=config.evaluation_seed, shuffle=False, repeat=False)) as batches:
+            yield from islice(batches, test_days)
+
+    evaluation = evaluate_policy(
+        env, FixedPolicy(jnp.asarray(actions), runtime.environment_metadata), episodes,
+        evaluation_seeds=(config.evaluation_seed,), deterministic=True,
+        initial_state_arrays=env.initial_state_arrays(use_random_perturbation=False),
         constraint_mode=config.constraint_mode, constraint_penalties=config.constraint_penalties)
     write_json_document(output/'final-test.json', dict(evaluation=to_json_value(asdict(evaluation)),
         test_days=test_days, is_pilot=pilot, per_device_actions=FIXED_ACTIONS))

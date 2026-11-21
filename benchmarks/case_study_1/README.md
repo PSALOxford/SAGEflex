@@ -2,7 +2,14 @@
 
 This directory implements paper Section 3.2: six continuous-IPPO execution
 boundaries and a separate discrete-IPPO transmission comparison with EPyMARL.
-All experiments enter through `run.py`; `plot.ipynb` only reads saved records.
+The main studies enter through `run.py`; `plot.ipynb` only reads saved records.
+
+The supplementary direct-solver study uses `direct_training.py` with one JSON
+job file. It compares full IPPO or GradMAP updates and held-out policies on
+matched episodes. `direct_training_summary.py` reads its saved runs;
+`direct_scale_results.py` reads the fixed 2026-11-21 campaign, including its
+hardware IDs, time-limit records and source hashes. These summaries require
+the original ignored experiment archives; they are not new training runs.
 
 ## Policy-environment placement and compilation boundaries
 
@@ -17,7 +24,7 @@ to 1 for HEMS and 15 for IEEE123. These resolved parameters are recorded;
 the six boundaries share the same multiplier within each environment.
 
 ```bash
-CUDA_VISIBLE_DEVICES=1 .venv/bin/python benchmarks/case_study_1/run.py \
+CUDA_VISIBLE_DEVICES=1 .venv/bin/python -m benchmarks.case_study_1.run \
   --study jit --jit-network ieee123 --jit-distnet-agents 100 \
   --jit-agents 10 --jit-batches 10,60,120,240,480 --jit-seeds 42,43,44 \
   --jit-updates 10 --jit-repetitions 3 --jit-ppo-epochs 10
@@ -313,7 +320,7 @@ models serve multiple rollouts. Setup and preparation stay in EP process time.
 
 ```bash
 CUDA_VISIBLE_DEVICES=1 taskset -c 12-111 .venv/bin/python \
-  benchmarks/case_study_1/run.py --study epymarl-workers \
+  -m benchmarks.case_study_1.run --study epymarl-workers \
   --epymarl-workers 100,10 --transmission-cases case14,case118,GBnetwork \
   --agents 10,100,300,500,1000 --n-updates 30 --epymarl-timeout-sec 300 \
   --network-input-root benchmarks/case_study_1/results/2026-11-14-section32-gpu1/transmission-cpu \

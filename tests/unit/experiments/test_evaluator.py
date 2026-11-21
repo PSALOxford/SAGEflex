@@ -13,7 +13,7 @@ from sageflex.algorithms.api import PolicyDiagnostics
 from sageflex.agents.batching import array_policy_time_step
 from sageflex.data.scenario import EpisodeBatchWithMetadata, EpisodeMetadata
 from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
-from sageflex.evaluation.policy import aggregate_metrics, evaluate_policy
+from sageflex.evaluation.policy import FixedPolicy, aggregate_metrics, evaluate_policy
 
 
 @struct.dataclass
@@ -289,6 +289,34 @@ def _metadata(block_id: int, start: int) -> EpisodeMetadata:
         timeline_end=start + 2,
         manifest_step=1,
     )
+
+
+def test_fixed_policy_runs_consecutive_episodes_through_the_evaluator():
+    result = evaluate_policy(
+        _ToyEnv(), FixedPolicy(jnp.asarray([2.], dtype=jnp.float32), None),
+        [_episode_batch(_metadata(0, 0), _metadata(1, 3))],
+        evaluation_seeds=(4,), batch_size=2,
+    )
+    assert [episode.economic_cost for episode in result.per_seed[0].episodes] == [12., 12.]
+    assert result.aggregate.truncated_count == 2
+
+
+def test_fixed_policy_preserves_batched_heterogeneous_action_layouts():
+    metadata = SimpleNamespace(
+        agent_names=('battery', 'two_controls'),
+        action_specs=(SimpleNamespace(shape=(1,)), SimpleNamespace(shape=(2,))),
+    )
+    _, time_step = _ToyEnv().reset(jax.random.PRNGKey(0), {'agent': {'signal': jnp.zeros(1)}})
+    time_step = time_step.replace(costs=time_step.costs.replace(raw_agent=jnp.zeros((4, 2))))
+    for dtype in (jnp.float32, jnp.int32):
+        policy = FixedPolicy(jnp.asarray([0, 1, 2], dtype=dtype), metadata)
+        actions, state, diagnostics = jax.jit(lambda step: policy.act(
+            (), step, jax.random.PRNGKey(1), deterministic=True))(time_step)
+        np.testing.assert_array_equal(actions['battery'], np.zeros((4, 1)))
+        np.testing.assert_array_equal(actions['two_controls'], np.tile([1, 2], (4, 1)))
+        assert actions['two_controls'].dtype == dtype
+        assert diagnostics.agent_diagnostics.shape == (2, 4, 0)
+        assert state == ()
 
 
 def test_recurrent_policy_lifecycle_and_physical_kpis():
