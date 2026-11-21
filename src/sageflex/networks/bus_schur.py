@@ -46,6 +46,8 @@ class _RhsLayer:
 class BusSchur:
     """Symbolic coefficient slots for independent 1×1 and 2×2 bus pivots."""
 
+    dense_limit = 128
+
     layers: tuple[_BusLayer, ...]
     coordinates: np.ndarray
     core_matrix: np.ndarray
@@ -75,7 +77,7 @@ class BusSchur:
         remaining = set(range(len(buses)))
         count = n
         layers = []
-        while count > 128:
+        while count > cls.dense_limit:
             # A low-degree independent set bounds fill. Neighboring eliminated
             # buses can never read a Schur update from this same wave.
             degrees = [len(neighbors[b]) for b in remaining]

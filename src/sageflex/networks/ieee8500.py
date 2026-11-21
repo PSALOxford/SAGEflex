@@ -11,7 +11,7 @@ from importlib.resources import files
 
 import jax
 import jax.numpy as jnp
-from jax.experimental.sparse import BCSR
+from jax.experimental.sparse import BCOO, BCSR
 from jax.scipy.sparse.linalg import bicgstab, gmres
 import numpy as np
 import pandas as pd
@@ -158,6 +158,11 @@ def _fixed_point_residual(solve_admittance, voltage_real, power_kVA, no_load_vol
     return voltage_real - _complex_primal_to_real(no_load_voltage + solve_admittance(_current(voltage, power_kVA)))
 
 
+def _physical_kcl(admittance, voltage_real, power_kVA, source_current):
+    voltage = _real_to_complex_primal(voltage_real)
+    return _complex_primal_to_real(admittance @ voltage - source_current - _current(voltage, power_kVA))
+
+
 class IEEE8500PowerFlow:
     """Host-loaded constants for the compact IEEE8500 fixed-point equation."""
 
@@ -175,15 +180,22 @@ class IEEE8500PowerFlow:
         branch_current = sparse.csr_matrix(sparse.load_npz(str(directory.joinpath('branch_current.npz'))))
         self.case, admittance, branch_current = _join_feeders(
             self.case, admittance, branch_current, network_name)
+        admittance.sum_duplicates()
         self.Y_sparse_jax = BCSR.from_scipy_sparse(admittance)
-        self.admittance_magnitudes = BCSR.from_scipy_sparse(abs(admittance))
+        # Forward residuals and line telemetry repeatedly multiply fixed sparse
+        # operators. Bind their row coordinates once, before tracing a rollout.
+        self.kcl_admittance = self.Y_sparse_jax.to_bcoo()
+        self.admittance_magnitudes = BCOO(
+            (jnp.abs(self.kcl_admittance.data), self.kcl_admittance.indices),
+            shape=admittance.shape, indices_sorted=self.kcl_admittance.indices_sorted,
+            unique_indices=self.kcl_admittance.unique_indices)
         self.no_load = jnp.asarray(self.case['no_load'])
         self.source_current = jnp.asarray(self.case['normalized_rhs'])
         self.voltage_bases = jnp.asarray(self.case['voltage_bases'])
         self.source_voltage = jnp.asarray(self.case['source_voltage'])
         self.source_admittance = jnp.asarray(self.case['source_admittance'])
         self.source_to_load_admittance = jnp.asarray(self.case['source_to_load_admittance'])
-        self.branch_current = BCSR.from_scipy_sparse(branch_current)
+        self.branch_current = BCOO.from_scipy_sparse(branch_current)
         self.branch_voltage_indices = jnp.asarray(self.case['branch_voltage_indices'])
         self.power_flow = power_flow
         self.linear_solver = linear_solver
@@ -235,7 +247,7 @@ class IEEE8500PowerFlow:
                             else make_sparsax_solve(admittance))
             self.transpose_solve, self.adjoint_factor_cache = make_distribution_adjoint(
                 admittance, _current, phases_per_block=1, linear_solver=linear_solver,
-                return_fixed_point_adjoint=True)
+                return_fixed_point_adjoint=linear_solver != "native_lu")
         elif linear_solver == 'spineax_cudss':
             cudss = load_spineax_cudss()
 
@@ -271,7 +283,7 @@ class IEEE8500PowerFlow:
         replica.solve_y = make_cudss_solve(replica.y_factor, replica.y_transpose_factor)
         admittance = sparse.csr_matrix((np.asarray(self.Y_sparse_jax.data),
             np.asarray(self.Y_sparse_jax.indices), np.asarray(self.Y_sparse_jax.indptr)),
-            shape=self.Y_sparse_jax.shape)
+            shape=(self.Y_sparse_jax.shape[0], self.Y_sparse_jax.shape[1]))
         replica.transpose_solve, replica.adjoint_factor_cache = make_distribution_adjoint(
             admittance, _current, phases_per_block=1, linear_solver=replica.linear_solver,
             device_id=device.local_hardware_id, return_fixed_point_adjoint=True)
@@ -303,15 +315,19 @@ class IEEE8500PowerFlow:
             )
         current = _current(voltage, power_kVA)
         current_scale = self.admittance_magnitudes @ jnp.abs(voltage) + jnp.abs(self.source_current) + jnp.abs(current)
-        current_residual = jnp.max(jnp.abs(self.Y_sparse_jax @ voltage - self.source_current - current) / jnp.maximum(current_scale, 1.0))
+        current_residual = jnp.max(jnp.abs(self.kcl_admittance @ voltage - self.source_current - current) / jnp.maximum(current_scale, 1.0))
         if method == 'implicit':
             converged = (change <= self.tol_v) & (current_residual <= self.tol_i)
             if self.adjoint_factor_cache is not None:
                 power_kVA = bind_cudss_factor_cache(self.adjoint_factor_cache, power_kVA)
+            if self.linear_solver == "native_lu":
+                residual, context = partial(_physical_kcl, self.kcl_admittance), self.source_current
+            else:
+                residual, context = partial(_fixed_point_residual, self.solve_y), self.no_load
             voltage_real = attach_implicit_vjp(
-                partial(_fixed_point_residual, self.solve_y), self.transpose_solve,
+                residual, self.transpose_solve,
                 jax.lax.stop_gradient(_complex_primal_to_real(voltage)),
-                power_kVA, self.no_load,
+                power_kVA, context,
                 (converged, self.adjoint_factor_cache) if self.linear_solver in DIRECT_LINEAR_SOLVERS else (), converged,
                 adjoint_diagnostic,
             )
