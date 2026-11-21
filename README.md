@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/_static/brand/sageflex-logo-dark.svg">
-    <img src="docs/_static/brand/sageflex-logo-light.svg" alt="SAGEflex" width="400">
+    <img src="docs/_static/brand/sageflex-logo-light.svg" alt="SAGEflex" width="640">
   </picture>
 </p>
 
