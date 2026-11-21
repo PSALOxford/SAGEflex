@@ -1,4 +1,4 @@
-"""Render the ARC paper figures from compact saved inputs; no JAX execution."""
+"""Render the independent120 paper figures from compact recorded inputs; no JAX execution."""
 import argparse
 import json
 from pathlib import Path

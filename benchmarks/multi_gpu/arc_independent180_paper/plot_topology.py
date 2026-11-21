@@ -1,4 +1,4 @@
-"""Draw the paper topology from archived IEEE8500 geometry without solving PF."""
+"""Draw independently sampled120feeder device placements from the archived physical fleet."""
 import argparse
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,7 +31,10 @@ model=SimpleNamespace(bus_df=pd.DataFrame({'name':names,'load_type':['S']+['PQ']
 primary_phase=a['bus_primary_phase'][a['node_bus'][3:]]-1
 feeder=SimpleNamespace(pf_model=model,phase_ids=primary_phase,phase_bus_indices=a['node_bus'][3:],
     line_amp_limit=300.,v_min=.9,v_max=1.1)
-meters=np.random.RandomState(42).choice(a['placement'],8500,replace=True)
+run=root/'benchmarks/multi_gpu/results/train-h100nvl94x2-b4-e16-du10-pu40-lr600-control180-load040-independent120-20261120/attempt-02'
+with np.load(run/'fleet-sampling.npz') as fleet:all_meters=fleet['local_net_index'].copy()
+assert all_meters.shape==(120,8500)
+meters=all_meters[0]
 types=np.repeat(['battery','heat_pump','gen'],[2834,2833,2833])
 layout=_build_feeder_layout(feeder,meters,device_types=types)
 positions=layout.bus_positions
@@ -62,11 +65,16 @@ assert len(layouts)==120
 zoom_index=min(range(len(layouts)),key=lambda index:layouts[index][0][1])
 connections=[]
 for index,(offset,scale,angle) in enumerate(layouts):
+    local_layout=_build_feeder_layout(feeder,all_meters[index],device_types=types)
+    devices=(local_layout.device_positions-center)/span
+    phase=primary_phase[all_meters[index]]
     rotation=np.array([[np.cos(angle),-np.sin(angle)],[np.sin(angle),np.cos(angle)]])
     b=bus@rotation.T*scale+offset;d=devices@rotation.T*scale+offset
     if index==zoom_index:
         zoom_bus=bus@rotation.T
         zoom_devices=devices@rotation.T
+        zoom_phase=phase.copy()
+        zoom_device_bus_indices=local_layout.device_bus_indices.copy()
         bounds=np.vstack([b,d])
         zoom_min=bounds.min(axis=0)-.08
         zoom_max=bounds.max(axis=0)+.08
@@ -92,8 +100,9 @@ ax.add_patch(Rectangle(zoom_min,*(zoom_max-zoom_min),fill=False,edgecolor='#6471
 detail_pairs=private_pairs
 detail.add_collection(LineCollection(zoom_bus[detail_pairs],colors='#737d88',linewidths=.18,
                                      zorder=1,rasterized=True))
-detail.add_collection(LineCollection(np.stack([zoom_bus[layout.device_bus_indices],zoom_devices],axis=1),
+detail.add_collection(LineCollection(np.stack([zoom_bus[zoom_device_bus_indices],zoom_devices],axis=1),
                                      colors='#b2bac2',linewidths=.08,zorder=2,rasterized=True))
+phase=zoom_phase
 for label,marker in [('battery','o'),('heat_pump','s'),('gen','^')]:
     for p,color in enumerate(colors):
         selected=(types==label)&(phase==p)
