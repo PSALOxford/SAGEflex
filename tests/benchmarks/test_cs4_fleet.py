@@ -1,6 +1,14 @@
 """Check independent fleet draws, training extrema and two-feeder physics."""
 
+from contextlib import closing
 from dataclasses import replace
+import json
+from functools import partial
+import pandas as pd
+import pytest
+from sageflex.api import build_environment
+from sageflex.data.assignments import build_profile_requirements
+from sageflex.networks.profiles import build_network_profile_requirements
 from importlib.resources import files
 
 import jax
@@ -8,19 +16,18 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.data.providers import GrainEpisodeProvider
-from benchmarks.case_study_4.independent_feeders import (
-    CURVE_GRIDS, IndependentFeederProfiles, build_independent_runtime,
-    fleet_sample_arrays, fleet_sampling_manifest, independent_device_config,
+from benchmarks.case_study_4.config import (
+    CURVE_GRIDS, IndependentFeederProfiles,
+    fleet_sample_arrays, fleet_sampling_manifest, experiment,
 )
-from benchmarks.case_study_4.test_repeated_profiles import single_feeder_profiles
 
 
 def test_independent_samples_preserve_marginals_mapping_and_seed():
     settings = dict(agents_per_feeder=9, fleet_seed=42, solver='sparsax_klu')
-    full = independent_device_config(feeders=120, **settings)
+    full = experiment(feeders=120, **settings)
     samples = fleet_sample_arrays(full['agent_configs'])
-    repeated = fleet_sample_arrays(independent_device_config(feeders=120, **settings)['agent_configs'])
-    first = fleet_sample_arrays(independent_device_config(feeders=1, **settings)['agent_configs'])
+    repeated = fleet_sample_arrays(experiment(feeders=120, **settings)['agent_configs'])
+    first = fleet_sample_arrays(experiment(feeders=1, **settings)['agent_configs'])
     for name in ('raw_capacity_or_power', 'battery_curves', 'local_net_index'):
         np.testing.assert_array_equal(samples[name], repeated[name])
         np.testing.assert_array_equal(samples[name][:1], first[name])
@@ -50,7 +57,7 @@ def test_independent_samples_preserve_marginals_mapping_and_seed():
 
 
 def small_config(tmp_path):
-    settings = independent_device_config(feeders=2, agents_per_feeder=3,
+    settings = experiment(feeders=2, agents_per_feeder=3,
         fleet_seed=42, runs_directory=tmp_path / 'runs', solver='sparsax_klu')
     original = settings['environment_options']['environment_parameters']
     ratio = .012 / original.capacity_scale
@@ -123,8 +130,8 @@ def test_training_reader_with_no_validation_keeps_finite_bounds(single_feeder_pr
 
 def test_independent_two_feeder_forward_and_action_gradient(single_feeder_profiles, tmp_path):
     _, _, base = single_feeder_profiles
-    with build_independent_runtime(small_config(tmp_path), base) as runtime:
-        environment = runtime.environment
+    with closing(IndependentFeederProfiles(small_config(tmp_path), base)) as provider:
+        environment = build_environment(small_config(tmp_path), episode_provider=provider, data_split='train')
         episode = base.get_episode(split='train', index=0)
         nominal = environment.initial_state_arrays(use_random_perturbation=False)
         state, _ = environment.reset_env(jax.random.PRNGKey(7), episode.step(0), nominal)
@@ -142,3 +149,63 @@ def test_independent_two_feeder_forward_and_action_gradient(single_feeder_profil
         assert np.any(np.asarray(gradient) != 0.)
         assert not np.array_equal(transition.next_state.profile_values['demand']['demand'][:3],
                                   transition.next_state.profile_values['demand']['demand'][3:])
+
+
+@pytest.fixture
+def single_feeder_profiles(tmp_path, monkeypatch):
+    monkeypatch.setenv('XDG_CACHE_HOME', str(tmp_path / 'cache'))
+
+    def configuration(feeders):
+        settings = experiment(agents_per_feeder=3, feeders=feeders,
+            runs_directory=tmp_path / 'runs', solver='sparsax_klu')
+        # Small test ratings keep this numerical check near the nominal feeder.
+        # The formal 8500-agent capacity-scale regression is a separate test.
+        ratio = .012 / settings['environment_options']['environment_parameters'].capacity_scale
+        for agent in settings['agent_configs']:
+            for name in ('passive_demand_peak_kW', 'passive_solar_peak_kW'):
+                agent['devices'][0][name] *= ratio
+        settings['environment_options']['environment_parameters'] = replace(
+            settings['environment_options']['environment_parameters'], capacity_scale=.012)
+        settings['test_fraction'] = .25
+        return settings['algorithm'].config_class(**settings)
+
+    base_config, full_config = configuration(1), configuration(2)
+    environment = base_config.environment
+    requirements = (
+        *build_profile_requirements(base_config.agent_configs, environment.device_specs,
+                                    environment.agent_spec),
+        *build_network_profile_requirements(base_config, environment),
+    )
+    source = tmp_path / 'profiles'
+    source.mkdir()
+    groups = {}
+    tick = np.arange(384)
+    for requirement in requirements:
+        name = requirement.schema.group
+        columns = {signal.name: signal.name + '__' + signal.unit
+                   for signal in requirement.schema.signals}
+        frames = []
+        for row in range(4 if name == 'demand' else 1):
+            frame = dict(time_idx=tick, source_id=[f'source_{row}'] * len(tick))
+            values = dict(import_price=.2 + tick / 10000., export_price=.1 + tick / 20000.,
+                demand=np.where(tick < 288, .02 + .01 * row + .005 * np.sin(tick), .8),
+                solar=np.where(tick < 288, .2 + .01 * np.cos(tick), .02),
+                outdoor_temp=np.where(tick < 288, 17. + np.sin(tick / 96.), 40.),
+                source_global_step=tick)
+            for signal, column in columns.items():
+                frame[column] = np.ones(len(tick)) if name == 'distribution_demand' else values[signal]
+            frames.append(pd.DataFrame(frame))
+        pd.concat(frames).to_csv(source / (name + '.csv'), index=False)
+        groups[name] = dict(file=name + '.csv', id_column='source_id', signals=columns)
+    (source / 'manifest.json').write_text(json.dumps(dict(schema_version='0.3.0',
+        dataset_id='cs4-repeated-feeder-test', groups=groups,
+        time_axis=dict(column='time_idx', step=1, interval_seconds=900,
+                       independent_segment_seconds=86400))))
+    (source / 'data-plan.json').write_text(json.dumps(dict(schema_version='provider-test-fixture')))
+    provider = GrainEpisodeProvider(agent_configs=base_config.agent_configs,
+        profile_requirements=requirements,
+        profile_assignments=base_config.profile_assignments | {'path': str(source)},
+        episode_length=96, num_parallel_envs=2, test_fraction=.25,
+        validation_fraction=0., seed=4242, allowed_splits=('train', 'test'))
+    yield base_config, full_config, provider
+    provider.close()

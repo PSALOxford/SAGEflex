@@ -51,7 +51,7 @@ normalized constraint violation **87.85% lower** than the naive controller.
 This is one training seed on repeated network geometry; some device and
 terminal violations remain.
 [Measurement details and figure sources](docs/_static/gallery/million_agents.json)
-· [Multi-GPU experiments](benchmarks/multi_gpu/README.md).
+· [Reproduce the experiment](benchmarks/PAPER.md#cs4-local-and-remote).
 
 ## GIF Illustration
 

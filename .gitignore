@@ -218,6 +218,9 @@ outputs/
 # Local benchmark records remain on disk, outside version control.
 /benchmarks/**/records/
 
+# Local GPU exploration and old launches; current paper evidence is in CS4.
+/benchmarks/multi_gpu/
+
 # Retained, machine-readable numerical benchmark evidence.
 !benchmarks/numerics/spineax/results/
 !benchmarks/numerics/spineax/results/**/
@@ -279,3 +282,8 @@ chat_files_tmp/
 
 # External EPyMARL checkout; pinned upstream plus wrappers.patch are documented.
 /benchmarks/epymarl/epymarl/
+
+# Retired experiment tools and local manuscript work; retain local outputs.
+/benchmarks/cloud/
+/benchmarks/core_paths/
+/benchmarks/paper_revision/

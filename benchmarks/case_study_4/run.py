@@ -1,66 +1,113 @@
-"""Train the declared CS4 methods with native run bundles and held-out evaluation."""
+"""Run or plot the independent-feeder experiment."""
 
 import argparse
 import json
 from pathlib import Path
-import time
+import sys
 
+ROOT = Path(__file__).resolve().parents[2]
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+
+import numpy as np
 import sageflex
-from benchmarks.case_study_4.fixed_actions import evaluate_fixed_actions
+from benchmarks.case_study_4.config import fleet_sample_arrays
+
+PAPER_RECORDS = Path(__file__).parent / "published"
+FLEET_RECORD = PAPER_RECORDS / "training/fleet-sampling.npz"
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-path", required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--agents", type=int, default=1_000_000)
-    parser.add_argument("--feeders", type=int, default=120)
-    parser.add_argument("--batch", type=int, default=96)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--methods", nargs="+", choices=("gradmap", "ippo", "fixed"),
-                        default=("gradmap", "ippo", "fixed"))
-    parser.add_argument("--solver", default="spineax_cudss")
-    parser.add_argument("--network-name", help="Smaller physical network for an execution check.")
-    execution = parser.add_mutually_exclusive_group()
-    execution.add_argument("--training-device-ids", nargs="+", type=int, default=list(range(8)))
-    execution.add_argument("--single-device", action="store_true")
-    parser.add_argument("--pilot", action="store_true",
-                        help="Three updates and one test day; not a learning-quality result.")
-    args = parser.parse_args()
-    started = time.perf_counter()
-    output = args.output.absolute()
+def plot_paper(output, records=PAPER_RECORDS, fleet=FLEET_RECORD):
+    from benchmarks.case_study_4 import (
+        topology,
+        learning_curves,
+        dispatch,
+        held_out_metrics,
+    )
+
     output.mkdir(parents=True, exist_ok=True)
-    options = {name: getattr(args, name) for name in
-               ("data_path", "agents", "feeders", "batch", "seed", "solver", "network_name")}
-    options["training_device_ids"] = None if args.single_device else tuple(args.training_device_ids)
-    workflow = dict(phase="training", methods=args.methods, options=options,
-                    is_pilot=args.pilot, runs={})
-    workflow_path = output / "workflow.json"
-    workflow_path.write_text(json.dumps(workflow, indent=2) + "\n")
-    for method in args.methods:
-        directory = output / method
-        directory.mkdir()
-        factory = "ippo" if method == "ippo" else "gradmap"
-        config_path = directory / "config.py"
-        settings = options | dict(runs_directory=str(directory / "runs"))
-        source = (f"from benchmarks.case_study_4.{factory}_configuration import {factory}_config\n"
-                  f"config = {factory}_config(**{settings!r})\n")
-        if args.pilot:
-            source += "config.update(dual_updates=1, policy_updates_per_dual_update=3)\n"
-        config_path.write_text(source)
-        config = sageflex.load_config(config_path)
-        if method == "fixed":
-            with sageflex.build_experiment(config, purpose="evaluation", config_path=config_path) as runtime:
-                evaluate_fixed_actions(config, runtime, directory, pilot=args.pilot)
-        else:
-            training = sageflex.train(config, config_path=str(config_path))
-            workflow["runs"][method] = str(Path(training.run_directory).relative_to(output))
-            sageflex.evaluate(training.run_directory, nominal_reset=True,
-                              max_episodes=1 if args.pilot else None)
-        workflow_path.write_text(json.dumps(workflow, indent=2) + "\n")
-    workflow.update(phase="complete", total_seconds=time.perf_counter() - started)
-    workflow_path.write_text(json.dumps(workflow, indent=2) + "\n")
+    with np.load(records / "paper_data.npz") as arrays:
+        metrics = json.loads((records / "paper_metrics.json").read_text())
+        learning_curves.plot_learning(arrays, output)
+        dispatch.plot_dispatch(arrays, metrics, output)
+    failures = {method: 0 for method in ("Naive", "GradMAP")}
+    for path in sorted((records / "normalized-test31").glob("day-*/result.json")):
+        day = json.loads(path.read_text())
+        for method in failures:
+            failures[method] += day["methods"][method]["network_failures"]
+    held_out_metrics.write_table(metrics["test_scores"], failures, output)
+    topology.plot_topology(fleet, output)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stage",
+        choices=("all", "train", "evaluate", "baseline", "plot"),
+        default="all",
+    )
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--config", type=Path, help="Use this Python config instead of the paper settings.")
+    parser.add_argument("--run", type=Path)
+    parser.add_argument("--resume", type=Path, help="Resume this run with the same output directory and config.")
+    parser.add_argument("--devices", type=int, nargs="+", default=(0, 1), help="Device IDs for the paper config; a supplied --config sets its own devices.")
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    stages = ("train", "baseline", "evaluate", "plot") if args.stage == "all" else (args.stage,)
+    for stage in stages:
+        if stage == "plot":
+            if args.run is None:
+                plot_paper(args.output)
+            else:
+                from benchmarks.case_study_4.learning_curves import (
+                    learning_arrays,
+                    plot_learning,
+                )
+                from benchmarks.case_study_4.dispatch import plot_dispatch
+                from benchmarks.case_study_4.topology import plot_topology
+
+                figures = args.output / "figures"
+                figures.mkdir(exist_ok=True)
+                arrays = learning_arrays(args.run, args.output / "baseline")
+                np.savez_compressed(args.output / "training.npz", **arrays)
+                plot_learning(arrays, figures)
+                with np.load(args.output / "evaluation/paper_data.npz") as dispatch:
+                    metrics = json.loads(
+                        (args.output / "evaluation/paper_metrics.json").read_text()
+                    )
+                    plot_dispatch(dispatch, metrics, figures)
+                plot_topology(args.output / "fleet-sampling.npz", figures)
+        elif stage == "train":
+            config_path = args.config or args.output / "config.py"
+            if args.resume is None and args.config is None:
+                config_path.write_text(
+                    "from benchmarks.case_study_4.config import experiment\n"
+                    f"config = experiment(training_device_ids={tuple(args.devices)!r}, "
+                    f"runs_directory={str(args.output/'runs')!r})\n"
+                )
+            configured = sageflex.load_config(config_path)
+            if args.resume is None:
+                np.savez_compressed(
+                    args.output / "fleet-sampling.npz",
+                    **fleet_sample_arrays(configured.agent_configs),
+                )
+            trained = sageflex.train(
+                configured, config_path=config_path,
+                resume_from=str(args.resume) if args.resume is not None else None,
+            )
+            args.run = trained.run_directory
+            (args.output / "run.json").write_text(
+                json.dumps(dict(run_directory=str(trained.run_directory))) + "\n"
+            )
+        elif stage == "evaluate":
+            from benchmarks.case_study_4.held_out_metrics import evaluate_run
+
+            evaluate_run(args.run, args.output / "evaluation")
+        else:
+            from sageflex.algorithm_tools.artifacts import RunBundle
+            from sageflex.evaluation.runs import open_evaluation_runtime
+            from benchmarks.case_study_4.learning_curves import measure_paired_training
+
+            bundle = RunBundle.open(args.run)
+            with open_evaluation_runtime(bundle) as runtime:
+                measure_paired_training(runtime, bundle, args.output / "baseline")
