@@ -17,16 +17,19 @@ Store machine-readable raw output with:
 - aggregation definition, throughput unit, and memory definition;
 - exact reproduction command.
 
-Architecture records use the schemas and runners under
-`benchmarks/architecture/`. Scientific baseline records use
-`benchmarks/science/science_baseline.schema.json` and are exported from
-ordinary validated run/sweep bundles. Rendered Markdown is derived evidence;
-the JSON remains authoritative.
+For a paper experiment, use one directory per Results subsection. Put the
+entry in `run.py` and saved-result plotting in `plot.ipynb`. Keep one module
+per figure or table, and at most one `config.py` for a long configuration.
+The default run should perform the complete experiment; explicit options may
+select a subset. Remote launch scripts should call the same `run.py`.
 
-Validate the relevant schema and renderer rather than hand-editing generated
-results. A normal pull request may validate an existing record and run a tiny
-smoke case; expensive baselines belong to an explicit manual or scheduled
-protocol.
+See the {download}`paper experiment guide <../../benchmarks/PAPER.md>` for current examples.
+The `architecture` and `science` directories contain historical evidence,
+not a framework for new benchmarks. Keep raw measurements separate from plots;
+do not hand-edit results to match a figure.
+
+Use a small correct-use check for changes to an entry point. Run expensive
+experiments only under their stated measurement protocol.
 
 See {doc}`../reproducibility/methodology`, {doc}`../benchmarks`, and
 {doc}`../science-baselines`.

@@ -122,10 +122,11 @@ print(flow.status.iterations, flow.status.residual)
 ```
 
 Use `jax.jit(jax.vmap(solve_one))` to solve a full batch in one call. The four
-input arrays each have shape `(scenarios, buses)`. For a PEGASE 9241 timing
-with 300 independently initialized scenarios, run
-`benchmarks/numerics/power_flow/native_transmission.py` with `--batch 300`
-and an output directory. The benchmark synchronizes the full forward result.
+input arrays each have shape `(scenarios, buses)`. Current paper comparisons
+run through `benchmarks/case_study_2/run.py`; see the
+{download}`protocol and commands <../../benchmarks/PAPER.md>`.
+The earlier PEGASE 9241 initialization probe is a different, historical protocol,
+not a current benchmark entry.
 
 ## Native sparse direct distribution solves
 

@@ -1,81 +1,152 @@
-# Paper figures and measurements
+# Paper experiments
 
-This index covers the November 21, 2026 manuscript. Figure numbers refer to
-that version. The manuscript is a separate repository at `sageflex-paper/`;
-it is not required to redraw the benchmark figures.
+One directory contains one Results subsection. `run.py` declares the experiment
+and calls one module per figure or table; `plot.ipynb` reads saved measurements.
+Appendix tables count as outputs. Measurements shared by several outputs run
+once. The common typography is in `paper_style.py`.
+Each directory may also have one `config.py` when the setup is too long for
+`run.py`. CS4 uses it for fleet sampling, its environment and profile mapping,
+and training parameters. It is not an extra experiment entry point.
+Only the current paper configuration is maintained. Temporary probes and
+parameter searches are local files, not additional experiment configurations.
 
-| Figures | Study | Saved inputs | Plotting code and exports |
-| --- | --- | --- | --- |
-| 4–5 | Three environments, grid penalty on/off | `environment_coupling/figures/measurements.json` and six NPZ files | `environment_coupling/plot.py`, `environment_coupling/figures/` |
-| 6–7 | CS1 compilation and CPU workers | `case_study_1/records/2026-11-15-agent-env-boundaries-gpu1.json`, `2026-11-15-agents3000-gpu1.json` | `case_study_1/jit_plots.py`, `archive_plots.py`, `figures/` |
-| 8–9 | CS2 power flow | `case_study_2/records/2026-11-16-primary-matched/`, native extension summaries and `2026-11-21-native-direct-v3/` | `case_study_2/forward_comparison.py`, `figures/` |
-| 10 | CS3 algorithm comparison | `case_study_3/records/` | `case_study_3/plots.py`, `figures/` |
-| 11–13 | CS4 independent fleets, training and dispatch | `multi_gpu/arc_independent180_paper/paper_data.npz`, `paper_metrics.json`, `normalized-test31/` | `multi_gpu/arc_independent180_paper/plot.py`, `plot_topology.py`, `figures/` |
-| Appendices | CS2 gradients and solver revisions | `case_study_2/records/2026-11-21-native-direct-v3/` | Frozen reporting scripts in `experiment/`; current per-instance tables in `case_study_2/figures/` |
+| Directory | Figure/table modules |
+| --- | --- |
+| `environment_coupling` | `learning.py`, `dispatch.py` |
+| `case_study_1` | `compilation.py`, `worker_scaling.py` |
+| `case_study_2` | `forward_catalogue.py`, `large_networks.py`, `distribution_forward.py`, `transmission_forward.py`, `distribution_gradient_time.py`, `transmission_gradient_time.py`, `distribution_gradient_accuracy.py`, `transmission_gradient_accuracy.py` |
+| `case_study_3` | `learning_curves.py`, `held_out_metrics.py` |
+| `case_study_4` | `topology.py`, `learning_curves.py`, `dispatch.py`, `held_out_metrics.py` |
 
-The three architecture diagrams are LaTeX sources in the paper repository,
-not benchmark outputs. Historical measurements retain their source revisions,
-hardware, failed cases and hashes. A newer SAGEflex revision is not evidence
-that historical timings will repeat exactly.
+The architecture diagrams are LaTeX sources in the separate `sageflex-paper`
+repository. They are not experiment outputs. Tests for benchmark equations and
+measurement boundaries live in `tests/benchmarks`, not in result directories.
 
-## Redraw without training
+The old `cloud`, `core_paths` and EPyMARL wrapper scripts are retired.
+Historical `architecture`, `science` and `numerics` records remain because
+the documentation cites them. They are not additional paper configurations.
+Their original code is available at the recorded Git revisions or in frozen
+source archives. The IEEE8500 import tool remains with its numerical records
+because it generates the bundled network and drawing coordinates.
 
-Run from the SAGEflex root with the project environment installed. Install
-Times New Roman for the paper typography. No GPU or external account is
-needed. These commands overwrite only figure exports, not measurements.
+## Run
+
+Run from the repository root with the project environment and solver extras
+installed. The existing verified datasets are required: `coupling_illustration`,
+`distnet`, `policy_gallery`, and `cs4_ieee8500_single_device_20261116`.
+The environment illustration can create its synthetic dataset with
+`--prepare-data`; do not pass that flag to overwrite an existing experiment's
+inputs. CS1's worker comparison creates its own synthetic inputs and requires
+the EPyMARL checkout at `benchmarks/epymarl/epymarl` and its Python environment.
+Their paths are explicit in `case_study_1/run.py`.
+
+For CS1, install the pinned EPyMARL checkout once:
 
 ```bash
-JAX_PLATFORMS=cpu MPLBACKEND=Agg .venv/bin/python -m benchmarks.environment_coupling.plot --output benchmarks/environment_coupling/figures
-JAX_PLATFORMS=cpu MPLBACKEND=Agg .venv/bin/python -m benchmarks.case_study_2.forward_comparison --extension benchmarks/case_study_2/records/2026-11-16-native-direct/extension/summary.json --native-direct benchmarks/case_study_2/records/2026-11-21-native-direct-v3/forward/summary.json --output benchmarks/case_study_2/figures
-JAX_PLATFORMS=cpu MPLBACKEND=Agg .venv/bin/python -m benchmarks.multi_gpu.arc_independent180_paper.plot
-JAX_PLATFORMS=cpu MPLBACKEND=Agg .venv/bin/python -m benchmarks.multi_gpu.arc_independent180_paper.plot_topology
+git clone https://github.com/uoe-agents/epymarl.git benchmarks/epymarl/epymarl
+git -C benchmarks/epymarl/epymarl checkout cbc38c09588064eab978501d0f12c2cf58fa7fc2
+git -C benchmarks/epymarl/epymarl apply --unidiff-zero ../wrappers.patch
+uv venv --python 3.10 benchmarks/epymarl/.venv
+uv pip install --python benchmarks/epymarl/.venv -r benchmarks/epymarl/epymarl/requirements.txt
+uv pip install --python benchmarks/epymarl/.venv "pandapower==3.4.0" "numba==0.63.1" "numpy==2.2.6"
+export EPYMARL_PYTHON="$PWD/benchmarks/epymarl/.venv/bin/python"
 ```
 
-For CS1 and CS3, call the existing plotting functions:
+The patch caches static action masks and delays the optional SMACLite import.
+The measured CS1 comparison uses this patch; the external checkout is not tracked.
+The worker also imports pandapower and Numba, which are not in the upstream
+requirements. The versions above match the recorded reference environment.
 
-```python
-import json
-from pathlib import Path
-from benchmarks.case_study_1.archive_plots import plot_worker_scaling
-from benchmarks.case_study_1.jit_plots import plot_jit_boundaries
-from benchmarks.case_study_3.plots import validation_curves
-
-cs1 = Path("benchmarks/case_study_1")
-boundaries = json.loads((cs1 / "records/2026-11-15-agent-env-boundaries-gpu1.json").read_text())
-workers = json.loads((cs1 / "records/2026-11-15-agents3000-gpu1.json").read_text())
-plot_jit_boundaries(boundaries["jit_records"], cs1 / "figures")
-plot_worker_scaling(workers["worker_records"], workers["gpu_records"], cs1 / "figures")
-
-cs3 = Path("benchmarks/case_study_3")
-(cs3 / "figures").mkdir(exist_ok=True)
-curves = json.loads((cs3 / "records/curves.json").read_text())
-validation_curves(curves, cs3 / "figures", clock=False)
+```bash
+CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda python -m benchmarks.environment_coupling.run --output benchmarks/environment_coupling/results/rerun
+CUDA_VISIBLE_DEVICES=1 JAX_PLATFORMS=cuda taskset -c 16-31 python -m benchmarks.case_study_1.run --study jit --output-dir benchmarks/case_study_1/results/jit-a6000-rerun
+CUDA_VISIBLE_DEVICES=1 JAX_PLATFORMS=cuda taskset -c 12-111 python -m benchmarks.case_study_1.run --study epymarl-workers --output-dir benchmarks/case_study_1/results/workers-rerun
+taskset -c 0-99 python -m benchmarks.case_study_2.run --output benchmarks/case_study_2/results/rerun --gpu 0
+python -m benchmarks.case_study_3.run --phase tune --output benchmarks/case_study_3/results/tune-rerun --gpu 1
+python -m benchmarks.case_study_3.run --phase formal --tuning benchmarks/case_study_3/results/tune-rerun --output benchmarks/case_study_3/results/formal-rerun --gpu 1
+JAX_PLATFORMS=cpu python -m benchmarks.case_study_3.run --phase surrogate --output benchmarks/case_study_3/results/surrogate-rerun
 ```
 
-CS2 raw timings are complete-batch measurements. Figures and timing tables
-divide them by the submitted batch size to report milliseconds per instance.
-The frozen appendix scripts retain their original reporting convention;
-`records/2026-11-21-per-instance/render.py` documents the conversion used for
-the manuscript tables and requires the separate paper checkout.
+Do not overlap timing experiments on the same CPU or GPU. Each experiment
+retains its source identity, settings, failures and raw measurements.
+The Linux CPU lists above match the original machine allocations; select available
+CPUs on another host and report that allocation. The worker comparisons use
+100 logical CPUs. CS1 uses the A6000 (GPU1); CS2 uses Blackwell (GPU0).
+The notebooks describe the measured quantities and read completed outputs without
+training or shell calls. Set their input directory to inspect a new run.
 
-## What is kept in Git
+Each `run.py` runs the complete study by default. Use `--stage` for the
+environment illustration, CS2 or CS4, `--study` for CS1, or `--phase` for CS3
+to select part of it. CS1's full run writes `jit/` and `workers/`; CS3 writes
+`tune/`, `formal/` and `surrogate/` below the chosen output directory.
+Use `--help` to list the available stages and case selections.
 
-The selected records are explicit exceptions to the general `records/` and
-`results/` ignore rules. New experiment output remains ignored. Files larger
-than 25 MiB, model/optimizer checkpoints, full profile and normalization
-arrays, caches and loose console logs are not included. Small frozen source
-archives are retained when they identify the implementation behind a reported
-timing. Their original diagnostic logs remain inside the archives so that
-published hashes and failure evidence are preserved.
+## CS4 local and remote
 
-The ARC source record retains the original configuration, launch script,
-400-update report, paired naive costs and sampled fleet. The fleet archive is
-needed to redraw the actual independent placements. The 31-day replay files
-contain reduced traces and display heatmaps, not full million-device states.
-Training again or replaying a saved policy still requires the external dataset
-and large run artifacts listed in the study README. Plotting does not.
+CS4 uses the same `run.py` and `config.py` locally and remotely. The paper
+configuration uses 120 feeders, 1,020,000 agents, 400 updates, four concurrent
+environments and an episode batch of 16 across two compatible GPUs. The default
+command runs training, the paired naive baseline, held-out evaluation and plots:
 
-The repeated-fleet ARC paper inputs and plotters were superseded by job
-9432180 and are no longer tracked. Shared environment code and diagnostic
-benchmarks remain: absence from this paper does not make a supported tool
-obsolete. Local historical experiments are not deleted.
+```bash
+python benchmarks/case_study_4/run.py --devices 0 1 --output benchmarks/case_study_4/results/experiment
+```
+
+Inside an existing remote allocation, use `bash benchmarks/case_study_4/remote.sh <output>`.
+It sets the runtime environment and calls the same entry; it does not submit
+a job or allocate hardware. Extra arguments are passed to `run.py`.
+
+Select individual stages when needed:
+
+```bash
+python -m benchmarks.case_study_4.run --stage train --devices 0 1 --output benchmarks/case_study_4/results/experiment
+python -m benchmarks.case_study_4.run --stage baseline --run <saved-run> --output benchmarks/case_study_4/results/experiment
+python -m benchmarks.case_study_4.run --stage evaluate --run <saved-run> --output benchmarks/case_study_4/results/experiment
+python -m benchmarks.case_study_4.run --stage plot --run <saved-run> --output benchmarks/case_study_4/results/experiment
+```
+
+Use `--config <path.py>` for an explicit local configuration; that file defines
+its device IDs and training budget. There is no second local or cloud training
+implementation. Small validation configurations and their outputs belong in
+`/tmp` or an ignored results directory, not in the paper's maintained sources.
+
+To resume CS4 training, use the same output directory and configuration,
+with `--stage train --resume <saved-run>` (and the same `--config`, if supplied).
+This calls SAGEflex's
+existing checkpoint resume path; it does not change the training budget or
+repair incompatible inputs. The run must be unfinished; a completed run has
+nothing to resume. The other entries can select experiment subsets;
+they do not yet have a general resume flag.
+
+The new CS4 learning curve uses exact recorded episode IDs and keys for the
+naive baseline. It displays each update without smoothing. Its time coordinate
+sums the native runner's measured learner intervals, excluding construction,
+compilation, data reading and artifact writes. Missing paired observations
+remain gaps, not interpolated values. The held-out table uses all 31 test days;
+dispatch displays days 8, 17 and 25. Training uses cuDSS and evaluation uses
+native LU, matching the published replay's solver choice.
+
+## Saved results
+
+CS4's selected paper records are in `case_study_4/published`, including the
+sampled fleet and recorded training batches under `published/training`.
+Their numerical contents are unchanged; historical paths inside those records
+still identify the original runs. The old `multi_gpu` directory is ignored and
+retains local experiments only. Its results and running remote jobs are not
+deleted or modified by this source reorganization.
+
+Other published records and source archives remain at their existing paths.
+They describe the source and hardware that produced them; a newer implementation
+does not retroactively validate an older measurement. New outputs remain
+separate and ignored until selected for publication.
+
+The environment, CS1, CS2 and CS3 notebooks read their new run directories.
+Set the directory variables at the top of each notebook to select another run;
+they do not silently substitute published measurements. CS4's notebook redraws the
+original ARC measurements without loading the full million-agent policy or
+dataset. Its topology uses the archived fleet samples.
+
+Large checkpoints, raw profile banks, caches and console logs are not tracked.
+Small published measurements, figures and source archives are tracked as
+explicit exceptions to the output ignore rules. Tests and new runs never
+overwrite those selected records.
