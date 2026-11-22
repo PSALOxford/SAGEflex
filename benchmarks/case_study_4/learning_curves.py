@@ -28,13 +28,14 @@ def plot_learning(arrays, output):
     fig, axes = plt.subplots(
         3, 2, figsize=(5.5, 4.6), sharex="col", sharey="row", layout="constrained"
     )
-    for col, (key, label) in enumerate(
+    # Each published episode contains 96 physical environment steps.
+    for col, (key, label, scale) in enumerate(
         (
-            ("environment_episodes", "Environment episodes"),
-            ("training_wall_hours", "Training wall-clock time (h)"),
+            ("environment_episodes", "Env steps", 96),
+            ("training_wall_hours", "Training wall-clock time (h)", 1),
         )
     ):
-        x = arrays[key]
+        x = arrays[key] * scale
         axes[0, col].plot(x, arrays["cost_difference"], color="#438779", lw=0.7)
         axes[0, col].axhline(0, color=".5", lw=0.5)
         axes[1, col].plot(x, arrays["training_voltage"], color="#438779", lw=0.7)
@@ -45,6 +46,7 @@ def plot_learning(arrays, output):
             x, arrays["training_temp_end"], color="#a6576c", lw=0.7, label="Temperature"
         )
         axes[2, col].set_xlabel(label)
+    axes[2, 0].ticklabel_format(axis="x", style="sci", scilimits=(0, 0), useMathText=True)
     axes[0, 0].set_ylabel("Cost difference\n(GBP/day)")
     axes[1, 0].set_ylabel("Voltage violation\n(normalized)")
     axes[2, 0].set_ylabel("End-state violation\n(normalized)")
