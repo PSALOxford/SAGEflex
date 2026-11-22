@@ -13,11 +13,11 @@ from sageflex.algorithm_tools.rollout import slice_episode_step
 
 
 STUDY = Path(__file__).resolve().parent
-from benchmarks.case_study_1.run import experiment_jobs, summarize_record
-from benchmarks.case_study_1.prepare import prepare_inputs
-from benchmarks.case_study_1.sageflex_run import training_config
-from benchmarks.case_study_1.transnet_ep_env import TransNetBatteryEnv
-from benchmarks.case_study_1.transnet_common import load_case
+from benchmarks.case_study_1.worker_scaling import experiment_jobs, summarize_record
+from benchmarks.case_study_1.worker_scaling import prepare_inputs
+from benchmarks.case_study_1.worker_scaling import training_config
+from benchmarks.case_study_1.worker_scaling import TransNetBatteryEnv
+from benchmarks.case_study_1.worker_scaling import load_case
 from sageflex.networks.transmission_nr_sparse import transmission_case_from_ppc
 
 
@@ -29,12 +29,31 @@ def isolated_profile_cache(tmp_path, monkeypatch):
 
 def test_gradmap_collects_transmission_adjoint_status(tmp_path):
     """A complete learner update carries the diagnostic through both network layers."""
-    from benchmarks.case_study_1.direct_training import config_for
+    from sageflex.algorithms.gradmap import GRADMAP, TrainingConfig
+    from benchmarks.case_study_1.worker_scaling import EnvironmentParameters, TransNetEnv
 
     prepare_inputs(tmp_path, 10, "case14")
-    config = config_for(dict(environment="TransNetEnv", network="case14", method="klu_cpu",
-                             case_path=str(tmp_path / "case.npz"), algorithm="GradMAP",
-                             agents=3, envs=1, seed=42, order_seed=1241, evaluation_seed=12345, updates=1))
+    fleet = [dict(agent_name=f'battery_{i}', devices=[
+        dict(type='battery', device_name='battery', capacity=capacity,
+             max_power=power, end_soc_target=.5*capacity),
+        dict(type='demand', device_name='demand', peak_power_kW=4.),
+        dict(type='solar', device_name='solar', peak_power_kW=3.)])
+        for i, (capacity, power) in enumerate(((8., 3.5), (9., 4.), (7.5, 3.2)))]
+    config = TrainingConfig(algorithm=GRADMAP, environment=TransNetEnv, network_name='case14',
+        data_path='distnet', action_type='continuous', seed=42,
+        training_episode_order_seed=1241, evaluation_seed=12345,
+        hours=24., dt=.25, num_parallel_envs=1, steps_per_environment_per_update=96,
+        training_updates=1, agent_configs=fleet, hidden_dims=(32,32), activation='tanh',
+        tracking_mode='disabled', selection_strategy='final', test_fraction=.1,
+        validation_fraction=0., validation_seeds=(), evaluation_batch_size=1,
+        profile_assignments={'assignment': {'agents':'shared', 'devices':{
+            'demand':'sample_with_replacement','solar':'shared'}}, 'assignment_seed':42},
+        constraint_penalties={'soc_step':50.,'soc_end':50.,
+            'transmission_voltage':50.,'transmission_lineflow':50.},
+        environment_options={'network_seed':42,'environment_parameters':EnvironmentParameters(
+            case_path=str(tmp_path/'case.npz'),linear_solver='sparsax_klu',
+            max_iterations=100,tolerance=1e-5)},proximal_updates=8,
+        checkpoint_environment_step=False)
     with build_experiment(config, purpose="training", data_path=tmp_path) as runtime:
         episodes = runtime.episode_provider.contiguous(split="train", start=0, count=1)
         learner = runtime.learner
@@ -106,14 +125,13 @@ def test_full_episode_matches_independent_pandapower_task(tmp_path):
 def test_scaling_records_count_complete_work_and_timeout_prefix(tmp_path):
     """B480 means 46,080 steps/update; timeouts never claim uncompleted work."""
     parameters = argparse.Namespace(
-        agents=(10, 100, 300, 500, 1000), sageflex_agent_envs=10, epymarl_envs=10,
-        fixed_agent=1000, jax_envs=(10, 60, 120, 240, 480), skip_env_sweep=False,
+        agents=(10, 100, 300, 500, 1000), sageflex_agent_envs=480, epymarl_envs=10,
         n_updates=30, sageflex_updates=2, skip_epymarl=False, skip_sageflex=False,
         transmission_case="GBnetwork", capacity_scaler=10.0, line_mva_limit=2500.0,
         max_iterations=100, tolerance=1e-5, linear_solver="spineax_cudss", data_size=32,
     )
     jobs = experiment_jobs(parameters, tmp_path / "inputs", tmp_path)
-    assert len(jobs) == 14
+    assert len(jobs) == 10
     job = next(job for job in jobs if job["framework"] == "sageflex" and job["num_envs"] == 480)
     assert job["episode_steps"] == 96
     assert job["transitions_per_update"] == 480 * 96

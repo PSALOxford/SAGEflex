@@ -1,155 +1,426 @@
-"""Run CS2 points in isolated processes, retaining physical failures and memory scope."""
+"""Run the paper's matched power-flow catalogue and implicit-gradient comparisons."""
 
 import argparse
 from datetime import datetime, timezone
 import hashlib
+from importlib import metadata
 import json
 import os
 from pathlib import Path
+import pickle
+import platform
 import shutil
 import signal
 import subprocess
 import sys
-import time
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
-TRANSMISSION_CASES = ('case4gs', 'case5', 'case6ww', 'case9', 'case14', 'case24_ieee_rts',
-    'case30', 'case_ieee30', 'case33bw', 'case39', 'case57', 'case89pegase', 'case118',
-    'case145', 'case_illinois200', 'case300', 'case1354pegase', 'case2848rte',
-    'case2869pegase', 'case3120sp', 'case9241pegase', 'GBreducednetwork',
-    'GBnetwork', 'iceland', 'create_cigre_network_hv')
-REPRESENTATIVES = ('ieee13', 'ieee123', 'eulv_reduced', 'ieee8500',
-    'ieee8500_multi_10', 'ieee8500_multi_100', 'case14', 'case118', 'case300',
-    'GBnetwork', 'case9241pegase')
+CASES = {
+    "distribution": (
+        "bmatrixVal",
+        "4Bus-DY-Bal",
+        "4Bus-YY-Bal",
+        "4Bus-YY-Bal-xfmr",
+        "ieee13",
+        "13BusOxEmf",
+        "13BusXfmr",
+        "ieee123",
+        "eulv_reduced",
+        "n5_1",
+        "n5_2",
+        "n4_3",
+        "n2_5",
+        "n5_7",
+        "n3_5",
+        "n5_6",
+        "n4_1",
+        "n10_1",
+        "n4_2",
+        "n4_6",
+        "n10_3",
+        "n4_5",
+        "n10_5",
+        "n10_2",
+        "n5_4",
+        "n10_6",
+        "n5_8",
+        "n1_3",
+        "n1_2",
+        "n10_4",
+        "n3_4",
+        "n3_6",
+        "eulv",
+        "n1_1",
+        "n3_2",
+        "n5_5",
+        "n1_4",
+        "n3_3",
+        "n4_4",
+        "n3_1",
+        "n2_4",
+        "n2_3",
+        "n2_2",
+        "n2_1",
+        "n5_3",
+        "ieee8500",
+        "ieee8500_multi_10",
+        "ieee8500_multi_100",
+    ),
+    "transmission": (
+        "case4gs",
+        "case5",
+        "case6ww",
+        "case9",
+        "create_cigre_network_hv",
+        "case14",
+        "case24_ieee_rts",
+        "GBreducednetwork",
+        "case30",
+        "case_ieee30",
+        "case33bw",
+        "case39",
+        "case57",
+        "case89pegase",
+        "case118",
+        "case145",
+        "iceland",
+        "case_illinois200",
+        "case300",
+        "case1354pegase",
+        "GBnetwork",
+        "case2848rte",
+        "case2869pegase",
+        "case3120sp",
+        "case9241pegase",
+    ),
+}
+FORWARD_OPTIONS = (
+    "native_gpu",
+    "cpu_direct",
+    "cudss_gpu",
+    "native_direct_gpu",
+    "native_direct_cpu",
+)
+GRADIENT_OPTIONS = ("native_gpu", "native_cpu", "cudss_gpu", "klu_cpu")
+BATCH_SIZES = (1, 100)
+WORKERS = (1, 100)
+SEED = 0
+WARMUPS = 1
+REPEATS = 5
 
 
-def experiment_jobs(cases, batches, warmups, repeats, native_tolerance=.01, native_regularization=1e-5,
-                    configurations=None):
-    jobs = []
-    for kind, networks in cases.items():
-        for network in networks:
-            configs = (('dense_cpu', 'cpu', 'explicit_zbus', 'native_bicgstab'),
-                       ('dense_gpu', 'cuda', 'explicit_zbus', 'native_bicgstab'),
-                       ('sparse_cpu', 'cpu', 'implicit_zbus', 'sparsax_klu'),
-                       ('sparse_gpu', 'cuda', 'implicit_zbus', 'spineax_cudss')) if kind == 'distribution' else (
-                       ('klu_cpu', 'cpu', 'newton_raphson', 'sparsax_klu'),
-                       ('cudss_gpu', 'cuda', 'newton_raphson', 'spineax_cudss'),
-                       ('gmres_gpu', 'cuda', 'newton_raphson', 'native_gmres'),
-                       ('bicgstab_gpu', 'cuda', 'newton_raphson', 'native_bicgstab'))
-            for batch in batches if network in REPRESENTATIVES else (1,):
-                for label, platform, power_flow, solver in configs:
-                    jobs.append({'id': f'{kind}_{network}_{label}_b{batch}', 'kind': kind,
-                        'network': network, 'configuration': label, 'platform': platform,
-                        'power_flow': power_flow, 'solver': solver, 'batch_size': batch,
-                        'warmups': warmups, 'repeats': repeats,
-                        'native_adjoint_tolerance':native_tolerance,
-                        'native_adjoint_regularization':native_regularization})
-    return [job for job in jobs if configurations is None or job['configuration'] in configurations]
+def build_inputs(case, kind, output):
+    import numpy as np
+    from benchmarks.case_study_2.distribution_forward import distribution_case
+    from benchmarks.case_study_2.transmission_forward import transmission_case
+
+    settings = SimpleNamespace(
+        case=case,
+        solver="sparsax_klu",
+        power_flow="implicit_zbus",
+        batch_sizes=BATCH_SIZES,
+        max_iterations=100,
+        tolerance=1e-8,
+        reference="prepared",
+    )
+    builder = distribution_case if kind == "distribution" else transmission_case
+    network, _, _, multipliers, setup, contract = builder(
+        settings, np.random.default_rng(SEED)
+    )
+    if kind == "distribution":
+        normalization = max(
+            np.abs(np.asarray(network.feeder.base_sw) / 1000).sum()
+            + np.abs(np.asarray(network.feeder.base_sd) / 1000).sum(),
+            1.0,
+        )
+    else:
+        normalization = max(
+            np.abs(np.asarray(network.fixed_p_load_pu)).sum() * network.base_mva * 1000,
+            1.0,
+        )
+    output.mkdir(parents=True, exist_ok=True)
+    np.savez(output / "inputs.npz", multipliers=multipliers)
+    with (output / "setup.pkl").open("wb") as stream:
+        pickle.dump(setup, stream)
+    settings = dict(
+        case=case,
+        kind=kind,
+        seed=SEED,
+        nodes=len(contract["voltage_rows"]),
+        contract=contract,
+        normalization=float(normalization),
+        multipliers_sha256=hashlib.sha256(multipliers.tobytes()).hexdigest(),
+    )
+    # Distribution's node count includes unenergized conductors in the retained matrix.
+    if kind == "distribution":
+        settings["nodes"] = len(network.feeder.bus_voltage_base_V)
+    (output / "case.json").write_text(json.dumps(settings, indent=2) + "\n")
 
 
-def snapshot(output):
-    source = output / 'source'
-    source.mkdir()
-    shutil.copytree(ROOT/'src', source/'src', ignore=shutil.ignore_patterns('__pycache__'))
-    for relative in ('benchmarks/case_study_2', 'benchmarks/numerics/power_flow', 'benchmarks/pf_benchmark'):
-        shutil.copytree(ROOT/relative, source/relative,
-                        ignore=shutil.ignore_patterns('results', '__pycache__'))
-    for name in ('pyproject.toml', 'uv.lock'):
-        shutil.copy2(ROOT/name, source/name)
-    shutil.copy2(ROOT/'benchmarks/paper_style.py', source/'benchmarks/paper_style.py')
-    hashes = {str(p.relative_to(source)): hashlib.sha256(p.read_bytes()).hexdigest()
-              for p in sorted(source.rglob('*')) if p.is_file()}
-    return source, hashes
+def execute_job(job):
+    from benchmarks.case_study_2.forward_catalogue import (
+        measure_native,
+        measure_external,
+    )
+
+    root = Path(job["root"])
+    case, role = job["case"], job["role"]
+    inputs = root / "inputs" / case
+    settings = SimpleNamespace(
+        batch_sizes=BATCH_SIZES, workers=WORKERS, warmups=WARMUPS, repeats=REPEATS
+    )
+    if role == "inputs":
+        build_inputs(case, job["kind"], inputs)
+    elif role == "external-forward":
+        measure_external(inputs, root / role / case, settings)
+    elif role == "external-gradient":
+        from benchmarks.case_study_2.distribution_gradient_accuracy import (
+            measure_external_gradients,
+        )
+
+        measure_external_gradients(case, root / "external" / case, inputs)
+    elif role == "forward":
+        measure_native(
+            inputs, root / role / job["option"] / case, job["option"], settings
+        )
+    else:
+        from benchmarks.case_study_2.distribution_gradient_time import measure_gradients
+
+        measure_gradients(
+            case,
+            job["option"],
+            BATCH_SIZES,
+            root / "gradients" / job["option"] / case,
+            REPEATS,
+            inputs,
+        )
 
 
-def main():
-    import pynvml
+def render(output, cases):
+    from benchmarks.case_study_2 import distribution_forward, transmission_forward
+    from benchmarks.case_study_2 import (
+        distribution_gradient_time,
+        transmission_gradient_time,
+    )
+    from benchmarks.case_study_2 import (
+        distribution_gradient_accuracy,
+        transmission_gradient_accuracy,
+    )
+    from benchmarks.case_study_2.forward_catalogue import (
+        collect_forward,
+        plot_catalogue,
+    )
+    from benchmarks.case_study_2.large_networks import plot_large_networks
+
+    figures = output / "figures"
+    figures.mkdir(exist_ok=True)
+    forward = collect_forward(output, cases, FORWARD_OPTIONS)
+    plot_catalogue(forward, figures)
+    plot_large_networks(forward, figures)
+    distribution_forward.write_table(forward, figures)
+    transmission_forward.write_table(forward, figures)
+    gradients = distribution_gradient_accuracy.collect_gradients(output, cases)
+    distribution_gradient_time.write_table(gradients, figures)
+    transmission_gradient_time.write_table(gradients, figures)
+    distribution_gradient_accuracy.write_table(gradients, figures)
+    transmission_gradient_accuracy.write_table(gradients, figures)
+
+
+def run_experiments(output, cases, stage, gpu, timeout):
+    output.mkdir(parents=True, exist_ok=True)
+    source_files = [
+        *sorted((ROOT / "src/sageflex").rglob("*.py")),
+        *sorted(Path(__file__).parent.glob("*.py")),
+        ROOT / "benchmarks/paper_style.py",
+        ROOT / "pyproject.toml",
+        ROOT / "uv.lock",
+    ]
+    hashes = {}
+    for path in source_files:
+        relative = path.relative_to(ROOT)
+        hashes[str(relative)] = hashlib.sha256(path.read_bytes()).hexdigest()
+        saved = output / "source" / relative
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, saved)
+    specification = dict(
+        cases=cases,
+        batch_sizes=BATCH_SIZES,
+        workers=WORKERS,
+        seed=SEED,
+        repeats=REPEATS,
+        warmups=WARMUPS,
+        source_sha256=hashes,
+        python=sys.version,
+        platform=platform.platform(),
+        cpu_model=subprocess.check_output(["lscpu"], text=True),
+        gpu_inventory=subprocess.check_output(
+            [
+                "nvidia-smi",
+                "--query-gpu=index,name,uuid,driver_version,memory.total",
+                "--format=csv",
+            ],
+            text=True,
+        ),
+        cpu_affinity=sorted(os.sched_getaffinity(0)),
+        packages={
+            name: metadata.version(name)
+            for name in (
+                "jax",
+                "jaxlib",
+                "numpy",
+                "scipy",
+                "pandapower",
+                "OpenDSSDirect.py",
+            )
+        },
+        timestamp=datetime.now(timezone.utc).isoformat(),
+    )
+    (output / "protocol.json").write_text(json.dumps(specification, indent=2) + "\n")
+    roles = (
+        ("inputs", "external-forward", "forward", "external-gradient", "gradients")
+        if stage == "all"
+        else (stage,)
+    )
+    for case in cases:
+        kind = next(kind for kind, names in CASES.items() if case in names)
+        for role in roles:
+            if role == "forward":
+                options = FORWARD_OPTIONS
+            elif role == "gradients":
+                options = GRADIENT_OPTIONS
+            else:
+                options = (None,)
+            for option in options:
+                name = f"{case}-{role}" + (f"-{option}" if option else "")
+                job = dict(
+                    root=str(output), case=case, kind=kind, role=role, option=option
+                )
+                path = output / "jobs" / f"{name}.json"
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(json.dumps(job, indent=2) + "\n")
+                environment = dict(
+                    os.environ,
+                    CUDA_VISIBLE_DEVICES=str(gpu),
+                    JAX_PLATFORMS=(
+                        "cuda" if option and option.endswith("gpu") else "cpu"
+                    ),
+                    XLA_PYTHON_CLIENT_PREALLOCATE="false",
+                    JAX_ENABLE_COMPILATION_CACHE="false",
+                    MPLCONFIGDIR="/tmp/sageflex-benchmark-matplotlib",
+                )
+                for variable in (
+                    "OPENBLAS_NUM_THREADS",
+                    "OMP_NUM_THREADS",
+                    "MKL_NUM_THREADS",
+                    "BLIS_NUM_THREADS",
+                    "VECLIB_MAXIMUM_THREADS",
+                    "NUMEXPR_NUM_THREADS",
+                    "NUMBA_NUM_THREADS",
+                ):
+                    environment[variable] = "1"
+                command = [
+                    sys.executable,
+                    "-m",
+                    "benchmarks.case_study_2.run",
+                    "--job",
+                    str(path),
+                ]
+                if role in ("gradients", "forward") and not option.endswith("gpu"):
+                    command = [
+                        "taskset",
+                        "-c",
+                        str(min(os.sched_getaffinity(0))),
+                        *command,
+                    ]
+                print(name, flush=True)
+                with path.with_suffix(".log").open("w") as log:
+                    job_process = subprocess.Popen(
+                        command,
+                        cwd=ROOT,
+                        env=environment,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=True,
+                    )
+                    try:
+                        code = job_process.wait(timeout=timeout)
+                    except subprocess.TimeoutExpired:
+                        # Stop the persistent reference workers with their timed-out job.
+                        os.killpg(job_process.pid, signal.SIGKILL)
+                        job_process.wait()
+                        code = "time_budget"
+                path.with_suffix(".status.json").write_text(
+                    json.dumps(dict(returncode=code)) + "\n"
+                )
+                if code != 0:
+                    # A solver failure is a measured catalogue outcome, not a successful timing.
+                    if role == "forward":
+                        target = output / role / option / case
+                        target.mkdir(parents=True, exist_ok=True)
+                        (target / "report.json").write_text(
+                            json.dumps(
+                                dict(
+                                    status=str(code), rows=[], case=case, option=option
+                                )
+                            )
+                            + "\n"
+                        )
+                    elif role == "gradients":
+                        target = output / role / option / case
+                        target.mkdir(parents=True, exist_ok=True)
+                        for width in BATCH_SIZES:
+                            report = target / f"b{width}.json"
+                            record = (
+                                json.loads(report.read_text())
+                                if report.exists()
+                                else {}
+                            )
+                            if record.get("phase") != "complete":
+                                record.update(
+                                    phase="failed",
+                                    error=str(code),
+                                    failed_stage=record.get("phase", "execution"),
+                                )
+                                report.write_text(json.dumps(record, indent=2) + "\n")
+                    else:
+                        raise RuntimeError(
+                            f'{name} failed; inspect {path.with_suffix(".log")}'
+                        )
+    if stage == "all":
+        render(output, cases)
+
+
+if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--python', type=Path, default=ROOT/'.venv/bin/python')
-    parser.add_argument('--gpu', type=int, default=0)
-    parser.add_argument('--batch-sizes', type=int, nargs='+', default=(1, 10, 30, 100, 300))
-    parser.add_argument('--warmups', type=int, default=3)
-    parser.add_argument('--repeats', type=int, default=30)
-    parser.add_argument('--native-adjoint-tolerance', type=float, default=.01)
-    parser.add_argument('--native-adjoint-regularization', type=float, default=1e-5)
-    parser.add_argument('--timeout', type=float, default=900.)
-    parser.add_argument('--dense-matrix-budget-gib', type=float, default=32.)
-    parser.add_argument('--cases', nargs='+', help='Explicit subset for a focused pilot.')
-    parser.add_argument('--configurations', nargs='+', help='Explicit backend subset for a cloud comparison.')
-    parser.add_argument('--gpu-cpus', default='16-31', help='Host CPU affinity for GPU workers.')
-    parser.add_argument('--cpu-cpus', default='32-47', help='CPU affinity for CPU workers.')
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--cases",
+        nargs="+",
+        default=[case for cases in CASES.values() for case in cases],
+    )
+    parser.add_argument(
+        "--stage",
+        choices=(
+            "all",
+            "inputs",
+            "external-forward",
+            "forward",
+            "external-gradient",
+            "gradients",
+            "plot",
+        ),
+        default="all",
+    )
+    parser.add_argument("--gpu", type=int, default=0)
+    parser.add_argument("--timeout", type=float, default=3600)
+    parser.add_argument("--job", type=Path)
     args = parser.parse_args()
-    args.output = args.output.resolve();args.output.mkdir(parents=True)
-    folders = ROOT/'src/sageflex/data/networks'
-    abc = sorted({'ieee13', 'ieee123', 'eulv_reduced',
-                  *[p.name.removesuffix('_dss') for p in folders.iterdir() if p.name.endswith('_dss')]})
-    distribution = [*abc, 'ieee8500', 'ieee8500_multi_10', 'ieee8500_multi_100']
-    cases = {'distribution': distribution, 'transmission': list(TRANSMISSION_CASES)}
-    if args.cases:
-        cases = {kind: [name for name in names if name in args.cases] for kind, names in cases.items()}
-    jobs = experiment_jobs(cases, args.batch_sizes, args.warmups, args.repeats,
-                           args.native_adjoint_tolerance,args.native_adjoint_regularization,
-                           args.configurations)
-    source, hashes = snapshot(args.output)
-    source_sha = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
-    pynvml.nvmlInit();device = pynvml.nvmlDeviceGetHandleByIndex(args.gpu)
-    memory = pynvml.nvmlDeviceGetMemoryInfo(device)
-    metadata = {'created_utc': datetime.now(timezone.utc).isoformat(), 'jobs': jobs,
-        'source_sha256': source_sha, 'files': hashes,
-        'git_head': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
-        'gpu': {'physical_index': args.gpu, 'name': pynvml.nvmlDeviceGetName(device), 'total_bytes': memory.total},
-        'protocol': {'batches': list(args.batch_sizes), 'catalog_batch': 1,
-            'representatives': list(REPRESENTATIVES), 'warmups': args.warmups, 'repeats': args.repeats,
-            'dense_matrix_budget_bytes': int(args.dense_matrix_budget_gib * 1024**3),
-            'dense_budget_scope': 'Study budget for one explicit dense matrix on either platform; not proof that a larger CPU allocation is impossible.',
-            'GPU_memory': 'NVML per-process usedGpuMemory sampled at0.1s, including CUDA context/external allocations; sampled maximum, not exact peak.',
-            'CPU': 'One BLAS/OpenMP/sparsax thread.',
-            'cpu_affinity':args.cpu_cpus, 'gpu_host_affinity':args.gpu_cpus,
-            'hardware_scope':'Only the GPU recorded in metadata.gpu is measured by this campaign.'}}
-    (args.output/'metadata.json').write_text(json.dumps(metadata, indent=2)+'\n')
-    records = []
-    for job in jobs:
-        print('Running', job['id'], flush=True)
-        if job['configuration'].startswith('dense') and job['network'].startswith('ieee8500_multi_'):
-            copies = int(job['network'].split('_')[-1]);nodes = 3 + 8535 * copies
-            required = 16 * nodes * nodes
-            if required > metadata['protocol']['dense_matrix_budget_bytes']:
-                records.append({'job': job, 'status': 'outside_dense_memory_budget',
-                    'theoretical_dense_matrix_bytes': required, 'source_sha256': source_sha})
-                (args.output/'results.json').write_text(json.dumps(records, indent=2)+'\n')
-                continue
-        job_path = args.output/(job['id']+'.job.json')
-        job_path.write_text(json.dumps(job, indent=2)+'\n')
-        env = {**os.environ, 'CUDA_VISIBLE_DEVICES': str(args.gpu) if job['platform']=='cuda' else '',
-            'JAX_PLATFORMS': job['platform'], 'XLA_PYTHON_CLIENT_PREALLOCATE': 'false',
-            'JAX_ENABLE_COMPILATION_CACHE': 'false', 'PYTHONPATH': str(source/'src')+os.pathsep+str(source),
-            'OPENBLAS_NUM_THREADS':'1', 'OMP_NUM_THREADS':'1', 'MKL_NUM_THREADS':'1',
-            'SPARSAX_NUM_THREADS':'1', 'XDG_CACHE_HOME':'/tmp/sageflex-cs2-cache'}
-        command = ['taskset','-c',args.gpu_cpus if job['platform']=='cuda' else args.cpu_cpus,
-            str(args.python.absolute()),str(source/'benchmarks/case_study_2/worker.py'),str(job_path)]
-        peak = 0;samples = 0;start = time.perf_counter();timed_out = False
-        with (args.output/(job['id']+'.log')).open('w') as log:
-            child = subprocess.Popen(command,cwd=source,env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
-            while child.poll() is None:
-                if job['platform']=='cuda':
-                    for running in pynvml.nvmlDeviceGetComputeRunningProcesses(device):
-                        if running.pid==child.pid:peak=max(peak,int(running.usedGpuMemory));samples+=1
-                if time.perf_counter()-start > args.timeout:
-                    timed_out=True;os.killpg(child.pid,signal.SIGTERM);child.wait();break
-                time.sleep(.1)
-        report_path = job_path.with_suffix('.report.json')
-        report = json.loads(report_path.read_text()) if report_path.exists() else None
-        status = 'time_budget' if timed_out else 'completed' if child.returncode==0 else 'failed'
-        records.append({'job':job,'status':status,'return_code':child.returncode,
-            'process_seconds':time.perf_counter()-start,'source_sha256':source_sha,
-            'sampled_NVML_process_peak_bytes':peak if samples else None,'NVML_samples':samples,
-            'report':report,'command':command})
-        (args.output/'results.json').write_text(json.dumps(records,indent=2,allow_nan=False)+'\n')
-        print(status, report['phase'] if report else '', flush=True)
-    (args.output/'driver_result.json').write_text(json.dumps({'finished_utc':datetime.now(timezone.utc).isoformat(),
-        'points':len(records),'failed_points':sum(r['status']=='failed' for r in records)},indent=2)+'\n')
-
-
-if __name__=='__main__':
-    main()
+    if args.job:
+        execute_job(json.loads(args.job.read_text()))
+    elif args.stage == "plot":
+        render(args.output.resolve(), args.cases)
+    else:
+        run_experiments(
+            args.output.resolve(), args.cases, args.stage, args.gpu, args.timeout
+        )

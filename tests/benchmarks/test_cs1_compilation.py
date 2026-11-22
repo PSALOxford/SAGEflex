@@ -8,9 +8,9 @@ import jax
 import numpy as np
 import pytest
 
-STUDY = Path(__file__).resolve().parent
-from benchmarks.case_study_1.jit_boundaries import compile_boundary, diagnose_training
-from benchmarks.case_study_1.jit_worker import preload_training, training_config
+ROOT = Path(__file__).resolve().parents[2]
+from benchmarks.case_study_1.compilation import compile_boundary, diagnose_update
+from benchmarks.case_study_1.compilation import preload_training, training_config
 from sageflex import build_experiment
 from sageflex.algorithms.ippo import IPPOLearner
 
@@ -19,7 +19,7 @@ from sageflex.algorithms.ippo import IPPOLearner
 def test_six_boundaries_match_current_complete_learner_state(environment, network, num_agents, tmp_path, monkeypatch):
     """Catch changed RNG, profiles, episode ends, advantages, Adam or loop carry."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    dataset = STUDY.parents[1] / "data" / ("distnet" if environment == "DistNetEnv" else "hems")
+    dataset = ROOT / "data" / ("distnet" if environment == "DistNetEnv" else "hems")
     job = dict(environment=environment, network=network, num_agents=num_agents, num_envs=2,
                seed=42, episode_steps=96, trainer_updates=2, repetitions=1,
                hidden_dims=[16,16], ppo_epochs=2, dataset_path=str(dataset))
@@ -37,7 +37,7 @@ def test_six_boundaries_match_current_complete_learner_state(environment, networ
             reference_metrics.append(metrics)
         reference_metrics = jax.tree.map(lambda *updates: np.stack(updates), *reference_metrics)
         jax.block_until_ready(reference)
-        diagnostic_state, (diagnostic_metrics, checks) = jax.jit(partial(diagnose_training, concrete_learner))(initial, stacked_profiles)
+        diagnostic_state, (diagnostic_metrics, checks) = jax.jit(partial(jax.lax.scan, partial(diagnose_update, concrete_learner)))(initial, stacked_profiles)
         assert np.all(np.asarray(checks["active_steps"]) == 96)
         assert np.all(np.asarray(checks["converged_steps"]) == 96)
         assert np.all(np.asarray(checks["failed_active_steps"]) == 0)
@@ -73,22 +73,22 @@ def test_six_boundaries_match_current_complete_learner_state(environment, networ
 
 def test_boundary_records_count_complete_trainers_and_null_incomplete_work(tmp_path):
     """Keep repeated trainer work and environment transitions distinct from agents."""
-    from benchmarks.case_study_1.jit_scaling import experiment_jobs, summarize_record
+    from benchmarks.case_study_1.compilation import jit_jobs, jit_record
     parameters = argparse.Namespace(
         jit_envs=("HEMS", "DistNetEnv"), jit_network="ieee123", jit_distnet_agents=100,
         jit_batches=(10,60,120,240,480), jit_seeds=(42,43,44), jit_agents=10,
         jit_updates=10, jit_repetitions=3, jit_hidden_dims=(16,16), jit_ppo_epochs=10,
     )
-    jobs = experiment_jobs(parameters, tmp_path)
+    jobs = jit_jobs(parameters, tmp_path)
     assert len(jobs) == 180
     assert {job["boundary"] for job in jobs} == {"host_bridge", "split_device", "step", "rollout", "update", "trainer"}
     job = next(job for job in jobs if job["num_envs"] == 480 and job["boundary"] == "trainer")
-    record = summarize_record(job, {"completed_updates": 30, "trainer_seconds": [2.,2.,2.],
+    record = jit_record(job, {"completed_updates": 30, "trainer_seconds": [2.,2.,2.],
                                    "complete_episode_verification": {"status": "passed"}}, 12., 0, False)
     assert record["completed_transitions"] == 30 * 480 * 96
     assert record["mean_update_seconds"] == 0.2
     assert record["env_transitions_per_second"] == 480 * 96 / 0.2
-    incomplete = summarize_record(job, {}, 900., -15, True)
+    incomplete = jit_record(job, {}, 900., -15, True)
     assert incomplete["status"] == "timeout"
     assert incomplete["mean_update_seconds"] is None
     assert incomplete["env_transitions_per_second"] is None
