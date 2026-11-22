@@ -1,186 +1,250 @@
-"""Train matched site policies and save physical traces with native SAGEflex APIs."""
+"""Run the three matched environments; settings below define the paper experiment."""
 
 import argparse
-from dataclasses import asdict
 import json
 from pathlib import Path
+import sys
 
-import jax
-import jax.numpy as jnp
+ROOT = Path(__file__).resolve().parents[2]
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+
 import numpy as np
-
-import sageflex
-from sageflex.algorithm_tools.artifacts import RunBundle
-from sageflex.evaluation.policy import FixedPolicy
-from sageflex.evaluation.rollouts import iter_policy_records, scan_policy_episode
-from sageflex.evaluation.runs import open_evaluation_runtime, load_selected_policy
-
-
-def record_step(previous, state, time_step, actions, telemetry):
-    return dict(**telemetry, command=actions,
-                agent_violations=time_step.constraints.normalised_agent_violations,
-                raw_violations=time_step.constraints.raw_global_violations,
-                normalized_violations=time_step.constraints.normalised_global_violations)
+import pandas as pd
+from sageflex.data.setup import initialise_data_package
+from sageflex.data.verification import verify_data_package
+from sageflex.algorithms.gradmap import GRADMAP
+from sageflex.envs import HEMS, DistNetEnv, TransDistNetEnv
+from sageflex.envs.hems import EnvironmentParameters as HEMSParameters
+from sageflex.envs.distnet_env import EnvironmentParameters as DistributionParameters
+from sageflex.envs.trans_distnet_env import EnvironmentParameters as CoupledParameters
+from sageflex.networks.feeder_config import DistributionFeeder
 
 
-def flatten_record(record):
-    return {key if not isinstance(values, dict) else f"{key}_{name}": array
-            for key, values in record.items()
-            for name, array in (values.items() if isinstance(values, dict) else [("", values)])}
-
-
-def scout(config_path, output, sensitivity_only=False):
-    """Use training days only to inspect zero-battery margins and sensitivities."""
-    config = sageflex.load_config(config_path)
-    with sageflex.build_experiment(config, purpose="training") as runtime:
-        env, provider = runtime.environment, runtime.episode_provider
-        initial = env.initial_state_arrays(use_random_perturbation=False)
-        policy = FixedPolicy(jnp.zeros(3, dtype=jnp.float32), metadata=None)
-        include_grid = config.environment.__name__ != "HEMS"
-
-        @jax.jit
-        def rollout(profiles):
-            key = jax.random.PRNGKey(1001)
-            first = jax.tree.map(lambda values: values[..., 0], profiles)
-            state, time_step = env.reset_env(key, first, initial)
-            _, (_, trace) = scan_policy_episode(
-                env, policy, state, time_step, (), key, key, profiles,
-                deterministic=True, record_step=record_step,
-                include_grid_telemetry=include_grid,
+def experiment(environment, constrained=True):
+    """Keep assets and data fixed; controls omit only the target grid penalty."""
+    agents = [
+        dict(
+            agent_name=name,
+            devices=[
+                dict(
+                    type="battery",
+                    device_name="battery",
+                    capacity=1200.0,
+                    max_power=300.0,
+                    end_soc_target=600.0,
+                    net_index=phase,
+                ),
+                dict(
+                    type="demand",
+                    device_name="demand",
+                    peak_power_kW=160.0,
+                    net_index=phase,
+                ),
+                dict(
+                    type="solar",
+                    device_name="solar",
+                    peak_power_kW=450.0 if environment == "distribution" else 600.0,
+                    net_index=phase,
+                ),
+            ],
+        )
+        for name, phase in zip(("A", "B", "C"), (33, 34, 35))
+    ]
+    penalties = dict(soc_step=1000.0, soc_end=1000.0)
+    assignment = dict(
+        agents="shared", devices=dict(demand="shared", solar="shared"), network={}
+    )
+    common_grid = dict(
+        capacity_scale=1.0,
+        v_min=0.95,
+        v_max=1.05,
+        feeder_base_load_scale=0.2,
+        distribution_power_flow="implicit_zbus",
+        distribution_linear_solver="native_lu",
+        distribution_derivative="implicit",
+    )
+    if environment == "hems":
+        env_class, network = HEMS, "hems"
+        options = dict(
+            environment_parameters=HEMSParameters(
+                capacity_scale=1.0,
+                substation_import_limit=800.0,
+                substation_export_limit=600.0,
             )
-            return trace
+        )
+        penalties["substation"] = 5000.0 if constrained else 0.0
+    elif environment == "distribution":
+        env_class, network = DistNetEnv, "ieee13"
+        # Same phase: 632 is upstream; 675 and 680 end different branches from 671.
+        for agent, connection in zip(agents, (0, 33, 18)):
+            for device in agent["devices"]:
+                device["net_index"] = connection
+        options = dict(environment_parameters=DistributionParameters(**common_grid))
+        assignment["network"] = dict(distribution_demand="shared")
+        penalties["voltage"] = 5000.0 if constrained else 0.0
+    else:
+        env_class, network = TransDistNetEnv, "ieee13"
+        options = dict(
+            transmission_case="case30",
+            distribution_feeders=tuple(
+                DistributionFeeder(
+                    name=f"feeder_{name}",
+                    agents=(name,),
+                    transmission_bus=bus,
+                    power_scale=50.0,
+                )
+                for name, bus in zip(("A", "B", "C"), (7, 21, 30))
+            ),
+            environment_parameters=CoupledParameters(
+                **{**common_grid, "v_max": 1.08},
+                transmission_linear_solver="native_lu",
+                transmission_line_constraint="current",
+                # Training-only AC screening: B discharging and C charging both
+                # relieve branch 21--22 (row 28); all other ratings remain loose.
+                transmission_line_current_limits_A=tuple(
+                    98.0 if branch == 28 else 500.0 for branch in range(41)
+                ),
+            ),
+        )
+        assignment["network"] = dict(
+            distribution_demand="shared", transmission_demand="shared"
+        )
+        penalties.update(
+            distribution_voltage=5000.0,
+            transmission_voltage=5000.0,
+            transmission_current=60000.0 if constrained else 0.0,
+        )
+    return dict(
+        data_path="coupling_illustration",
+        algorithm=GRADMAP,
+        environment=env_class,
+        network_name=network,
+        seed=48 if environment == "distribution" else 42,
+        training_episode_order_seed=10048 if environment == "distribution" else 42,
+        evaluation_seed=1001,
+        action_type="continuous",
+        hours=24,
+        dt=1.0,
+        num_parallel_envs=500,
+        episode_batch_size=500,
+        steps_per_environment_per_update=24,
+        training_updates=300,
+        hidden_dims=(32, 32),
+        activation="tanh",
+        learning_rate=0.002,
+        initial_log_std=-2.0,
+        entropy_coefficient=0.001,
+        proximal_updates=20,
+        initial_proximal_coefficient=1000.0,
+        record_episode_batches=True,
+        updates_per_chunk=1,
+        checkpoint_interval_chunks=150,
+        max_resume_checkpoints=2,
+        validation_interval_chunks=50,
+        selection_strategy="validation",
+        validation_seeds=(101,),
+        validation_fraction=0.25,
+        test_fraction=0.25,
+        evaluation_batch_size=3,
+        tracking_mode="disabled",
+        runs_directory="benchmarks/environment_coupling/records",
+        run_name=f"{environment}_{'limited' if constrained else 'ignored'}",
+        profile_assignments=dict(assignment=assignment, assignment_seed=42),
+        agent_configs=agents,
+        environment_options=options,
+        constraint_penalties=penalties,
+    )
 
-        output.mkdir(parents=True, exist_ok=True)
-        network = env.network
-        if include_grid:
-            distributions = network.distributions if hasattr(network, "distributions") else (network,)
-            for index, feeder in enumerate(distributions):
-                print("Feeder", index, feeder.feeder.agent_net_indices, flush=True)
-                print(feeder.feeder.pf_model.bus_df[["name", "connect"]].to_string(), flush=True)
-        if hasattr(network, "transmission"):
-            trans = network.transmission
-            np.savez(output / "transmission.npz", limits_A=trans.line_current_limits_A,
-                     from_bus=np.asarray(trans.bus_ids)[np.asarray(trans.branch_from)],
-                     to_bus=np.asarray(trans.bus_ids)[np.asarray(trans.branch_to)])
-        print("SPLITS", provider.dataset_splits, flush=True)
-        (output / "config-source.py").write_bytes(config_path.with_name("config.py").read_bytes())
-        days = (() if sensitivity_only else
-                np.unique(np.linspace(0, provider.get_split_episode_count("train") - 1, 12, dtype=int)))
-        for day in days:
-            episode = provider.get_episode(split="train", index=day)
-            trace = jax.device_get(rollout(jax.tree.map(jnp.asarray, episode.profiles)))
-            np.savez_compressed(output / f"train_{day:03d}.npz", **flatten_record(trace))
-            print(day, "PCC", np.min(trace["substation_power_kW"]),
-                  np.max(trace["substation_power_kW"]),
-                  "converged", np.mean(trace["network_solver_converged"]),
-                  "grid violation", {k: float(np.sum(v)) for k, v in trace["normalized_violations"].items()}, flush=True)
-        # Six paired one-step perturbations use one identical noon state.
-        episode = provider.get_episode(split="train", index=0)
-        noon = jax.tree.map(jnp.asarray, episode.step(round(12 / config.dt)))
-        key = jax.random.PRNGKey(1001)
-        state, _ = env.reset_env(key, noon, initial)
 
-        @jax.jit
-        def response(command):
-            transition = env.step_env(key, state, command, noon)
-            measurements = transition.telemetry_context.power_flow_output.measurements
-            response = dict(pcc=transition.next_state.substation_p_kW)
-            if include_grid:
-                distribution = measurements.distribution if hasattr(measurements, "distribution") else measurements
-                response["voltage"] = distribution.meter_voltage_pu
-            if hasattr(measurements, "transmission"):
-                response["current"] = measurements.transmission.line_current_A
-            return response
-
-        differences = []
-        for agent in range(3):
-            plus = response(jnp.zeros(3, dtype=jnp.float32).at[agent].set(.05))
-            minus = response(jnp.zeros(3, dtype=jnp.float32).at[agent].set(-.05))
-            differences.append(jax.tree.map(lambda p, m: (p - m) / 30., plus, minus))
-        sensitivity = jax.tree.map(lambda *arrays: np.stack(arrays), *differences)
-        np.savez(output / "sensitivity-per-kW.npz", **sensitivity)
+def prepare():
+    # Days share a daily template. Held-out days are not a generalization test.
+    destination = Path("data/coupling_illustration")
+    answers = iter(("24", "60", "12", "yes", "yes", "1,2", "no", "1,2", "no", "1"))
+    initialise_data_package(destination, input_fn=lambda prompt: next(answers))
+    manifest = json.loads((destination / "manifest.json").read_text())
+    hour = np.tile(np.arange(24), 12)
+    day_scale = np.repeat(
+        [0.96, 0.98, 1.0, 0.99, 0.97, 1.0, 0.98, 1.0, 0.96, 0.97, 0.99, 1.0], 24
+    )
+    demand = (
+        0.45
+        + 0.25 * np.exp(-(((hour - 8) / 2.5) ** 2))
+        + 0.5 * np.exp(-(((hour - 19) / 3.0) ** 2))
+    ) * day_scale
+    solar = np.maximum(np.sin(np.pi * (hour - 6) / 12), 0) ** 2 * day_scale
+    price = np.select(
+        [hour < 6, (hour >= 17) & (hour < 21)], [0.08, 0.40], default=0.18
+    )
+    signals = {
+        "agent": {"import_price": price, "export_price": price * 0.5},
+        "demand": {"demand": demand},
+        "solar": {"solar": solar},
+        "distribution_demand": {"demand": demand},
+        "transmission_demand": {"demand": demand},
+    }
+    for name, group in manifest["groups"].items():
+        columns = {group["id_column"]: "illustration", "time_idx": np.arange(len(hour))}
+        columns.update(
+            {
+                column: signals[name][signal]
+                for signal, column in group["signals"].items()
+            }
+        )
+        pd.DataFrame(columns).to_csv(destination / group["file"], index=False)
+    verify_data_package(destination)
 
 
-def evaluate(run_directory, output, split="test"):
-    """Report all held-out days, retaining individual power and physical margins."""
-    output.mkdir(parents=True, exist_ok=True)
-    if split == "test":
-        evaluation = sageflex.evaluate(run_directory, evaluation_seeds=(1001,), nominal_reset=True)
-        (output / "evaluation.json").write_text(json.dumps(asdict(evaluation), indent=2) + "\n")
-    bundle = RunBundle.open(run_directory)
-    context = (sageflex.build_experiment(sageflex.load_config(bundle.path / "config.py"), purpose="training")
-               if split == "validation" else open_evaluation_runtime(bundle))
-    with context as runtime:
-        env = runtime.environment
-        policy, _, _ = load_selected_policy(bundle, runtime)
-        include_grid = runtime.config.environment.__name__ != "HEMS"
+def main():
+    from benchmarks.environment_coupling.learning import (
+        train_experiments,
+        plot_learning,
+    )
+    from benchmarks.environment_coupling.dispatch import (
+        evaluate,
+        export_measurements,
+        plot_dispatch,
+        screen,
+    )
 
-        def record_with_interventions(previous, state, time_step, actions, telemetry):
-            trace = record_step(previous, state, time_step, actions, telemetry)
-            if not include_grid:
-                return trace
-
-            def remove_action(agent):
-                # Keep the learned pre-action state and every other command.
-                devices = env.device_step(previous, actions.at[agent].set(0.))
-                meters = env.aggregate_agent_metrics(previous, devices.buffers)
-                reactive = env.mapping.sum_device_values_to_agents(
-                    env.device_q_over_p * devices.buffers.net_load_contributions)
-                _, flow, _ = env.network_step(previous, meters.net_load, reactive)
-                measurements = flow.measurements
-                if hasattr(measurements, "transmission"):
-                    return dict(converged=flow.status.converged,
-                                current=measurements.transmission.line_current_A,
-                                bus_voltage=measurements.distribution.bus_voltage_pu,
-                                voltage=measurements.distribution.meter_voltage_pu)
-                return dict(converged=flow.status.converged,
-                            bus_voltage=measurements.bus_voltage_pu,
-                            voltage=measurements.meter_voltage_pu)
-
-            trace["without_action"] = jax.vmap(remove_action)(jnp.arange(3))
-            return trace
-
-        if split == "validation":
-            initial = env.initial_state_arrays(use_random_perturbation=False)
-
-            @jax.jit
-            def replay(profiles):
-                key = jax.random.PRNGKey(1001)
-                first = jax.tree.map(lambda array: array[..., 0], profiles)
-                state, time_step = env.reset_env(key, first, initial)
-                _, (_, trace) = scan_policy_episode(
-                    env, policy, state, time_step, policy.initial_state(()), key, key, profiles,
-                    deterministic=True, record_step=record_with_interventions,
-                    include_grid_telemetry=runtime.config.environment.__name__ != "HEMS")
-                return trace
-
-            for day in range(runtime.episode_provider.get_split_episode_count(split)):
-                episode = runtime.episode_provider.get_episode(split=split, index=day)
-                trace = jax.device_get(replay(jax.tree.map(jnp.asarray, episode.profiles)))
-                np.savez_compressed(output / f"validation_{day:03d}.npz", **flatten_record(trace))
-            return
-        days = tuple(range(runtime.episode_provider.get_split_episode_count("test")))
-        for day, record in iter_policy_records(
-            env, policy, evaluation_seed=1001, episode_indices=days, deterministic=True,
-            record_step=record_with_interventions,
-            initial_state_arrays=env.initial_state_arrays(use_random_perturbation=False),
-            include_grid_telemetry=runtime.config.environment.__name__ != "HEMS",
-        ):
-            np.savez_compressed(output / f"test_{day:03d}.npz", **flatten_record(record))
-            print("Saved held-out day", day, flush=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--prepare-data", action="store_true")
+    parser.add_argument("--environments", nargs="+", choices=("hems", "distribution", "coupled"), default=("hems", "distribution", "coupled"))
+    parser.add_argument("--hems-records", type=Path)
+    parser.add_argument("--coupled-records", type=Path)
+    parser.add_argument(
+        "--stage", choices=("all", "screen", "train", "evaluate", "plot"), default="all"
+    )
+    args = parser.parse_args()
+    if args.prepare_data:
+        prepare()
+    args.output.mkdir(parents=True, exist_ok=True)
+    if args.stage in ("all", "screen"):
+        for environment in ("distribution", "coupled"):
+            if environment not in args.environments:
+                continue
+            config_path = args.output / f"{environment}_screen.py"
+            config_path.write_text(
+                "from benchmarks.environment_coupling.run import experiment\n"
+                f"config = experiment({environment!r})\n"
+            )
+            screen(config_path, args.output / "screen" / environment)
+    if args.stage in ("all", "train"):
+        train_experiments(args.output, args.environments)
+    if args.stage in ("all", "evaluate"):
+        for environment in args.environments:
+            for mode in ("limited", "ignored"):
+                run = args.output / f"{environment}_{mode}"
+                evaluate(run, run / "traces")
+    if args.stage in ("all", "evaluate", "plot"):
+        figures = args.output / "figures"
+        figures.mkdir(exist_ok=True)
+        if args.stage != "plot":
+            export_measurements(args.output, figures, args.hems_records, args.coupled_records)
+        plot_learning(figures)
+        plot_dispatch(figures)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("scout", "sensitivity", "train", "evaluate", "validate"))
-    parser.add_argument("path", type=Path)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
-    if args.mode in ("scout", "sensitivity"):
-        scout(args.path, args.output, sensitivity_only=args.mode == "sensitivity")
-    elif args.mode == "train":
-        from sageflex.algorithm_tools.training import run_training
-        training = run_training(sageflex.load_config(args.path), output_directory=args.output)
-        print("Run:", training.run_directory, flush=True)
-    else:
-        evaluate(args.path, args.output, split="validation" if args.mode == "validate" else "test")
+    main()
