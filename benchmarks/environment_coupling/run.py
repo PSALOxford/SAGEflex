@@ -235,7 +235,11 @@ def main():
     if args.stage in ("all", "evaluate"):
         for environment in args.environments:
             for mode in ("limited", "ignored"):
-                run = args.output / f"{environment}_{mode}"
+                run = Path(
+                    json.loads((args.output / f"{environment}_{mode}.json").read_text())[
+                        "run_directory"
+                    ]
+                )
                 evaluate(run, run / "traces")
     if args.stage in ("all", "evaluate", "plot"):
         figures = args.output / "figures"

@@ -175,7 +175,11 @@ def export_measurements(records, output, hems_records=None, coupled_records=None
         common_training_days = None
         for mode in ("limited", "ignored"):
             name = f"{environment}_{mode}"
-            run = run_roots[environment] / name
+            run = Path(
+                json.loads((run_roots[environment] / f"{name}.json").read_text())[
+                    "run_directory"
+                ]
+            )
             trace_paths = sorted((run / "traces").glob("test_*.npz"))
             assert len(trace_paths) == 3, (name, len(trace_paths))
             traces = [dict(np.load(path)) for path in trace_paths]

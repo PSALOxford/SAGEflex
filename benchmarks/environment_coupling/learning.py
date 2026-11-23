@@ -83,7 +83,6 @@ def plot_learning(output):
 def train_experiments(output, environments=ENVIRONMENTS):
     """Train both penalty settings with identical episode keys and budgets."""
     import sageflex
-    from sageflex.algorithm_tools.training import run_training
     from benchmarks.environment_coupling.run import experiment
 
     output.mkdir(parents=True, exist_ok=True)
@@ -95,8 +94,12 @@ def train_experiments(output, environments=ENVIRONMENTS):
             config_path.write_text(
                 "from benchmarks.environment_coupling.run import experiment\n"
                 f"config = experiment({environment!r}, constrained={constrained!r})\n"
+                f"config['runs_directory'] = {str((output / 'runs').resolve())!r}\n"
             )
-            training = run_training(
-                sageflex.load_config(config_path), output_directory=output / name
+            training = sageflex.train(
+                sageflex.load_config(config_path), config_path=config_path
+            )
+            (output / f"{name}.json").write_text(
+                json.dumps({"run_directory": str(training.run_directory.resolve())}) + "\n"
             )
             print("Run:", training.run_directory, flush=True)
