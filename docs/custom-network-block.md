@@ -62,8 +62,8 @@ from sageflex.envs.distnet_env import EnvironmentParameters
 
 environment_parameters = EnvironmentParameters(
     feeder_base_load_scale=0.2,
-    distribution_power_flow="explicit_zbus",
-    distribution_linear_solver="native_bicgstab",
+    distribution_power_flow="implicit_zbus",
+    distribution_linear_solver="native_lu",
     distribution_derivative="implicit",
 )
 ```
@@ -72,8 +72,11 @@ environment_parameters = EnvironmentParameters(
 case's fixed base injections. It does not scale agent devices; the separate
 `capacity_scale` does that. `distribution_power_flow` is `"explicit_zbus"`
 or `"implicit_zbus"`; the latter stores sparse Y rather than dense Z.
-`distribution_linear_solver` is `"native_gmres"`, `"native_bicgstab"`, or
-optional `"spineax_cudss"`. The supported representation/derivative pairs are
+`distribution_linear_solver` defaults to `"native_lu"`. Alternatives are CPU
+`"sparsax_klu"`, optional `"spineax_cudss"`, and the slower Krylov prototypes
+`"native_gmres"` and `"native_bicgstab"`. See
+{doc}`reproducibility/power-flow-solvers` for their limitations.
+The supported representation/derivative pairs are
 `explicit_zbus + implicit`, `explicit_zbus + unrolled`, and
 `implicit_zbus + implicit`; sparse-Y unrolled is rejected during construction.
 Training and evaluation use the same configured choices. The

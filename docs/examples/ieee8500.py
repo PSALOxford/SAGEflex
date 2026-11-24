@@ -12,7 +12,7 @@ from sageflex.viz_tools import plot_network
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--solver', default='sparsax_klu', choices=['sparsax_klu', 'spineax_cudss'])
+    parser.add_argument('--solver', default='native_lu', choices=['native_lu', 'sparsax_klu', 'spineax_cudss'])
     parser.add_argument('--meters', type=int, default=3000)
     parser.add_argument('--network', default='ieee8500')
     parser.add_argument('--output', type=Path, default=Path('ieee8500.png'))

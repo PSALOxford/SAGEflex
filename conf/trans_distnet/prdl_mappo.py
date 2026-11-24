@@ -68,23 +68,14 @@ config = dict(
     environment_options={
         "environment_parameters": EnvironmentParameters(
             feeder_base_load_scale=0.2,
-            # Distribution representation: "explicit_zbus" stores dense Z;
-            # "implicit_zbus" retains sparse Y and solves at each iteration.
-            distribution_power_flow="explicit_zbus",
-            # Distribution linear solver: "native_gmres",
-            # "native_bicgstab", or "spineax_cudss". cuDSS requires
-            # implicit_zbus and the optional CUDA 13 installation.
-            distribution_linear_solver="native_bicgstab",
-            # Distribution gradient: "implicit" differentiates the converged
-            # root and is required by implicit_zbus. "unrolled" differentiates
-            # the fixed trace of up to 20 explicit_zbus iterations.
+            # Retain sparse Y; do not form its dense inverse.
+            distribution_power_flow="implicit_zbus",
+            # JAX native direct solves for forward power flow and implicit gradients.
+            distribution_linear_solver="native_lu",
+            # Differentiate the converged power flow solution.
             distribution_derivative="implicit",
-            # Transmission Newton/adjoint solver: "native_gmres",
-            # "native_bicgstab", or "spineax_cudss". On a compatible
-            # Linux/NVIDIA CUDA 13 system, cuDSS is the recommended starting
-            # point; check its per-environment factor memory at the real batch.
-            # This checked-in config keeps native_gmres for portable installs.
-            transmission_linear_solver="native_gmres",
+            # JAX native direct Newton and adjoint solves.
+            transmission_linear_solver="native_lu",
             # Stress a controllable transmission operating margin for the
             # manual on/off comparison. The case14 base point has a tiny
             # fixed over-voltage that is mostly insensitive to feeder actions;

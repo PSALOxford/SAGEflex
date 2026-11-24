@@ -49,8 +49,8 @@ uv sync --dev --extra cuda13-spineax
 ```
 
 SpineAX requires a Turing-or-newer NVIDIA GPU. SAGEflex loads it only when you
-select `spineax_cudss`. It does not switch automatically between SpineAX and
-the portable JAX-native GMRES or BiCGSTAB solvers. If the hardware is unsupported
+select `spineax_cudss`. The default `native_lu` uses JAX sparse direct solves
+for forward power flow and implicit gradients. If the hardware is unsupported
 or the optional package is missing, network construction stops with an error
 that explains the requirement.
 

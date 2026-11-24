@@ -1,8 +1,9 @@
 # Trained-policy animations
 
-Four GradMAP experiments use the same animation tool. The network experiments
-select sparse-Y Z-bus with cuDSS and implicit gradients. The coupled experiment
-also selects cuDSS for transmission Newton-Raphson. HEMS has no power-flow solve.
+Four GradMAP experiments use the same animation tool. The saved animations
+were generated with cuDSS for distribution and transmission. Their recorded
+results remain unchanged. Current gallery configurations use JAX native direct
+solves for forward power flow and implicit gradients. HEMS has no power-flow solve.
 
 These are single-seed demonstrations, not algorithm comparisons or safety
 claims. Each animation shows the first held-out day, not a day selected for its
@@ -12,11 +13,12 @@ aggregate test performance.
 
 ## Reproduce
 
-Use a compatible NVIDIA GPU and the CUDA 13 environment from
-{doc}`../installation`. All commands below run from the repository root.
+Use the CPU or GPU installation from {doc}`../installation`. The current
+configs do not require cuDSS. Commands run from the repository root.
+To reproduce a saved cuDSS run, use its recorded config and source version.
 
 ```bash
-uv sync --extra cuda13-spineax --extra benchmarks
+uv sync --extra benchmarks
 uv run sageflex init-data --config conf/gallery/transdistnet.py
 uv run sageflex verify-data data/policy_gallery --config conf/gallery/transdistnet.py
 ```

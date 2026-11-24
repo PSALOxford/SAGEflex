@@ -14,7 +14,7 @@ def main():
     # Use the case's complete fixed loads. No agents or profiles are required.
     distribution = DistributionNetwork.create(
         network_name="ieee13",
-        distribution_linear_solver="native_gmres",
+        distribution_linear_solver="native_lu",
     )
     feeder_pf = distribution.solve_pf()
     print("IEEE13:", feeder_pf.status)

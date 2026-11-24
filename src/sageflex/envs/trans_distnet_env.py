@@ -59,11 +59,11 @@ class EnvironmentParameters:
     )
     distribution_power_flow: str = struct.field(
         pytree_node=False,
-        default="explicit_zbus",
+        default="implicit_zbus",
     )
     distribution_linear_solver: str = struct.field(
         pytree_node=False,
-        default="native_bicgstab",
+        default="native_lu",
     )
     capacity_scale: float | None = None  # multiplier on controllable devices
     solver_failure_penalty: float = 0.0
@@ -78,7 +78,7 @@ class EnvironmentParameters:
     )
     transmission_linear_solver: str = struct.field(
         pytree_node=False,
-        default="native_gmres",
+        default="native_lu",
     )
     # Static native-backward settings shared by both network levels.
     native_adjoint_tolerance: float = struct.field(

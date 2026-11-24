@@ -1,4 +1,4 @@
-"""GradMAP gallery: case30 and three IEEE13 feeders, cuDSS on both layers."""
+"""GradMAP gallery: case30 and three IEEE13 feeders, native LU on both layers."""
 
 from copy import deepcopy
 
@@ -29,9 +29,9 @@ config.update(
         "environment_parameters": EnvironmentParameters(
             capacity_scale=1.0, feeder_base_load_scale=0.2,
             distribution_power_flow="implicit_zbus",
-            distribution_linear_solver="spineax_cudss",
+            distribution_linear_solver="native_lu",
             distribution_derivative="implicit",
-            transmission_linear_solver="spineax_cudss",
+            transmission_linear_solver="native_lu",
             transmission_line_constraint="current",
         ),
     },

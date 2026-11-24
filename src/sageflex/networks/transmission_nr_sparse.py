@@ -231,7 +231,7 @@ class TransmissionNRSparse:
         pq_idx,
         V_mag_init=None,
         Theta_init=None,
-        linear_solver="native_gmres",
+        linear_solver="native_lu",
         native_adjoint_tolerance=DEFAULT_NATIVE_ADJOINT_TOLERANCE,
         native_adjoint_regularization=DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
     ):

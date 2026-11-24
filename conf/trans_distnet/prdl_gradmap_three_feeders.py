@@ -1,4 +1,4 @@
-"""Experimental current-constrained case30 + three IEEE13 feeders (CUDA 13).
+"""Experimental current-constrained case30 + three IEEE13 feeders (native LU).
 
 Nine independent battery controllers share no NN parameters. Battery capacities
 and demand trajectories differ. This isolates storage/congestion coordination;
@@ -84,15 +84,13 @@ config = dict(
         "environment_parameters": EnvironmentParameters(
             capacity_scale=80.0,
             feeder_base_load_scale=0.2,
-            # "explicit_zbus" keeps Z; "implicit_zbus" keeps Y and is
-            # required by "spineax_cudss". No automatic solver fallback.
+            # Retain sparse Y; do not form its dense inverse.
             distribution_power_flow="implicit_zbus",
-            # "native_gmres" / "native_bicgstab": CPU or GPU.
-            # "spineax_cudss": NVIDIA, CUDA 13, cuda13-spineax extra.
-            distribution_linear_solver="spineax_cudss",
-            # "implicit" required here; "unrolled" only with explicit_zbus.
+            # JAX native direct solves for forward power flow and implicit gradients.
+            distribution_linear_solver="native_lu",
+            # Differentiate the converged power flow solution.
             distribution_derivative="implicit",
-            transmission_linear_solver="spineax_cudss",
+            transmission_linear_solver="native_lu",
             v_min=0.95, v_max=1.05,
             transmission_v_min=0.94, transmission_v_max=1.06,
             # "mva": old uniform transmission_line_mva_limit (None disables).

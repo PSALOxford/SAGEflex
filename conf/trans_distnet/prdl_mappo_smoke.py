@@ -63,23 +63,14 @@ config = dict(
     environment_options={
         "environment_parameters": EnvironmentParameters(
             feeder_base_load_scale=0.2,
-            # Power-flow representation:
-            # - "explicit_zbus": retain dense Z; measured faster on IEEE13.
-            # - "implicit_zbus": retain sparse Y and solve at each iteration.
-            distribution_power_flow="explicit_zbus",
-            # Linear solver:
-            # - "native_gmres" and "native_bicgstab" work on CPU and GPU.
-            # - "spineax_cudss" requires implicit_zbus, CUDA 13, and the
-            #   cuda13-spineax extra; benchmark it at the intended batch size.
-            distribution_linear_solver="native_bicgstab",
-            # Gradient path: "implicit" differentiates the converged root and
-            # is required by implicit_zbus. "unrolled" differentiates the
-            # fixed trace of up to 20 explicit_zbus iterations.
+            # Retain sparse Y; do not form its dense inverse.
+            distribution_power_flow="implicit_zbus",
+            # JAX native direct solves for forward power flow and implicit gradients.
+            distribution_linear_solver="native_lu",
+            # Differentiate the converged power flow solution.
             distribution_derivative="implicit",
-            # Transmission Newton/adjoint solver: "native_gmres",
-            # "native_bicgstab", or "spineax_cudss". cuDSS is recommended
-            # on compatible Linux/NVIDIA CUDA 13 systems after a memory check.
-            transmission_linear_solver="native_gmres",
+            # JAX native direct Newton and adjoint solves.
+            transmission_linear_solver="native_lu",
             transmission_v_min=0.94,
             transmission_v_max=1.06,
             transmission_line_mva_limit=158.0,

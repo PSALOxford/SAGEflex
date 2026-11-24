@@ -691,8 +691,8 @@ class Network_3ph_jax(Network_3ph):
     def __init__(
         self,
         network_name='ieee13',
-        power_flow='explicit_zbus',
-        linear_solver='native_bicgstab',
+        power_flow='implicit_zbus',
+        linear_solver='native_lu',
         native_adjoint_tolerance=DEFAULT_NATIVE_ADJOINT_TOLERANCE,
         native_adjoint_regularization=DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
     ):

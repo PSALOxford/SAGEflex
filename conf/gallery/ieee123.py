@@ -1,4 +1,4 @@
-"""GradMAP gallery: 60 agents on IEEE123, sparse Y and cuDSS."""
+"""GradMAP gallery: 60 agents on IEEE123, sparse Y and JAX native direct solves."""
 
 from copy import deepcopy
 
@@ -20,7 +20,7 @@ config.update(
     environment_options={"environment_parameters": EnvironmentParameters(
         capacity_scale=1.0, feeder_base_load_scale=0.2,
         distribution_power_flow="implicit_zbus",
-        distribution_linear_solver="spineax_cudss",
+        distribution_linear_solver="native_lu",
         distribution_derivative="implicit",
     )},
 )

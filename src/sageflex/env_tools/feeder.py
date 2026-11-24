@@ -186,7 +186,7 @@ def build_coupled_network(
     transmission_tolerance: float,
     native_adjoint_tolerance: float,
     native_adjoint_regularization: float,
-    transmission_linear_solver: str = "native_gmres",
+    transmission_linear_solver: str = "native_lu",
     distribution_feeders: tuple[DistributionFeeder, ...] | None = None,
     agent_names: tuple[str, ...] = (),
     transmission_line_constraint: str = "mva",

@@ -19,7 +19,9 @@ def test_native_adjoint_hyperparameters_change_gradient_not_forward(representati
     settings = dict(native_adjoint_tolerance=1e-6, native_adjoint_regularization=.1)
     defaults = dict(native_adjoint_tolerance=1e-2, native_adjoint_regularization=1e-5)
     if representation == "transmission":
-        make_network = lambda **options: TransmissionNetwork.create(**options)
+        make_network = lambda **options: TransmissionNetwork.create(
+            transmission_linear_solver="native_gmres", **options,
+        )
         baseline = make_network()
         powers = baseline.specified_power()
         solve = lambda network, scale: network.solve_pf(powers[0]*scale, powers[1]*scale)
@@ -137,6 +139,8 @@ def test_approximate_distribution_gradient_preserves_forward_and_direction(
     )
     network = DistributionNetwork.create(
         **common_arguments,
+        distribution_power_flow="explicit_zbus",
+        distribution_linear_solver="native_bicgstab",
         distribution_derivative="implicit",
     )
 
@@ -243,6 +247,8 @@ def test_implicit_y_forward_and_backend_gradient_policy(linear_solver):
     }
     explicit_network = DistributionNetwork.create(
         **{**common_arguments, "distribution_derivative": "unrolled"},
+        distribution_power_flow="explicit_zbus",
+        distribution_linear_solver=linear_solver,
     )
     implicit_y_network = DistributionNetwork.create(
         **common_arguments,
@@ -389,6 +395,12 @@ def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:
             environment_parameters=EnvironmentParameters(
                 v_min=1.01,
                 v_max=1.011,
+                distribution_power_flow=(
+                    "explicit_zbus" if distribution_derivative == "unrolled" else "implicit_zbus"
+                ),
+                distribution_linear_solver=(
+                    "native_bicgstab" if distribution_derivative == "unrolled" else "native_lu"
+                ),
                 distribution_derivative=distribution_derivative,
                 capacity_scale=1.0,
             ),

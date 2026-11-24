@@ -149,18 +149,11 @@ def _comparison_config() -> dict:
                 v_max=1.05,
                 feeder_base_load_scale=0.2,
                 capacity_scale=_CAPACITY_SCALE,
-                # Power-flow representation:
-                # - "explicit_zbus": retain dense Z; measured faster on IEEE13.
-                # - "implicit_zbus": retain sparse Y and solve at each iteration.
-                distribution_power_flow="explicit_zbus",
-                # Linear solver:
-                # - "native_gmres" and "native_bicgstab" work on CPU and GPU.
-                # - "spineax_cudss" requires implicit_zbus, CUDA 13, and the
-                #   cuda13-spineax extra; benchmark it at the intended batch size.
-                distribution_linear_solver="native_bicgstab",
-                # Gradient path: "implicit" differentiates the converged root
-                # and is required by implicit_zbus. "unrolled" differentiates
-                # the fixed trace of up to 20 explicit_zbus iterations.
+                # Retain sparse Y; do not form its dense inverse.
+                distribution_power_flow="implicit_zbus",
+                # JAX native direct solves for forward power flow and implicit gradients.
+                distribution_linear_solver="native_lu",
+                # Differentiate the converged power flow solution.
                 distribution_derivative="implicit",
             ),
         },

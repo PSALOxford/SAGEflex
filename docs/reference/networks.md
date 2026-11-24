@@ -100,7 +100,7 @@ network = DistributionNetwork.create(
     network_name="ieee8500", num_meters=3, seed=42,
     feeder_base_load_scale=0.2,
     distribution_power_flow="implicit_zbus",
-    distribution_linear_solver="sparsax_klu",  # CPU
+    distribution_linear_solver="native_lu",
 )
 power_flow = network.solve_pf()
 axis = plot_network(network, meter_types=["battery", "heat_pump", "gen"])
@@ -146,7 +146,7 @@ network = DistributionNetwork.create(
     network_name="ieee8500_multi_3",  # three copies, source impedance Z/3
     feeder_base_load_scale=0.2,
     distribution_power_flow="implicit_zbus",
-    distribution_linear_solver="sparsax_klu",  # spineax_cudss on CUDA 13
+    distribution_linear_solver="native_lu",
 )
 power_flow = network.solve_pf()
 ```
@@ -309,26 +309,14 @@ record this distinction.
 absent, the run artifact records the solver precision as undeclared instead of
 guessing it.
 
-```{tip}
-**For transmission Newton--Raphson on a compatible Linux/NVIDIA CUDA 13
-machine, start with `transmission_linear_solver="spineax_cudss"`.** The retained
-RTX PRO 5000 campaign measured a 6.00x--8.04x forward speed-up across case14,
-case30, case118, and case300 workloads. Valid gradient comparisons improved by
-7.39x--52.76x; at the measured case300 points, the native adjoint failed the
-historical residual gate while the cuDSS adjoint remained finite. That gate
-is no longer used in the current implementation. Use the portable native
-solver on CPU, TPU, CUDA 12, or unsupported NVIDIA hardware, and check cuDSS
-factor memory at the intended parallel batch size. See
-{doc}`../reproducibility/power-flow-solvers` for the complete tables and
-protocol.
-```
-
-The current all-options matrix in
-{doc}`../reproducibility/network-coverage` includes native BiCGSTAB, CPU checks,
-unrolled derivatives and failure records. BiCGSTAB can be faster than cuDSS
-for forward-only transmission solves on some cases. Native sparse-Y and
-case300 adjoints also have recorded failures; choose the solver for the
-intended case, batch and derivative objective.
+The default is `native_lu` for forward power flow and implicit adjoints,
+on JAX CPU and GPU backends with FP64 support. Distribution defaults to
+`implicit_zbus`; transmission uses direct Newton solves. cuDSS and CPU KLU
+remain explicit alternatives. Krylov methods are optional prototypes,
+not the recommended performance path. The current paper's GMRES forward
+comparison is slower than native direct in every fully converged pair.
+Better preconditioning remains future work; no backward speedup follows
+from that forward table. See {doc}`../reproducibility/power-flow-solvers`.
 
 For batched CPU studies, consider the included `sparsax_klu` backend.
 It supports the same checked first-order reverse derivative, without Python
@@ -349,9 +337,10 @@ Distribution experiments use one Z-bus equation with two representations:
 `explicit_zbus` stores the dense inverse, while `implicit_zbus` retains sparse
 Y and performs a linear solve at each fixed-point step. The latter does not
 retain dense Z after construction. `distribution_linear_solver` selects
-`native_gmres`, `native_bicgstab`, `native_lu` (standard JAX), optional
+`native_lu` (default, standard JAX), optional
 `spineax_cudss` (NVIDIA CUDA 13), or `sparsax_klu` (CPU, installed with
-SAGEflex). The three direct solvers require `implicit_zbus`.
+SAGEflex), or the Krylov prototypes `native_gmres` and `native_bicgstab`.
+The three direct solvers require `implicit_zbus`.
 `sparsax_klu` is also available for transmission NR through
 `transmission_linear_solver`; explicitly select `JAX_PLATFORMS=cpu`.
 No device selection or solver fallback is automatic.
@@ -461,7 +450,7 @@ All native GMRES and BiCGSTAB implicit adjoints solve
 This applies to both distribution representations,
 IEEE8500, and transmission Newton--Raphson. `J` is the Jacobian of that path's
 real-coordinate residual. Existing iteration limits and GMRES restarts remain
-unchanged. Native adjoints have no strict posterior residual acceptance test.
+unchanged. Krylov adjoints have no strict posterior residual acceptance test.
 These are approximate sensitivities for learning, not exact-root derivative
 guarantees.
 
@@ -470,13 +459,14 @@ Set the following construction-time options on `DistributionNetwork.create`,
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `native_adjoint_tolerance` | float | `1e-2` | Dimensionless relative tolerance of the native backward linear solve. |
+| `native_adjoint_tolerance` | float | `1e-2` | Dimensionless relative tolerance of the Krylov backward linear solve. |
 | `native_adjoint_regularization` | float | `1e-5` | Diagonal term `alpha`, in the chosen residual Jacobian's scale; `0.0` disables it. |
 
 ```python
 from sageflex.networks import DistributionNetwork
 
 network = DistributionNetwork.create(
+    distribution_linear_solver="native_gmres",  # Explicit Krylov comparison.
     native_adjoint_tolerance=1e-4,
     native_adjoint_regularization=1e-6,
 )
@@ -485,7 +475,7 @@ power_flow = network.solve_pf()
 
 The same two keyword arguments work in both grid `EnvironmentParameters`
 classes. A `TransDistNetEnv` applies them to its transmission and distribution
-native adjoints. Independently constructed networks can use different settings.
+Krylov adjoints. Independently constructed networks can use different settings.
 These options do not affect forward PF, direct solvers or unrolled derivatives.
 Changing them rebuilds the bound native backward computation; it does not
 change the number of observations, actions or environment states.
@@ -497,7 +487,7 @@ remain invalid. This rule is fixed; it has no configuration switch. Clearing
 components can remove part of a network's gradient, so a finite result does
 not prove sensitivity accuracy.
 
-Neither direct nor native adjoints use a posterior residual rejection gate.
+Neither direct nor Krylov adjoints use a posterior residual rejection gate.
 Finite cleaned adjoints are accepted when the forward solve converged and
 the root and output cotangent are finite. This does not certify derivative
 accuracy for an ill-conditioned system. CPU KLU's one complete-system residual
@@ -528,7 +518,7 @@ unrolled differentiation stay unchanged. Direct distribution adjoints use
 the complete sparse system described above.
 Use a sparse direct solver or the unrolled comparison when sensitivity accuracy
 matters. Historical physical-action gradient evidence applies to its recorded
-source version, not automatically to the current approximate native policy. Its
+source version, not automatically to the current solver. Its
 scope, tolerances, non-smooth operations, and excluded outputs are recorded in
 {doc}`../architecture/certifications/distnet-implicit-action-v1`. Selecting
 `unrolled` and custom JAX networks are not blocked by a signature; they need
@@ -536,7 +526,7 @@ their own convergence checks and evidence for the study's operating domain.
 The coupled case14 path has separate evidence at
 {doc}`../architecture/certifications/trans-distnet-implicit-action-v1`.
 
-Transmission Newton--Raphson also supports `transmission_linear_solver="native_lu"`.
+Transmission Newton--Raphson defaults to `transmission_linear_solver="native_lu"`.
 This sparse direct solver uses the same standard JAX operations on CPU and
 accelerators with FP64 support. It groups the free coordinates of each bus and
 precomputes a low-degree elimination schedule from the case connectivity.
@@ -551,8 +541,7 @@ Pass bus-ordered `initial_voltage_pu` and `initial_angle_rad` to `solve_pf` to
 start each member from its own PQ magnitudes and non-slack angles. Each omitted
 component uses the case start. Slack voltage and PV magnitudes use case setpoints.
 
-The default `native_gmres` is portable across JAX CPU and
-accelerator backends. `spineax_cudss` uses persistent numeric factors and one
+The optional `spineax_cudss` backend uses persistent numeric factors and one
 exact block solve under an environment `vmap`; its Jacobian values are formed
 directly on the fixed Ybus-derived sparse pattern rather than through a dense
 per-environment matrix. It is available only through the optional CUDA 13
@@ -565,7 +554,7 @@ The measured recommendation and its memory trade-off are documented in the
 
 On an RTX PRO 5000 Blackwell, the retained B=300 campaign measured sparse-Y
 cuDSS forward/gradient speed-ups of 1.54x/1.45x on EULV and 1.39x/1.41x on
-IEEE123, while IEEE13 remained faster with the dense default. Sparse Y reduced
+IEEE123, while IEEE13 remained faster with the then-default dense-Z path. Sparse Y reduced
 the stored solve matrix by 34x and 56x on EULV and IEEE123, but total process
 GPU memory was higher because cuDSS and its factors are additional runtime
 state. For transmission, state-carrying cuDSS was faster for every measured

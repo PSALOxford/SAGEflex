@@ -3,6 +3,12 @@
 Use `sageflex.networks` directly. You do not need agents, devices, a dataset,
 an episode provider, or a training configuration.
 
+The default is `native_lu` for both forward solves and implicit gradients.
+Distribution uses sparse Y (`implicit_zbus`); transmission uses Newton--Raphson
+with direct linear solves. These defaults run on JAX CPU and GPU backends
+with FP64 support. Krylov methods remain optional prototypes; see
+{doc}`../reproducibility/power-flow-solvers` for their performance limitations.
+
 Start with {doc}`../tutorials/13_standalone_power_flow` for a short notebook
 with saved solutions and measured pandapower/OpenDSS comparisons.
 

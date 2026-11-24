@@ -8,8 +8,9 @@ an instantaneous validation peak of about 1.1284 times the original current
 rating. It represents synchronous feeder multiplicity, not 35 independent
 simulations. Each agent still represents a 40-house-equivalent portfolio.
 
-This 500-update candidate passes the declared component-wise validation
-criteria for one training seed. It is not yet a replicated cross-season result
+The historical cuDSS run passed the component-wise validation criteria for
+one training seed after 500 updates. New runs use native LU. The historical
+result is not a replicated cross-season result
 or a safety guarantee. Check each constraint, not just the summed violation;
 initially zero requested-SOC violations become small positive residuals.
 See docs/reproducibility/joint-constraints.md for measurements and limitations.
@@ -97,16 +98,13 @@ config = dict(
             # All portfolio capacities and powers below are already physical.
             capacity_scale=1.0,
             feeder_base_load_scale=0.2,
-            # "explicit_zbus": dense Z; "implicit_zbus": retain sparse Y.
+            # Retain sparse Y; do not form its dense inverse.
             distribution_power_flow="implicit_zbus",
-            # "native_gmres" / "native_bicgstab": CPU or GPU.
-            # "spineax_cudss": NVIDIA CUDA 13 + cuda13-spineax extra;
-            # requires implicit_zbus. No automatic numerical fallback.
-            distribution_linear_solver="spineax_cudss",
-            # "implicit" differentiates the converged root.
-            # "unrolled" is available only with explicit_zbus.
+            # JAX native direct solves for forward power flow and implicit gradients.
+            distribution_linear_solver="native_lu",
+            # Differentiate the converged power flow solution.
             distribution_derivative="implicit",
-            transmission_linear_solver="spineax_cudss",
+            transmission_linear_solver="native_lu",
             v_min=0.95,
             v_max=1.05,
             transmission_v_min=0.94,

@@ -57,7 +57,7 @@ class TransmissionNetwork:
     current_limit_source: str = struct.field(pytree_node=False, default="disabled")
     transmission_linear_solver: str = struct.field(
         pytree_node=False,
-        default="native_gmres",
+        default="native_lu",
     )
     solver: object = struct.field(pytree_node=False, default=None)
     branch_from: chex.Array | None = None
@@ -103,7 +103,7 @@ class TransmissionNetwork:
         v_min: float = 0.94,
         v_max: float = 1.06,
         line_mva_limit: float | None = None,
-        transmission_linear_solver: str = "native_gmres",
+        transmission_linear_solver: str = "native_lu",
         native_adjoint_tolerance: float = DEFAULT_NATIVE_ADJOINT_TOLERANCE,
         native_adjoint_regularization: float = DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
         line_constraint: str = "mva",
@@ -132,9 +132,11 @@ class TransmissionNetwork:
         line_mva_limit : float, optional
             Uniform apparent-power reference in MVA for environment constraints.
             ``None`` leaves this constraint disabled.
-        transmission_linear_solver : str, default 'native_gmres'
-            ``native_lu``, ``native_gmres``, ``native_bicgstab``, CPU ``sparsax_klu``, or
-            optional CUDA 13 ``spineax_cudss``. Used by Newton and its adjoint.
+        transmission_linear_solver : str, default 'native_lu'
+            Direct ``native_lu``, CPU ``sparsax_klu``, or optional CUDA 13
+            ``spineax_cudss``. Used by Newton and its adjoint. The Krylov
+            prototypes ``native_gmres`` and ``native_bicgstab`` need better
+            preconditioning; they are not recommended for performance.
         native_adjoint_tolerance : float, default 1e-2
             Relative tolerance of the native Krylov adjoint.
             Does not change Newton stopping criteria or direct derivatives.

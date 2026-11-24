@@ -17,12 +17,11 @@ config = {
         **base_config["environment_options"],
         "environment_parameters": replace(
             base_config["environment_options"]["environment_parameters"],
-            # explicit_zbus / implicit_zbus; cuDSS requires sparse Y.
+            # Retain sparse Y; do not form its dense inverse.
             distribution_power_flow="implicit_zbus",
-            # native_gmres / native_bicgstab / sparsax_klu / spineax_cudss.
-            # cuDSS needs the cuda13-spineax extra and device-local factors.
-            distribution_linear_solver="spineax_cudss",
-            # implicit_zbus supports only the implicit derivative.
+            # JAX native direct solves for forward power flow and implicit gradients.
+            distribution_linear_solver="native_lu",
+            # Differentiate the converged power flow solution.
             distribution_derivative="implicit",
         ),
     },

@@ -115,17 +115,18 @@ status; a converged forward step does not guarantee a valid adjoint for every
 loss. Invalid gradients remain visible and are excluded by those learners.
 
 In a coupled environment, even a transmission-voltage objective backpropagates
-through the distribution solver. If distribution `native_bicgstab` fails for
-that cotangent, explicitly compare `native_gmres` in the existing environment
-parameter block of the config:
+through the distribution solver. Use the default native direct path in the
+environment parameter block:
 
 ```python
-distribution_linear_solver="native_gmres",
+distribution_power_flow="implicit_zbus",
+distribution_linear_solver="native_lu",
 ```
 
 This is the same public option for `DistNetEnv` and `TransDistNetEnv`; keep the
-other physical and solver parameters unchanged while comparing. GMRES can
-take longer, and no solver choice guarantees every operating point. Check
+other physical and solver parameters unchanged while comparing alternatives.
+The Krylov prototypes need better preconditioning and are not recommended
+for speed. No solver choice guarantees every operating point. Check
 finite differences away from clipping/constraint kinks. Do not enable a
 silent fallback or loosen convergence checks to hide invalid gradients.
 

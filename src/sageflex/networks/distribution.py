@@ -154,11 +154,11 @@ class DistributionNetwork:
     )
     distribution_power_flow: str = struct.field(
         pytree_node=False,
-        default="explicit_zbus",
+        default="implicit_zbus",
     )
     distribution_linear_solver: str = struct.field(
         pytree_node=False,
-        default="native_bicgstab",
+        default="native_lu",
     )
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
@@ -205,8 +205,8 @@ class DistributionNetwork:
         feeder_base_load_scale: float = 1.0,
         meter_to_bus: list[int | None] | None = None,
         distribution_derivative: str = "implicit",
-        distribution_power_flow: str = "explicit_zbus",
-        distribution_linear_solver: str = "native_bicgstab",
+        distribution_power_flow: str = "implicit_zbus",
+        distribution_linear_solver: str = "native_lu",
         native_adjoint_tolerance: float = DEFAULT_NATIVE_ADJOINT_TOLERANCE,
         native_adjoint_regularization: float = DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
     ) -> "DistributionNetwork":
@@ -239,11 +239,12 @@ class DistributionNetwork:
         distribution_derivative : {'implicit', 'unrolled'}, default 'implicit'
             Converged-root reverse derivative, or differentiation through the
             fixed iteration trace. ``unrolled`` requires ``explicit_zbus``.
-        distribution_power_flow : {'explicit_zbus', 'implicit_zbus'}, default 'explicit_zbus'
+        distribution_power_flow : {'explicit_zbus', 'implicit_zbus'}, default 'implicit_zbus'
             Retain dense Z or retain sparse Y and solve at each fixed-point step.
-        distribution_linear_solver : str, default 'native_bicgstab'
+        distribution_linear_solver : str, default 'native_lu'
             ``native_lu`` for a JAX-native sparse direct solve,
-            ``native_gmres`` or ``native_bicgstab`` for a Krylov solve,
+            ``native_gmres`` or ``native_bicgstab`` for prototype Krylov solves
+            that need better preconditioning for competitive performance,
             ``sparsax_klu`` on CPU, or ``spineax_cudss`` on compatible CUDA 13
             hardware. Direct solvers require ``implicit_zbus``. Dense-Z
             unrolled differentiation does not use this option.

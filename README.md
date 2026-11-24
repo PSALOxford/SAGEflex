@@ -108,11 +108,8 @@ uv sync --dev --extra cuda13-spineax
 ```
 
 SpineAX requires a Turing-or-newer NVIDIA GPU. SAGEflex loads it only when you
-select `spineax_cudss`. It does not automatically replace the JAX-native GMRES
-or BiCGSTAB solvers.
-
-SpineAX can reduce solve and differentiation times, particularly for transmission
-Newton–Raphson power flow and large distribution networks.
+select `spineax_cudss`. The default is JAX-native sparse direct `native_lu`
+for both forward power flow and implicit gradients. This does not requires other dependencies, and, because it is JAX-native, it is more hardware-agnostic as JAX. Our JAX-native sparse direct solve has performance comparable to cuDSS.
 See the measured cases in [power-flow benchmarks](docs/reproducibility/power-flow-solvers.md).
 If the hardware is unsupported or the optional package is missing, network
 construction stops with an error message.

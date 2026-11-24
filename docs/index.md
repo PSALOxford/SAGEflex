@@ -74,7 +74,7 @@ html_theme.sidebar_secondary.remove: true
     <h2 id="sf-rollout-title">Policy dispatch across four environments.</h2>
     <p>
       GradMAP policies on held-out profiles, rendered with one reusable tool.
-      The network experiments use cuDSS; HEMS has no power-flow solver.
+      These saved network runs used cuDSS; new configs default to JAX native direct. HEMS has no power-flow solver.
     </p>
     <p class="sf-rollout-note">
       Single-seed examples, not safety guarantees or algorithm comparisons.

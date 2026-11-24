@@ -11,7 +11,7 @@ from sageflex.networks import TransmissionNetwork
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--solver", default="native_gmres")
+    parser.add_argument("--solver", default="native_lu")
     args = parser.parse_args()
     source = cases.case39()
     network = TransmissionNetwork.from_pandapower(

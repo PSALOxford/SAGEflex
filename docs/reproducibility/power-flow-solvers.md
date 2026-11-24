@@ -1,58 +1,45 @@
 # Power-flow solver performance
 
-SAGEflex defaults to portable JAX-native solvers. SpineAX/cuDSS is an optional
-CUDA 13 alternative; sparsax KLU is an included CPU sparse-direct backend
-(`sparsax_klu` setting).
-Use {doc}`../how-to/solve-power-flow` for the executable CPU workflow and
-{doc}`network-coverage` for current CPU measurements. Solver choice is part of the
-experiment configuration and run provenance; SAGEflex never switches methods
-automatically.
+## Default: JAX native direct
 
-For the current standalone comparisons with OpenDSS and pandapower, see
-{doc}`network-coverage`. The historical native-versus-cuDSS measurements below
-have a different boundary and are not replacements for those comparisons.
+SAGEflex defaults to `native_lu` for forward power flow and implicit gradients
+on CPU and GPU backends with FP64 support. Distribution uses sparse Y
+(`implicit_zbus`), and transmission uses direct Newton and adjoint solves.
+The selected backend is recorded in run provenance; hardware does not change it.
 
-The all-options matrix there also tests `native_bicgstab`. It can be faster
-than cuDSS for forward-only transmission solves on the smaller measured
-cases, although cuDSS was faster for valid derivatives and passed the
-case300 derivative check. The recommendation is not a claim that cuDSS wins
-every forward-only comparison.
+SpineAX/cuDSS (`spineax_cudss`) is an optional CUDA 13 direct backend.
+sparsax KLU (`sparsax_klu`) is an included CPU direct backend.
+See {doc}`../how-to/solve-power-flow` for examples of all three.
 
-```{tip}
-**Recommended for transmission Newton--Raphson on compatible NVIDIA GPUs.**
+## Indirect solvers: prototype limitations
 
-On Linux with CUDA 13 and a Turing-or-newer NVIDIA GPU, start with
-`transmission_linear_solver="spineax_cudss"`. In the retained RTX PRO 5000
-campaign, cuDSS was **6.00x--8.04x faster for every measured transmission
-forward solve**. Where both adjoints were valid, it was **7.39x--52.76x
-faster for the gradient**. The native case300 adjoint failed its residual
-check at the measured points, while the cuDSS adjoint remained finite.
+`native_gmres` and `native_bicgstab` are optional Krylov prototypes.
+They offer iterative linear solves, but the current implementation is not
+a fast alternative to native direct. In the paper's forward transmission
+table, GMRES is slower in all 39 network/batch pairs where both native GPU
+methods fully converge. Native direct is 2.28–146.79 times faster on those
+measured workloads. The paper's joint forward/reverse table does not include
+Krylov timings, so these ratios do not establish backward speedups.
 
-Use `native_gmres` when portability across CPU, TPU, CUDA 12, or non-NVIDIA
-hardware matters. cuDSS carries one factor per parallel environment, so check
-the exact training batch against available GPU memory.
-```
+Better preconditioning is needed before recommending the indirect path for
+performance. This is a development direction, not a measured improvement
+or a claim that direct methods are faster for every possible system.
+Do not confuse Krylov linear solves with the nonlinear Z-bus iteration:
+the explicit-Z distribution forward path applies a stored dense inverse.
 
-Select the recommended transmission path in the environment parameters:
+Native Krylov adjoints default to a relative tolerance of `1e-2` and
+diagonal regularization of `1e-5`. These approximate gradients need their
+own accuracy checks. The defaults do not regularize native direct adjoints.
 
-```python
-from sageflex.envs.trans_distnet_env import EnvironmentParameters
-
-environment_parameters = EnvironmentParameters(
-    transmission_linear_solver="spineax_cudss",
-)
-```
-
-Install the optional solver on a compatible machine:
-
-```bash
-uv sync --dev --extra cuda13-spineax
-```
+The retained measurements below predate the current native direct backend.
+They compare cuDSS with earlier native paths, not with today's defaults.
 
 ## Skipped environment-gradient rows
 
-GradMA/GradMAP report `invalid_environment_gradient_fraction` when a rollout
-row has a failed forward solve or non-finite action gradients. The training
+GradMA/GradMAP report `rejected_environment_gradient_fraction` when a rollout
+row has a failed forward solve or non-finite action gradients. Separately,
+`invalid_environment_gradient_fraction` reports raw NaN/Inf adjoint components
+before clearing; those rollouts are not necessarily rejected. The training
 shell warns once per call about partial rejection; later fractions remain in
 the saved metrics. If **all rows in a training chunk are rejected** (allowing
 for float32 reduction roundoff), it emits
@@ -70,8 +57,8 @@ linear solve fails. On supported NVIDIA hardware, consider
 `transmission_linear_solver="spineax_cudss"`; distribution requires both
 `distribution_power_flow="implicit_zbus"` and
 `distribution_linear_solver="spineax_cudss"`, with
-`distribution_derivative="implicit"`. Keep the CUDA 13 extra above and measure
-memory at your intended batch size.
+`distribution_derivative="implicit"`. Install the `cuda13-spineax` extra as
+described in {doc}`../installation` and measure memory at your intended batch size.
 
 For a complete opt-in coupled-network recipe, download
 {download}`conf/trans_distnet/gradmap_cudss.py
@@ -87,14 +74,6 @@ operation. The combined metric alone does not identify the failure cause.
 Retained solver benchmarks support the direct-solve option; they do not prove
 that it eliminates every rejected row in a training run.
 
-```{caution}
-Do not transfer the transmission recommendation blindly to distribution
-feeders. At 300 parallel solves, sparse-Y cuDSS was faster on EULV and IEEE123,
-but the default dense-Z path remained faster on IEEE13. Sparse Y greatly
-reduced stored matrix size, but cuDSS increased total process GPU memory in
-all three measurements.
-```
-
 Memory scopes matter: `static_matrix_bytes` in the benchmark is the retained
 device-side Z or sparse-Y storage, **not** total GPU memory. New measurements
 also report `host_dense_impedance_bytes` for CPU `Z`/`Znet`. Implicit-Zbus now
@@ -103,7 +82,7 @@ It still constructs dense Y and a temporary Z for that setup, so this is not
 a claim of entirely sparse build-time or peak CPU memory. Historical JSON is
 unchanged; its old `retains_dense_z` flag did not inspect host Znet.
 
-## Retained measurements
+## Historical measurements
 
 The tables use the benchmark record beside the raw JSON as their source.
 

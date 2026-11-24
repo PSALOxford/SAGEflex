@@ -116,7 +116,7 @@ the former compound derivative field as follows:
 |---|---|
 | `"forward"` | `distribution_derivative="implicit"` |
 | `"implicit_bicgstab"` | `distribution_derivative="implicit"` |
-| `"unrolled"` | `distribution_power_flow="explicit_zbus"`, `distribution_derivative="unrolled"` |
+| `"unrolled"` | `distribution_power_flow="explicit_zbus"`, `distribution_linear_solver="native_bicgstab"`, `distribution_derivative="unrolled"` |
 
 The first mapping preserves Z-bus forward values while attaching the default
 implicit VJP; solver reports and convergence semantics are unchanged.

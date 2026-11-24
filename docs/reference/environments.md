@@ -134,8 +134,8 @@ Limitation
 | `v_min`, `v_max` | `0.95`, `1.05` | pu | Inclusive feeder-voltage operating band. |
 | `line_amp_limit` | `300.0` | A | Telemetry/customization reference only; it does not activate a built-in constraint. |
 | `feeder_base_load_scale` | `0.2` | dimensionless | Multiplier on the feeder's fixed base injections. |
-| `distribution_power_flow` | `"explicit_zbus"` | — | `explicit_zbus` stores dense Z; `implicit_zbus` retains sparse Y and solves for each fixed-point update. |
-| `distribution_linear_solver` | `"native_bicgstab"` | — | Linear solver used by sparse-Y forward updates and implicit adjoints. With `explicit_zbus + unrolled`, no iterative solve occurs and this field does not affect the numerical path. cuDSS requires `implicit_zbus`. |
+| `distribution_power_flow` | `"implicit_zbus"` | — | `explicit_zbus` stores dense Z; `implicit_zbus` retains sparse Y and solves for each fixed-point update. |
+| `distribution_linear_solver` | `"native_lu"` | — | Linear solver used by sparse-Y forward updates and implicit adjoints. With `explicit_zbus + unrolled`, no iterative solve occurs and this field does not affect the numerical path. cuDSS requires `implicit_zbus`. |
 | `distribution_derivative` | `"implicit"` | — | Reverse mode: converged-root `implicit` VJP, or the fixed-step `unrolled` trace with `explicit_zbus`. `implicit_zbus + unrolled` is unsupported. |
 | `capacity_scale` | `None` | dimensionless | `None` selects the named feeder's registered device-capacity scale; otherwise a positive explicit multiplier. |
 | `solver_failure_penalty` | `0.0` | normalized reward penalty | Optional dimensionless penalty subtracted from reward when the feeder solve fails; it is not physical/economic cost. Failure remains visible through status, termination, telemetry, and evaluation solver KPIs. |
@@ -174,7 +174,7 @@ These additional `environment_parameters` fields control the transmission constr
 | `transmission_line_mva_limit` | `None` | MVA | Positive value activates the line-flow constraint; `None` disables it. |
 | `transmission_line_constraint` | `"mva"` | — | Static `"mva"` or `"current"`; selects `transmission_lineflow` or `transmission_current`. These modes are mutually exclusive. |
 | `transmission_line_current_limits_A` | `None` | A | Current mode: tuple `(N_line,)` applies the same ampere limit at both ends, or `(N_line, 2)` specifies from/to separately, in case branch order. Experiment configs require finite positive values. `None` derives limits from case `RATE_A` at each end's base kV; zero ratings are unrated. Requires positive base kV and at least one rated end. |
-| `transmission_linear_solver` | `"native_gmres"` | — | `native_gmres`, `native_bicgstab`, or optional `spineax_cudss` for Newton and the converged-root adjoint. |
+| `transmission_linear_solver` | `"native_lu"` | — | `native_lu` for direct Newton and adjoint solves; CPU `sparsax_klu` and optional `spineax_cudss` are direct alternatives. `native_gmres` and `native_bicgstab` are slower Krylov prototypes requiring better preconditioning. |
 
 The constructor also accepts static network-build arguments through
 `environment_options`:

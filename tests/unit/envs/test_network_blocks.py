@@ -68,7 +68,9 @@ assert warnings.filters == before_filters
 
 
 def test_standalone_distribution_loads_support_jit_vmap_and_grad():
-    network = DistributionNetwork.create(distribution_linear_solver="native_gmres")
+    network = DistributionNetwork.create()
+    assert network.distribution_power_flow == "implicit_zbus"
+    assert network.distribution_linear_solver == "native_lu"
     assert network.meter_to_bus.shape == (0,)
     nominal = jax.jit(network.solve_pf)()
     wye_kVA = network.feeder.base_sw / 1000.0
@@ -104,6 +106,7 @@ def test_standalone_distribution_loads_support_jit_vmap_and_grad():
 def test_standalone_transmission_preserves_case_bus_types_and_warm_start():
     case = load_transmission_case("case14")
     network = TransmissionNetwork.create()
+    assert network.transmission_linear_solver == "native_lu"
     np.testing.assert_array_equal(network.bus_ids, case.bus[:, 0])
     np.testing.assert_array_equal(network.slack_idx, case.slack_idx)
     np.testing.assert_array_equal(network.pv_idx, case.pv_idx)
@@ -803,7 +806,10 @@ def test_sparse_y_build_preserves_sensitivity_without_retaining_impedance(networ
         feeder_base_load_scale=0.2,
         distribution_derivative="implicit",
     )
-    explicit = DistributionNetwork.create(**options)
+    explicit = DistributionNetwork.create(
+        **options, distribution_power_flow="explicit_zbus",
+        distribution_linear_solver="native_bicgstab",
+    )
     implicit = DistributionNetwork.create(
         **options, distribution_power_flow="implicit_zbus"
     )
@@ -859,6 +865,8 @@ def test_unrolled_derivative_reports_fixed_step_failure_status() -> None:
         i_limit=300.0,
         feeder_base_load_scale=0.2,
         meter_to_bus=[0],
+        distribution_power_flow="explicit_zbus",
+        distribution_linear_solver="native_bicgstab",
         distribution_derivative="unrolled",
     )
     result = network.solve_pf(
