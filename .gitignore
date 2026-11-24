@@ -245,16 +245,13 @@ benchmarks/numerics/power_flow/results/**
 /tmp/
 /temp/
 
-# Local agent workflow notes/templates
+# Local AI instructions, workflow files and session notes
 SESSION_NOTES.md
-/.agent/tasks/*.toml
-!/.agent/tasks/TEMPLATE.toml
-/.agent/evidence/*.json
-!/.agent/evidence/TEMPLATE.json
+AGENTS.md
+/.agent/
 PROGRESS.md
 README.zh-CN.md
 _codex_templates/
-!AGENTS.md
 
 docs/tutorials/outputs/
 

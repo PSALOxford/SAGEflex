@@ -23,8 +23,8 @@ orphan: true
 | `runs/`, `sweeps/` | Generated authoritative experiment artifacts; never implementation source. |
 
 `src/sageflex/api.py` and the CLI provide the main public entry points. Use the
-extension table below to find the files for your change. The detailed ownership
-map is in `.agent/architecture.toml`.
+extension table below to find the implementation, documentation and tests for
+your change.
 
 ## First source reading
 

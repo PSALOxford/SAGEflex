@@ -18,8 +18,8 @@ Exercise the public environment, learner, CLI, or artifact boundary rather
 than calling a private helper directly. A small bug fix normally needs one
 regression case; do not create a test for every branch.
 
-Run the narrow owner tests from `.agent/architecture.toml`, then the integration
-path affected by the change. For example:
+Use the extension table in {doc}`../contributing` to identify the relevant
+tests, then exercise the integration path affected by the change. For example:
 
 ```shell
 uv run pytest tests/unit/envs/test_distnet_env.py -q
