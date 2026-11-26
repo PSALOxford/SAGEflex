@@ -95,7 +95,9 @@ def naive_batch(profiles, reset_keys, step_keys, *, env, parallel_envs):
     return jnp.mean(costs, dtype=jnp.float32), costs, records
 
 
-def measure_paired_training(runtime, bundle, output, *, parallel_envs=1):
+def measure_paired_training(
+    runtime, bundle, output, *, parallel_envs=1, update_indices=None
+):
     """Read recorded IDs and keys, never infer training order from a seed."""
     provider = runtime.episode_provider
     positions = {
@@ -122,6 +124,8 @@ def measure_paired_training(runtime, bundle, output, *, parallel_envs=1):
         raise ValueError(
             "Training requires record_episode_batches=True for paired replay."
         )
+    if update_indices is not None:
+        paths = [path for path in paths if int(path.stem) in update_indices]
     with (output / "updates.jsonl").open("w") as stream:
         for path in paths:
             recorded = json.loads(path.read_text())

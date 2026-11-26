@@ -13,8 +13,8 @@ import numpy as np
 import sageflex
 from benchmarks.case_study_4.config import fleet_sample_arrays
 
-PAPER_RECORDS = Path(__file__).parent / "published"
-FLEET_RECORD = PAPER_RECORDS / "training/fleet-sampling.npz"
+PAPER_RECORDS = Path(__file__).parent / "published/isambard-20261124"
+FLEET_RECORD = Path(__file__).parent / "published/training/fleet-sampling.npz"
 
 
 def plot_paper(output, records=PAPER_RECORDS, fleet=FLEET_RECORD):

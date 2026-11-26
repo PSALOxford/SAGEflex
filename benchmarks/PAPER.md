@@ -84,12 +84,14 @@ Use `--help` to list the available stages and case selections.
 ## CS4 local and remote
 
 CS4 uses the same `run.py` and `config.py` locally and remotely. The paper
-configuration uses 120 feeders, 1,020,000 agents, 400 updates, four concurrent
-environments and an episode batch of 16 across two compatible GPUs. The default
-command runs training, the paired naive baseline, held-out evaluation and plots:
+configuration uses 120 feeders, 1,020,000 agents, 400 updates, 16 concurrent
+environments and an episode batch of 16 on four GH200 GPUs. Its explicit
+configuration uses native direct LU for training and evaluation. Inside an
+allocated four-GPU node, this command runs training, the paired naive baseline,
+held-out evaluation and plots:
 
 ```bash
-python benchmarks/case_study_4/run.py --devices 0 1 --output benchmarks/case_study_4/results/experiment
+python benchmarks/case_study_4/run.py --config benchmarks/case_study_4/config_isambard_gh200x4.py --output benchmarks/case_study_4/results/experiment
 ```
 
 Inside an existing remote allocation, use `bash benchmarks/case_study_4/remote.sh <output>`.
@@ -99,7 +101,7 @@ a job or allocate hardware. Extra arguments are passed to `run.py`.
 Select individual stages when needed:
 
 ```bash
-python -m benchmarks.case_study_4.run --stage train --devices 0 1 --output benchmarks/case_study_4/results/experiment
+python -m benchmarks.case_study_4.run --stage train --config benchmarks/case_study_4/config_isambard_gh200x4.py --output benchmarks/case_study_4/results/experiment
 python -m benchmarks.case_study_4.run --stage baseline --run <saved-run> --output benchmarks/case_study_4/results/experiment
 python -m benchmarks.case_study_4.run --stage evaluate --run <saved-run> --output benchmarks/case_study_4/results/experiment
 python -m benchmarks.case_study_4.run --stage plot --run <saved-run> --output benchmarks/case_study_4/results/experiment
@@ -120,18 +122,22 @@ they do not yet have a general resume flag.
 
 The new CS4 learning curve uses exact recorded episode IDs and keys for the
 naive baseline. It displays each update without smoothing. Its time coordinate
-sums the native runner's measured learner intervals, excluding construction,
-compilation, data reading and artifact writes. Missing paired observations
+sums the native runner's recorded update intervals, including data reads,
+episode/key records and state transfers but excluding later checkpoint
+and metric publication, construction and compilation. Missing paired observations
 remain gaps, not interpolated values. The held-out table uses all 31 test days;
-dispatch displays days 8, 17 and 25. Training uses cuDSS and evaluation uses
-native LU, matching the published replay's solver choice.
+dispatch displays days 8, 17 and 25. Training and evaluation use native LU. The selected training job is 8814715
+and postprocessing job is 8817088. Four single-GPU workers replay disjoint
+recorded update batches; the held-out evaluator uses one GPU. These workers
+change neither the physical networks nor the recorded episode/key pairing.
 
 ## Saved results
 
-CS4's selected paper records are in `case_study_4/published`, including the
-sampled fleet and recorded training batches under `published/training`.
-Their numerical contents are unchanged; historical paths inside those records
-still identify the original runs. The old `multi_gpu` directory is ignored and
+CS4's selected paper records are in `case_study_4/published/isambard-20261124`,
+including the current scores, actual training batches and matched naive costs.
+The byte-identical sampled fleet is shared at `published/training/fleet-sampling.npz`.
+Earlier ARC records in the parent `published` directory are preserved unchanged;
+they are historical measurements and are no longer the default plot input. The old `multi_gpu` directory is ignored and
 retains local experiments only. Its results and running remote jobs are not
 deleted or modified by this source reorganization.
 
@@ -143,7 +149,7 @@ separate and ignored until selected for publication.
 The environment, CS1, CS2 and CS3 notebooks read their new run directories.
 Set the directory variables at the top of each notebook to select another run;
 they do not silently substitute published measurements. CS4's notebook redraws the
-original ARC measurements without loading the full million-agent policy or
+selected GH200 measurements without loading the full million-agent policy or
 dataset. Its topology uses the archived fleet samples.
 
 Large checkpoints, raw profile banks, caches and console logs are not tracked.
