@@ -1,7 +1,7 @@
 {
-  "description": "README exports of paper Figures 11 and 12, using completed CS4 independent-fleet ARC job 9432180, attempt-02.",
+  "description": "README gallery of the completed CS4 independent-fleet experiment on four GH200 GPUs: Isambard training job 8814715 and postprocessing job 8817088.",
   "training": {
-    "source_revision": "c78a65a5",
+    "source_revision": "36219fcc533fb98692c0c432349686deb4f7a04d",
     "algorithm": "GradMAP with primal-dual updates",
     "seed": 42,
     "feeders": 120,
@@ -11,15 +11,14 @@
     "agents": 1020000,
     "policy_parameters": 165240000,
     "parameter_sharing": false,
-    "gpu": "2 x NVIDIA H100 NVL, 94 GB each",
-    "cpu": "Intel Xeon Gold 5418Y",
-    "python": "3.12.12",
+    "gpu": "4 x NVIDIA GH200 120GB",
+    "cpu": "NVIDIA Grace",
+    "python": "3.12.16",
     "jax": "0.11.1",
     "jaxlib": "0.11.1",
-    "spineax": "0.0.5",
     "power_flow": "implicit_zbus",
-    "linear_solver": "spineax_cudss",
-    "global_parallel_environments": 4,
+    "linear_solver": "native_lu",
+    "global_parallel_environments": 16,
     "episode_batch_size": 16,
     "fresh_updates": 400,
     "proximal_updates_per_fresh_update": 80,
@@ -27,42 +26,68 @@
     "training_days": 365,
     "steps_per_episode": 96,
     "dt_hours": 0.25,
-    "recorded_training_workflow_seconds": 35190.353103081,
-    "training_plot_time": "Cumulative measured data-read and learner-update time, excluding initialization, compilation and checkpoint writes.",
+    "recorded_training_workflow_seconds": 8081.214569315955,
+    "training_plot_time": "Cumulative recorded update intervals, including data reads, episode/key records and state transfers; excluding later checkpoint and metric publication, setup, and compilation/warmup.",
     "training_plot_smoothing": "None; each fresh batch is shown.",
     "cost_difference": "GradMAP minus naive, with matching episode IDs and physical random keys.",
-    "policy_sha256": "4d9574895f56380fd5869dfefa01d490bee425f773d2486b3782a8c1f0af6a95",
-    "dataset_sha256": "48d75871d0b1e3b1ea70719851d73be03b9d5f7fbb0e91a8fd9c17959f2af8f0"
+    "policy_sha256": "3db8c729ee22bf18add62816b785fd0f0669a94e5266c791058fb443d625a774",
+    "gpu_count": 4,
+    "plotted_update_seconds": 7973.437553014839,
+    "compilation_and_warmup_seconds": 348.35933152999496,
+    "environment_steps": 614400,
+    "dataset_fingerprint": "78a6feb24f1dff45b5404b1d273a6f35be0887b082e73901ee5c0552f60c8b91",
+    "checkpoint_environment_step": true,
+    "allocator": "cuda_async",
+    "training_job_id": 8814715
   },
   "evaluation": {
-    "source_revision": "eecbddeecb3a0ae0db7923494375c397aad8c563",
-    "gpu": "NVIDIA RTX PRO 5000 Blackwell",
-    "cpu": "AMD EPYC 7453",
+    "source_revision": "36219fcc533fb98692c0c432349686deb4f7a04d",
+    "gpu": "NVIDIA GH200",
+    "cpu": "NVIDIA Grace",
     "linear_solver": "native_lu",
     "held_out_days": 31,
     "reset": "Nominal independent reset for each day; deterministic actions.",
     "naive_controller": "Zero normalized commands with full device dynamics, not an optimized controller.",
-    "daily_cost_GBP": {"naive": 886417.5479474837, "gradmap": 773672.2983712843},
-    "aggregate_normalized_violation": {"naive": 0.36718382414865997, "gradmap": 0.04462680904287063},
-    "cost_reduction_percent": 12.71920325102579,
-    "aggregate_violation_reduction_percent": 87.846194165459,
+    "daily_cost_GBP": {
+      "naive": 886417.5490950308,
+      "gradmap": 774701.610658584
+    },
+    "aggregate_normalized_violation": {
+      "naive": 0.3671838237336957,
+      "gradmap": 0.04269384754036584
+    },
+    "cost_reduction_percent": 12.6030828868969,
+    "aggregate_violation_reduction_percent": 88.37262298043662,
     "metric_definition": "Mean episode sums over 96 steps; the aggregate follows the public evaluator's ordered sum of normalized constraint magnitudes, not violation frequencies.",
-    "scope": "One training seed and repeated network geometry. Device capacities, six battery-curve coefficients and placements are independently sampled per feeder; household source assignments and weather remain shared. Some device and terminal violations remain. Training and evaluation used different solvers and source revisions; this is not a solver timing comparison."
+    "scope": "One training seed and repeated network geometry. Device capacities, six battery-curve coefficients and placements are independently sampled per distribution network; household source assignments and weather remain shared. Some device and terminal violations remain. Training and evaluation use the same source revision and native LU solver.",
+    "gpu_count": 1,
+    "evaluation_job_id": 8817088
   },
   "sources": {
-    "metrics": "benchmarks/multi_gpu/arc_independent180_paper/paper_metrics.json",
-    "metrics_sha256": "70133d32934af6fb1fb570f0847a554cd5262ff0acedb5191c19b26a3717c657",
-    "topology_pdf": "sageflex-paper/figures/cs4-arc/ieee8500_120_concentric.pdf",
-    "topology_pdf_sha256": "4c74611d250b447746d0a26511cf14071d8ca26c03fa381b3358058df7fb2909",
-    "training_pdf": "sageflex-paper/figures/cs4-arc/arc_gradmap_training.pdf",
-    "training_pdf_sha256": "aed261b69fc3b382b09518084daf7428afc7c0963f1967e040de6f142331f467"
+    "metrics": "benchmarks/case_study_4/published/isambard-20261124/paper_metrics.json",
+    "metrics_sha256": "971e2ce294063bf38016fd9a837541189a7f2766fabf4d36b8814906611a82e8",
+    "plot_data": "benchmarks/case_study_4/published/isambard-20261124/paper_data.npz",
+    "plot_data_sha256": "dbffdd1d1d49f074bece525f1db13be929e48d45442c24972b4548a1713e5350",
+    "sampled_fleet": "benchmarks/case_study_4/published/training/fleet-sampling.npz",
+    "sampled_fleet_sha256": "69f66d5fbee23ca5d078ee61e829f11655fd4ef7d6f50790668158534aaf8a7b",
+    "configuration": "benchmarks/case_study_4/config_isambard_gh200x4.py",
+    "plot_entry": "benchmarks/case_study_4/run.py"
   },
   "exports": {
-    "million_agents_topology.png": {"sha256": "4862096c9fee34c838f5912ca9ca244cabcfae98222adbf9165549af253e3977", "width": 1681, "height": 2200},
-    "million_agents_training.png": {"sha256": "5a89c143c9e3974ee0ec8e5203f0e8605c68748fce23d455a454b272a4daa3f7", "width": 1800, "height": 1506}
+    "million_agents_topology.png": {
+      "sha256": "4862096c9fee34c838f5912ca9ca244cabcfae98222adbf9165549af253e3977",
+      "width": 1681,
+      "height": 2200
+    },
+    "million_agents_training.png": {
+      "sha256": "aa18013045674aa419ae7b19f5f2117782037a646525c7935a82e7c9683ab822",
+      "width": 1800,
+      "height": 1506
+    }
   },
   "export_commands": [
-    "pdftoppm -singlefile -scale-to 2200 -png sageflex-paper/figures/cs4-arc/ieee8500_120_concentric.pdf docs/_static/gallery/million_agents_topology",
-    "pdftoppm -singlefile -scale-to 1800 -png sageflex-paper/figures/cs4-arc/arc_gradmap_training.pdf docs/_static/gallery/million_agents_training"
+    "JAX_PLATFORMS=cpu MPLBACKEND=Agg uv run python benchmarks/case_study_4/run.py --stage plot --output benchmarks/case_study_4/results/readme-gallery",
+    "pdftoppm -singlefile -scale-to 2200 -png benchmarks/case_study_4/results/readme-gallery/ieee8500_120_concentric.pdf docs/_static/gallery/million_agents_topology",
+    "pdftoppm -singlefile -scale-to 1800 -png benchmarks/case_study_4/results/readme-gallery/arc_gradmap_training.pdf docs/_static/gallery/million_agents_training"
   ]
 }

@@ -22,32 +22,33 @@ transmission-distribution studies.
 
 ## Train a million agents on a million-node network
 
-**1,020,000 no-parameter-sharing agents · 1,024,206-node network with exact AC power flow · 2 H100 GPUs · 9 hours**
+**1,020,000 agents without parameter sharing · 1,024,206-node network with exact AC power flow · 4 GH200 GPUs · 2.24 hours**
 
-SAGEflex trained GradMAP across **120 connected IEEE8500 feeders**, with a
-separate policy for every battery, heat pump and generator: **165.24 million
+SAGEflex trained GradMAP across **120 connected IEEE8500 distribution networks**,
+with a separate policy for every battery, heat pump and generator: **0.17 B
 trainable parameters**. The run completed **400 fresh updates and 6,400
-episodes** on two NVIDIA H100 NVL GPUs (94 GB each).
+episodes (614,400 environment steps)** on four NVIDIA GH200 GPUs.
 
-Four complete environments run in parallel; gradient accumulation gives an
-effective batch of 16 episodes. Each environment retains all agents and the
+Sixteen complete environments run in parallel, with 16 episodes per update.
+Each environment retains all agents and the
 full network. GPUs partition environments, not agents or network nodes.
 
-![120 IEEE8500 feeders connected to a shared high-voltage bus, with a zoomed view of one feeder and its device placements](docs/_static/gallery/million_agents_topology.png)
+![120 IEEE8500 distribution networks connected to a shared high-voltage bus, with a zoomed view of one network and its device placements](docs/_static/gallery/million_agents_topology.png)
 
-*Paper Figure 11. The feeders share one high-voltage bus. Rings are a drawing
+*CS4 network topology. The distribution networks share one high-voltage bus. Rings are a drawing
 layout, not electrical connections. Network geometry repeats; device capacities,
-battery curves and placements are sampled independently for each feeder.*
+battery curves and placements are sampled independently for each distribution network.*
 
-![Million-agent GradMAP training: cost relative to the naive controller, voltage violations and terminal-state violations against episodes and wall time](docs/_static/gallery/million_agents_training.png)
+![Million-agent GradMAP training: GradMAP minus naive cost, voltage violations and terminal-state violations against environment steps and wall time](docs/_static/gallery/million_agents_training.png)
 
-*Paper Figure 12. Raw training batches, without smoothing. Negative cost
+*CS4 training. Raw batches, without smoothing. Negative cost
 differences favor GradMAP over the matched naive controller. The time axis
-includes data reads and learner updates, but excludes initialization,
-compilation and checkpoint writes.*
+sums recorded update intervals (2.21 hours), including data reads and learner
+updates. The full training loop takes 2.24 hours. Both exclude setup and
+348.36 seconds of compilation/warmup; the plotted intervals also exclude checkpoint writes.*
 
-On all 31 held-out days, mean daily cost was **12.72% lower** and aggregate
-normalized constraint violation **87.85% lower** than the naive controller.
+Across all 31 held-out days, mean daily cost was **12.60% lower** and aggregate
+normalized constraint violation **88.37% lower** than the naive controller.
 This is one training seed on repeated network geometry; some device and
 terminal violations remain.
 [Measurement details and figure sources](docs/_static/gallery/million_agents.json)
@@ -58,7 +59,7 @@ terminal violations remain.
 | HEMS · 3 agents | IEEE13 · 10 agents |
 | --- | --- |
 | ![Trained HEMS dispatch](docs/_static/gallery/hems.gif) | ![Trained IEEE13 dispatch](docs/_static/gallery/ieee13.gif) |
-| **IEEE123 · 60 agents** | **Case30 + 3 IEEE13 feeders · 9 agents** |
+| **IEEE123 · 60 agents** | **Case30 + 3 IEEE13 distribution networks · 9 agents** |
 | ![Trained IEEE123 dispatch](docs/_static/gallery/ieee123.gif) | ![Trained transmission-distribution dispatch](docs/_static/gallery/transdistnet.gif) |
 
 ## Prerequisites
