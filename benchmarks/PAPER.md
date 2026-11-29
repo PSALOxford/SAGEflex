@@ -71,9 +71,16 @@ Do not overlap timing experiments on the same CPU or GPU. Each experiment
 retains its source identity, settings, failures and raw measurements.
 The Linux CPU lists above match the original machine allocations; select available
 CPUs on another host and report that allocation. The worker comparisons use
-100 logical CPUs. CS1 uses the A6000 (GPU1); CS2 uses Blackwell (GPU0).
+100 logical CPUs. CS1 JIT measurements use the A6000 (GPU1); its latest GPU
+worker comparison uses Blackwell (GPU0), B100/E100 and native LU. The CPU
+worker measurements remain historical. CS2 uses Blackwell (GPU0).
 The notebooks describe the measured quantities and read completed outputs without
 training or shell calls. Set their input directory to inspect a new run.
+
+The current CS3 figures use `case_study_3/results/formal-20261128`, with
+24 tuning trials in `tune-20261128` and three derivative checks in
+`surrogate-20261128`. All 36 formal runs use the A6000 and logical CPUs
+72–79; each completes 300 updates and a 31-day held-out test.
 
 Each `run.py` runs the complete study by default. Use `--stage` for the
 environment illustration, CS2 or CS4, `--study` for CS1, or `--phase` for CS3
@@ -126,17 +133,17 @@ sums the native runner's recorded update intervals, including data reads,
 episode/key records and state transfers but excluding later checkpoint
 and metric publication, construction and compilation. Missing paired observations
 remain gaps, not interpolated values. The held-out table uses all 31 test days;
-dispatch displays days 8, 17 and 25. Training and evaluation use native LU. The selected training job is 8814715
-and postprocessing job is 8817088. Four single-GPU workers replay disjoint
+dispatch displays days 8, 17 and 25. Training and evaluation use native LU. The selected training job is 8946996
+and postprocessing job is 8947017, completed on 29 November 2026. Four single-GPU workers replay disjoint
 recorded update batches; the held-out evaluator uses one GPU. These workers
 change neither the physical networks nor the recorded episode/key pairing.
 
 ## Saved results
 
-CS4's selected paper records are in `case_study_4/published/isambard-20261124`,
+CS4's selected paper records are in `case_study_4/published/isambard-20261128-repeat`,
 including the current scores, actual training batches and matched naive costs.
 The byte-identical sampled fleet is shared at `published/training/fleet-sampling.npz`.
-Earlier ARC records in the parent `published` directory are preserved unchanged;
+Earlier ARC records and the preceding GH200 records are preserved unchanged;
 they are historical measurements and are no longer the default plot input. The old `multi_gpu` directory is ignored and
 retains local experiments only. Its results and running remote jobs are not
 deleted or modified by this source reorganization.

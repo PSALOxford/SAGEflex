@@ -1152,10 +1152,23 @@ def record_training_chunk(
         config = run.runtime.config
         completed = len(rows)
         run.completed_updates += completed
-        run.sample_count += (
-            completed
-            * run.learner.steps_per_environment_per_update
-            * (run.learner.episode_batch_size or config.num_parallel_envs)
+        steps = run.learner.steps_per_environment_per_update
+        collected_steps = completed * steps
+        if run.learner.rollout_episode_length is not None:
+            horizon = run.learner.rollout_episode_length
+            rollouts_per_episode = (horizon + steps - 1) // steps
+            before_episodes, before_fragments = divmod(
+                run.completed_updates - completed, rollouts_per_episode
+            )
+            after_episodes, after_fragments = divmod(
+                run.completed_updates, rollouts_per_episode
+            )
+            collected_steps = (
+                (after_episodes - before_episodes) * horizon
+                + (after_fragments - before_fragments) * steps
+            )
+        run.sample_count += collected_steps * (
+            run.learner.episode_batch_size or config.num_parallel_envs
         )
         run.chunk_count += 1
         mean_metrics = jnp.mean(jnp.stack(rows), axis=0)

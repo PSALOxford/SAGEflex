@@ -1,7 +1,11 @@
 {
-  "description": "README gallery of the completed CS4 independent-fleet experiment on four GH200 GPUs: Isambard training job 8814715 and postprocessing job 8817088.",
+  "description": "README gallery of the completed CS4 independent-fleet experiment on four GH200 GPUs: Isambard training job 8946996 completed on 28 November 2026 and postprocessing job 8947017 completed on 29 November 2026.",
   "training": {
-    "source_revision": "36219fcc533fb98692c0c432349686deb4f7a04d",
+    "source_revision": null,
+    "source_base_commit": "01cffc3",
+    "source_archive_sha256": "04cdaa761c5e1a2d71ae61091d12141d98054c77798600a641cc3bc0ec6ecf2c",
+    "source_package_sha256": "07e8851d356313178017dda3486ab24fe2204b9833657ec19295620cfd565843",
+    "source_scope": "Captured working tree includes uncommitted rollout-continuation and training changes; the executed archive is not a clean checkout of the base commit.",
     "algorithm": "GradMAP with primal-dual updates",
     "seed": 42,
     "feeders": 120,
@@ -26,22 +30,23 @@
     "training_days": 365,
     "steps_per_episode": 96,
     "dt_hours": 0.25,
-    "recorded_training_workflow_seconds": 8081.214569315955,
+    "recorded_training_workflow_seconds": 8119.592827146,
     "training_plot_time": "Cumulative recorded update intervals, including data reads, episode/key records and state transfers; excluding later checkpoint and metric publication, setup, and compilation/warmup.",
     "training_plot_smoothing": "None; each fresh batch is shown.",
     "cost_difference": "GradMAP minus naive, with matching episode IDs and physical random keys.",
-    "policy_sha256": "3db8c729ee22bf18add62816b785fd0f0669a94e5266c791058fb443d625a774",
+    "policy_sha256": "4de5d231b3c3c57c73e9577854870507123eea597e271d25b5cdb8ee9a3b932f",
     "gpu_count": 4,
-    "plotted_update_seconds": 7973.437553014839,
-    "compilation_and_warmup_seconds": 348.35933152999496,
+    "plotted_update_seconds": 8021.528299077327,
+    "compilation_and_warmup_seconds": 343.7529286509962,
     "environment_steps": 614400,
     "dataset_fingerprint": "78a6feb24f1dff45b5404b1d273a6f35be0887b082e73901ee5c0552f60c8b91",
     "checkpoint_environment_step": true,
     "allocator": "cuda_async",
-    "training_job_id": 8814715
+    "training_job_id": 8946996
   },
   "evaluation": {
-    "source_revision": "36219fcc533fb98692c0c432349686deb4f7a04d",
+    "source_revision": null,
+    "source_package_sha256": "07e8851d356313178017dda3486ab24fe2204b9833657ec19295620cfd565843",
     "gpu": "NVIDIA GH200",
     "cpu": "NVIDIA Grace",
     "linear_solver": "native_lu",
@@ -49,25 +54,25 @@
     "reset": "Nominal independent reset for each day; deterministic actions.",
     "naive_controller": "Zero normalized commands with full device dynamics, not an optimized controller.",
     "daily_cost_GBP": {
-      "naive": 886417.5490950308,
-      "gradmap": 774701.610658584
+      "gradmap": 774490.0812672031,
+      "naive": 886417.5490950308
     },
     "aggregate_normalized_violation": {
-      "naive": 0.3671838237336957,
-      "gradmap": 0.04269384754036584
+      "gradmap": 0.04522306981618662,
+      "naive": 0.3671838237336957
     },
-    "cost_reduction_percent": 12.6030828868969,
-    "aggregate_violation_reduction_percent": 88.37262298043662,
+    "cost_reduction_percent": 12.62694628982669,
+    "aggregate_violation_reduction_percent": 87.68380661317336,
     "metric_definition": "Mean episode sums over 96 steps; the aggregate follows the public evaluator's ordered sum of normalized constraint magnitudes, not violation frequencies.",
-    "scope": "One training seed and repeated network geometry. Device capacities, six battery-curve coefficients and placements are independently sampled per distribution network; household source assignments and weather remain shared. Some device and terminal violations remain. Training and evaluation use the same source revision and native LU solver.",
+    "scope": "One training seed and repeated network geometry. Device capacities, six battery-curve coefficients and placements are independently sampled per distribution network; household source assignments and weather remain shared. Some network, device and terminal violations remain. Training and evaluation use the same captured source package and native LU solver.",
     "gpu_count": 1,
-    "evaluation_job_id": 8817088
+    "evaluation_job_id": 8947017
   },
   "sources": {
-    "metrics": "benchmarks/case_study_4/published/isambard-20261124/paper_metrics.json",
-    "metrics_sha256": "971e2ce294063bf38016fd9a837541189a7f2766fabf4d36b8814906611a82e8",
-    "plot_data": "benchmarks/case_study_4/published/isambard-20261124/paper_data.npz",
-    "plot_data_sha256": "dbffdd1d1d49f074bece525f1db13be929e48d45442c24972b4548a1713e5350",
+    "metrics": "benchmarks/case_study_4/published/isambard-20261128-repeat/paper_metrics.json",
+    "metrics_sha256": "fd29ec6f1e46e9ca5219531abaa13b715320c1eb21f5796b29fa316c133caa2b",
+    "plot_data": "benchmarks/case_study_4/published/isambard-20261128-repeat/paper_data.npz",
+    "plot_data_sha256": "91742741680061b1d88cf065ebfeb23253a835f097fd0c947255e003061eb65d",
     "sampled_fleet": "benchmarks/case_study_4/published/training/fleet-sampling.npz",
     "sampled_fleet_sha256": "69f66d5fbee23ca5d078ee61e829f11655fd4ef7d6f50790668158534aaf8a7b",
     "configuration": "benchmarks/case_study_4/config_isambard_gh200x4.py",
@@ -80,7 +85,7 @@
       "height": 2200
     },
     "million_agents_training.png": {
-      "sha256": "aa18013045674aa419ae7b19f5f2117782037a646525c7935a82e7c9683ab822",
+      "sha256": "5005a250ab295344848174791ca3b378f200adac7a23f4ba93f43e3770752a4a",
       "width": 1800,
       "height": 1506
     }

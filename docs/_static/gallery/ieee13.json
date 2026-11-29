@@ -1,20 +1,21 @@
 {
-  "run": "20261016T135605.143842Z_gallery_ieee13",
+  "run": "20261128T140037.472412Z_gallery_ieee13",
   "episode_index": 0,
   "evaluation_seed": 1001,
   "deterministic": true,
   "display_frame_stride": 2,
-  "gif_sha256": "5ee673486db91621c065e1797ae4df20003a98104534837c37cc50dce624694f",
+  "show_device_history": true,
+  "gif_sha256": "4a5f648a8afe9c8c9c11bae0f1ee0f7e4c44e19b629312c9468825710ba7dc3c",
   "selection": {
     "constraint_mode": "soft",
     "direction": "maximize",
-    "economic_cost_mean": -105.36552209200732,
+    "economic_cost_mean": -106.139313450367,
     "metric": "episode_return_mean",
-    "normalized_constraint_violation": 0.01699534587881881,
+    "normalized_constraint_violation": 0.014391268966005026,
     "policy": "policies/validation_00000500.msgpack",
     "rule": "maximize_episode_return",
     "schema_version": "1.0.0",
-    "score": 0.01232092381176068,
+    "score": 0.012547851572105527,
     "seed_aggregation": "mean",
     "split": "validation",
     "step": 500,
@@ -35,17 +36,17 @@
         },
         "soc_end": {
           "applicable_events": 30,
-          "frequency": 0.8333333333333334,
-          "mean_episode_magnitude": 42.98755391438802,
-          "mean_episode_normalized_magnitude": 0.023881975561380386,
-          "violation_events": 25
+          "frequency": 0.8,
+          "mean_episode_magnitude": 35.166035970052086,
+          "mean_episode_normalized_magnitude": 0.019536687371631462,
+          "violation_events": 24
         },
         "soc_step": {
           "applicable_events": 2880,
-          "frequency": 0.021875,
-          "mean_episode_magnitude": 110.0053202311198,
-          "mean_episode_normalized_magnitude": 0.0007161805163680887,
-          "violation_events": 63
+          "frequency": 0.02361111111111111,
+          "mean_episode_magnitude": 117.1312764485677,
+          "mean_episode_normalized_magnitude": 0.0007625734603304105,
+          "violation_events": 68
         },
         "temp_end": {
           "applicable_events": 0,
@@ -62,12 +63,12 @@
           "violation_events": 0
         }
       },
-      "economic_cost_mean": 238.81159244850278,
-      "economic_cost_median": 367.15488339588046,
-      "economic_cost_std": 249.67160895159984,
-      "economic_cost_total": 716.4347773455083,
+      "economic_cost_mean": 236.46960378065705,
+      "economic_cost_median": 362.0254366658628,
+      "economic_cost_std": 248.50057266637305,
+      "economic_cost_total": 709.4088113419712,
       "episode_count": 3,
-      "episode_return_mean": -0.031081358453434405,
+      "episode_return_mean": -0.030573665829391434,
       "global_constraints": {
         "voltage": {
           "applicable_events": 288,
@@ -77,7 +78,7 @@
           "violation_events": 0
         }
       },
-      "normalized_constraint_violation_mean": 0.024598156077748474,
+      "normalized_constraint_violation_mean": 0.020299260831961874,
       "solvers": {
         "network": {
           "failure_count": 0,
@@ -85,8 +86,8 @@
           "finite_residual_count": 288,
           "nonfinite_residual_count": 0,
           "observation_count": 288,
-          "residual_max": 0.000986543484032154,
-          "residual_mean": 0.0002475235253456276
+          "residual_max": 0.0009962432086467743,
+          "residual_mean": 0.00024099240249202895
         }
       },
       "step_count": 288,
@@ -95,7 +96,7 @@
     },
     "constraint_mode": "soft",
     "deterministic": true,
-    "evaluation_id": "82fc0419e4db9e1f61a393f9a0e208953ec0318c087e1afcfff2394efe351b29",
+    "evaluation_id": "6f3a724b0c4be779fed204cdb5f8ac39df2ccf460143acb61aa14989bc437478",
     "evaluation_seeds": [
       1001
     ],
@@ -115,17 +116,17 @@
             },
             "soc_end": {
               "applicable_events": 30,
-              "frequency": 0.8333333333333334,
-              "mean_episode_magnitude": 42.98755391438802,
-              "mean_episode_normalized_magnitude": 0.023881975561380386,
-              "violation_events": 25
+              "frequency": 0.8,
+              "mean_episode_magnitude": 35.166035970052086,
+              "mean_episode_normalized_magnitude": 0.019536687371631462,
+              "violation_events": 24
             },
             "soc_step": {
               "applicable_events": 2880,
-              "frequency": 0.021875,
-              "mean_episode_magnitude": 110.0053202311198,
-              "mean_episode_normalized_magnitude": 0.0007161805163680887,
-              "violation_events": 63
+              "frequency": 0.02361111111111111,
+              "mean_episode_magnitude": 117.1312764485677,
+              "mean_episode_normalized_magnitude": 0.0007625734603304105,
+              "violation_events": 68
             },
             "temp_end": {
               "applicable_events": 0,
@@ -142,12 +143,12 @@
               "violation_events": 0
             }
           },
-          "economic_cost_mean": 238.81159244850278,
-          "economic_cost_median": 367.15488339588046,
-          "economic_cost_std": 249.67160895159984,
-          "economic_cost_total": 716.4347773455083,
+          "economic_cost_mean": 236.46960378065705,
+          "economic_cost_median": 362.0254366658628,
+          "economic_cost_std": 248.50057266637305,
+          "economic_cost_total": 709.4088113419712,
           "episode_count": 3,
-          "episode_return_mean": -0.031081358453434405,
+          "episode_return_mean": -0.030573665829391434,
           "global_constraints": {
             "voltage": {
               "applicable_events": 288,
@@ -157,7 +158,7 @@
               "violation_events": 0
             }
           },
-          "normalized_constraint_violation_mean": 0.024598156077748474,
+          "normalized_constraint_violation_mean": 0.020299260831961874,
           "solvers": {
             "network": {
               "failure_count": 0,
@@ -165,8 +166,8 @@
               "finite_residual_count": 288,
               "nonfinite_residual_count": 0,
               "observation_count": 288,
-              "residual_max": 0.000986543484032154,
-              "residual_mean": 0.0002475235253456276
+              "residual_max": 0.0009962432086467743,
+              "residual_mean": 0.00024099240249202895
             }
           },
           "step_count": 288,
@@ -185,9 +186,9 @@
               },
               "soc_end": {
                 "applicable_events": 10,
-                "cumulative_magnitude": 63.866790771484375,
+                "cumulative_magnitude": 47.228271484375,
                 "frequency": 0.9,
-                "normalized_cumulative_magnitude": 0.03548155352473259,
+                "normalized_cumulative_magnitude": 0.026237929239869118,
                 "violation_events": 9
               },
               "soc_step": {
@@ -212,9 +213,9 @@
                 "violation_events": 0
               }
             },
-            "economic_cost": 367.15488339588046,
+            "economic_cost": 362.0254366658628,
             "episode_index": 0,
-            "episode_return": -0.047668440753227515,
+            "episode_return": -0.04656508031428075,
             "evaluation_seed": 1001,
             "global_constraints": {
               "voltage": {
@@ -226,7 +227,7 @@
               }
             },
             "manifest_step": 1,
-            "normalized_constraint_violation": 0.03548155352473259,
+            "normalized_constraint_violation": 0.026237929239869118,
             "solvers": {
               "network": {
                 "failure_count": 0,
@@ -234,8 +235,8 @@
                 "finite_residual_count": 96,
                 "nonfinite_residual_count": 0,
                 "observation_count": 96,
-                "residual_max": 0.000986543484032154,
-                "residual_mean": 0.00032474215811006957
+                "residual_max": 0.0009962432086467743,
+                "residual_mean": 0.0003186293511584874
               }
             },
             "source_block_id": 292,
@@ -256,10 +257,10 @@
               },
               "soc_end": {
                 "applicable_events": 10,
-                "cumulative_magnitude": 25.6937255859375,
-                "frequency": 0.6,
-                "normalized_cumulative_magnitude": 0.014274291694164276,
-                "violation_events": 6
+                "cumulative_magnitude": 22.87408447265625,
+                "frequency": 0.5,
+                "normalized_cumulative_magnitude": 0.012707824818789959,
+                "violation_events": 5
               },
               "soc_step": {
                 "applicable_events": 960,
@@ -283,9 +284,9 @@
                 "violation_events": 0
               }
             },
-            "economic_cost": 459.50810635089874,
+            "economic_cost": 457.95494832098484,
             "episode_index": 1,
-            "episode_return": -0.05815223152421822,
+            "episode_return": -0.05787976324245392,
             "evaluation_seed": 1001,
             "global_constraints": {
               "voltage": {
@@ -297,7 +298,7 @@
               }
             },
             "manifest_step": 1,
-            "normalized_constraint_violation": 0.014274291694164276,
+            "normalized_constraint_violation": 0.012707824818789959,
             "solvers": {
               "network": {
                 "failure_count": 0,
@@ -305,8 +306,8 @@
                 "finite_residual_count": 96,
                 "nonfinite_residual_count": 0,
                 "observation_count": 96,
-                "residual_max": 0.0009063305915333331,
-                "residual_mean": 0.0002108996654991794
+                "residual_max": 0.0009899323340505362,
+                "residual_mean": 0.00018088868746938638
               }
             },
             "source_block_id": 293,
@@ -327,17 +328,17 @@
               },
               "soc_end": {
                 "applicable_events": 10,
-                "cumulative_magnitude": 39.40214538574219,
+                "cumulative_magnitude": 35.395751953125,
                 "frequency": 1.0,
-                "normalized_cumulative_magnitude": 0.021890081465244293,
+                "normalized_cumulative_magnitude": 0.019664308056235313,
                 "violation_events": 10
               },
               "soc_step": {
                 "applicable_events": 960,
-                "cumulative_magnitude": 330.0159606933594,
-                "frequency": 0.065625,
-                "normalized_cumulative_magnitude": 0.002148541549104266,
-                "violation_events": 63
+                "cumulative_magnitude": 351.3938293457031,
+                "frequency": 0.07083333333333333,
+                "normalized_cumulative_magnitude": 0.0022877203809912317,
+                "violation_events": 68
               },
               "temp_end": {
                 "applicable_events": 0,
@@ -354,9 +355,9 @@
                 "violation_events": 0
               }
             },
-            "economic_cost": -110.22821240127087,
+            "economic_cost": -110.57157364487648,
             "episode_index": 2,
-            "episode_return": 0.012576596917142524,
+            "episode_return": 0.012723846068560363,
             "evaluation_seed": 1001,
             "global_constraints": {
               "voltage": {
@@ -368,7 +369,7 @@
               }
             },
             "manifest_step": 1,
-            "normalized_constraint_violation": 0.02403862301434856,
+            "normalized_constraint_violation": 0.021952028437226545,
             "solvers": {
               "network": {
                 "failure_count": 0,
@@ -376,8 +377,8 @@
                 "finite_residual_count": 96,
                 "nonfinite_residual_count": 0,
                 "observation_count": 96,
-                "residual_max": 0.000930248701479286,
-                "residual_mean": 0.00020692875242763384
+                "residual_max": 0.000989048625342548,
+                "residual_mean": 0.00022345916884821312
               }
             },
             "source_block_id": 294,
@@ -389,7 +390,7 @@
           }
         ],
         "seed": 1001,
-        "wall_time_seconds": 2.448935461230576
+        "wall_time_seconds": 2.9808809123933315
       }
     ],
     "protocol": {
@@ -428,20 +429,21 @@
       ],
       "information_set": "current_observation",
       "mode": "independent",
+      "nominal_reset": false,
       "requested_max_episodes": 3,
       "schema_version": "1.0.0",
       "selected_policy": "policies/validation_00000500.msgpack",
-      "selected_policy_sha256": "f7e6ecf17b3c87aa99d4aba6e43255bbd356580982065f818e4be805002d6504"
+      "selected_policy_sha256": "f17c94863bc9cee766ee328d3a603b85b158c41591fa331d5d5a5c08ab2c8bf0"
     },
-    "protocol_id": "753e6440eee5ce67fa5dae13b577debcdef163b48e12efb72e77ccce3a269514",
+    "protocol_id": "bf57a837e75d8e7db4ca15239d65587a8ad4aae2ddd8bf412074aef920aeabc5",
     "run_identity": {
       "algorithm": "gradmap",
-      "config_fingerprint": "6a9e8674b2722dd6279d2323ad0a281ef70da3930753c5c3c50e50b7b4152329",
-      "dataset_fingerprint": "2f63893bc3587c79ccd8ae1279bb5ec352bf379d0ff2ccab748d0b6d4492443b",
-      "environment_fingerprint": "37dbc4d1ce8a6743a64972c9ff568607b32aad2cc540542691ab2a0436fdc5e9",
+      "config_fingerprint": "bf5107fed2572e10c25b1e6fd183dd12113b6b16671fce440f4deda9fff3eb58",
+      "dataset_fingerprint": "590a91e55bfad6c5e84f212662f9c4c482c0d06b44d9cb0a924477c45db01347",
+      "environment_fingerprint": "e44e87f5f98aa0463b923cf52062d43a69966bf49158ad6d4c639aff10414991",
       "normalization_fingerprint": "a7adb16d670559f5ef3fa816f86269a71dac67d0213560f847efc489dec7d967",
       "shape_fingerprint": "3884012b9bd725023dc4ba773db400e050d1550ec4f35a4071f48d4a140e06ef",
-      "source_fingerprint": "ab6fc529b4ae82c89ab5e9c42b8ea6311a83004aee40d45f10c1cfa7c996c5ff"
+      "source_fingerprint": "26fec476dd56c4eaa1a23b55d8f72d832a14befcdc5c6c11ad7cfa255da432a7"
     },
     "runtime": {
       "accelerator_driver": {
@@ -450,12 +452,16 @@
         "version": "610.43.02"
       },
       "accelerator_packages": {
-        "jax-cuda13-pjrt": "0.11.0",
-        "jax-cuda13-plugin": "0.11.0",
+        "jax-cuda13-pjrt": "0.11.1",
+        "jax-cuda13-plugin": "0.11.1",
         "spineax": "0.0.5"
       },
       "compile_environment": {
-        "CUDA_VISIBLE_DEVICES": "1",
+        "CUDA_VISIBLE_DEVICES": "0",
+        "JAX_PLATFORMS": "cuda",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "PYTHONPATH": "~/JAX/src:~/JAX",
         "XLA_PYTHON_CLIENT_PREALLOCATE": "false"
       },
       "forbidden_environment_variables": [],
@@ -466,19 +472,19 @@
         "devices": [
           {
             "id": 0,
-            "kind": "NVIDIA RTX A6000",
+            "kind": "NVIDIA RTX PRO 5000 Blackwell",
             "platform": "gpu",
             "process_index": 0
           }
         ],
         "enable_x64": true,
-        "platform_version": "PJRT C API\ncuda 13000"
+        "platform_version": "PJRT C API\ncuda 13030"
       },
       "packages": {
         "flax": "0.12.8",
         "grain": "0.2.18",
-        "jax": "0.11.0",
-        "jaxlib": "0.11.0",
+        "jax": "0.11.1",
+        "jaxlib": "0.11.1",
         "numpy": "2.4.4",
         "optax": "0.2.8",
         "sageflex": "0.1.0"
@@ -488,13 +494,13 @@
       "uncaptured_numerical_environment_variables": []
     },
     "schema_version": "1.1.0",
-    "wall_time_seconds": 2.449081632308662
+    "wall_time_seconds": 2.9810526110231876
   },
   "runtime": {
     "algorithm": "gradmap",
     "checkpoint_format_version": "1.0.0",
     "details": {
-      "compile_seconds": 6.484159179031849,
+      "compile_seconds": 9.754841363057494,
       "completed_updates": 500,
       "data_assignments": [
         {
@@ -936,26 +942,26 @@
       ],
       "data_storage": "memory",
       "end_to_end_time_scope": "single_run",
-      "end_to_end_training_seconds": 183.59976538270712,
-      "environment_steps_per_second": 37469.33399947129,
+      "end_to_end_training_seconds": 171.22498340904713,
+      "environment_steps_per_second": 41462.85662663214,
       "episode_batch_bytes": 1179648,
       "host_compact_bytes": 3363840,
       "last_evaluation": {
         "deterministic": true,
         "episode_count": 3,
-        "evaluation_id": "82fc0419e4db9e1f61a393f9a0e208953ec0318c087e1afcfff2394efe351b29",
+        "evaluation_id": "6f3a724b0c4be779fed204cdb5f8ac39df2ccf460143acb61aa14989bc437478",
         "evaluation_seeds": [
           1001
         ],
         "mode": "independent",
-        "report": "evaluations/82fc0419e4db9e1f61a393f9a0e208953ec0318c087e1afcfff2394efe351b29.json",
+        "report": "evaluations/6f3a724b0c4be779fed204cdb5f8ac39df2ccf460143acb61aa14989bc437478.json",
         "status": "completed"
       },
-      "learner_seconds": 163.97409145534039,
+      "learner_seconds": 148.1808177214116,
       "learner_time_allocation": "equal_share_of_seed_batch",
-      "profile_cache_hit": true,
+      "profile_cache_hit": false,
       "resumed": false,
-      "runner_seconds": 0.1907279323786497,
+      "runner_seconds": 0.039965903386473656,
       "sample_count": 6144000,
       "seed_batch_sizes": [
         1
@@ -963,12 +969,12 @@
       "selection": {
         "constraint_mode": "soft",
         "direction": "maximize",
-        "economic_cost_mean": -105.36552209200732,
+        "economic_cost_mean": -106.139313450367,
         "metric": "episode_return_mean",
-        "normalized_constraint_violation": 0.01699534587881881,
+        "normalized_constraint_violation": 0.014391268966005026,
         "rule": "maximize_episode_return",
         "schema_version": "1.0.0",
-        "score": 0.01232092381176068,
+        "score": 0.012547851572105527,
         "seed_aggregation": "mean",
         "split": "validation",
         "step": 500,
@@ -979,8 +985,8 @@
       },
       "source_config_path": "conf/gallery/ieee13.py",
       "status": "completed",
-      "steady_seconds": 163.97409145534039,
-      "validation_seconds_including_compile": 19.434945994988084
+      "steady_seconds": 148.1808177214116,
+      "validation_seconds_including_compile": 23.004199784249067
     },
     "environment": {
       "action_cardinalities": [
@@ -1081,10 +1087,12 @@
       "environment_parameters": {
         "capacity_scale": 1.0,
         "distribution_derivative": "implicit",
-        "distribution_linear_solver": "spineax_cudss",
+        "distribution_linear_solver": "native_lu",
         "distribution_power_flow": "implicit_zbus",
         "feeder_base_load_scale": 0.20000000298023224,
         "line_amp_limit": 300.0,
+        "native_adjoint_regularization": 1e-05,
+        "native_adjoint_tolerance": 0.01,
         "solver_failure_penalty": 0.0,
         "v_max": 1.0499999523162842,
         "v_min": 0.949999988079071
@@ -1253,7 +1261,7 @@
         "num_devices": 30
       },
       "network_name": "ieee13",
-      "network_type": "sageflex.envs.networks.distribution:DistributionNetwork",
+      "network_type": "sageflex.networks.distribution:DistributionNetwork",
       "numerical_precision": {
         "network": {
           "boundary_input_dtype": "float32",
@@ -1330,12 +1338,12 @@
     },
     "identity": {
       "algorithm": "gradmap",
-      "config_fingerprint": "6a9e8674b2722dd6279d2323ad0a281ef70da3930753c5c3c50e50b7b4152329",
-      "dataset_fingerprint": "2f63893bc3587c79ccd8ae1279bb5ec352bf379d0ff2ccab748d0b6d4492443b",
-      "environment_fingerprint": "37dbc4d1ce8a6743a64972c9ff568607b32aad2cc540542691ab2a0436fdc5e9",
+      "config_fingerprint": "bf5107fed2572e10c25b1e6fd183dd12113b6b16671fce440f4deda9fff3eb58",
+      "dataset_fingerprint": "590a91e55bfad6c5e84f212662f9c4c482c0d06b44d9cb0a924477c45db01347",
+      "environment_fingerprint": "e44e87f5f98aa0463b923cf52062d43a69966bf49158ad6d4c639aff10414991",
       "normalization_fingerprint": "a7adb16d670559f5ef3fa816f86269a71dac67d0213560f847efc489dec7d967",
       "shape_fingerprint": "3884012b9bd725023dc4ba773db400e050d1550ec4f35a4071f48d4a140e06ef",
-      "source_fingerprint": "ab6fc529b4ae82c89ab5e9c42b8ea6311a83004aee40d45f10c1cfa7c996c5ff"
+      "source_fingerprint": "26fec476dd56c4eaa1a23b55d8f72d832a14befcdc5c6c11ad7cfa255da432a7"
     },
     "normalization": {
       "parameters": {
@@ -1644,12 +1652,16 @@
         "version": "610.43.02"
       },
       "accelerator_packages": {
-        "jax-cuda13-pjrt": "0.11.0",
-        "jax-cuda13-plugin": "0.11.0",
+        "jax-cuda13-pjrt": "0.11.1",
+        "jax-cuda13-plugin": "0.11.1",
         "spineax": "0.0.5"
       },
       "compile_environment": {
-        "CUDA_VISIBLE_DEVICES": "1",
+        "CUDA_VISIBLE_DEVICES": "0",
+        "JAX_PLATFORMS": "cuda",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "PYTHONPATH": "~/JAX/src:~/JAX",
         "XLA_PYTHON_CLIENT_PREALLOCATE": "false"
       },
       "forbidden_environment_variables": [],
@@ -1660,13 +1672,13 @@
         "devices": [
           {
             "id": 0,
-            "kind": "NVIDIA RTX A6000",
+            "kind": "NVIDIA RTX PRO 5000 Blackwell",
             "platform": "gpu",
             "process_index": 0
           }
         ],
         "enable_x64": true,
-        "platform_version": "PJRT C API\ncuda 13000"
+        "platform_version": "PJRT C API\ncuda 13030"
       },
       "lockfile": {
         "installed_deviations": {},
@@ -1678,25 +1690,25 @@
             "0.2.18"
           ],
           "jax": [
-            "0.11.0"
+            "0.11.1"
           ],
           "jax-cuda12-pjrt": [
-            "0.11.0"
+            "0.11.1"
           ],
           "jax-cuda12-plugin": [
-            "0.11.0"
+            "0.11.1"
           ],
           "jax-cuda13-pjrt": [
-            "0.11.0"
+            "0.11.1"
           ],
           "jax-cuda13-plugin": [
-            "0.11.0"
+            "0.11.1"
           ],
           "jaxlib": [
-            "0.11.0"
+            "0.11.1"
           ],
           "libtpu": [
-            "0.0.44.1"
+            "0.0.46.3"
           ],
           "numpy": [
             "2.4.4"
@@ -1707,18 +1719,21 @@
           "sageflex": [
             "0.1.0"
           ],
+          "sparsax": [
+            "0.12.0"
+          ],
           "spineax": [
             "0.0.5"
           ]
         },
         "path": "uv.lock",
-        "sha256": "fbda85bb5b8f3cdd652858b87a60f518918e491bd227a640f86f7c1efcc386d1"
+        "sha256": "d45eafa6f132a16f097dc93ff1cea2def06ad9b981ef05a0272a88111815a1b9"
       },
       "packages": {
         "flax": "0.12.8",
         "grain": "0.2.18",
-        "jax": "0.11.0",
-        "jaxlib": "0.11.0",
+        "jax": "0.11.1",
+        "jaxlib": "0.11.1",
         "numpy": "2.4.4",
         "optax": "0.2.8",
         "sageflex": "0.1.0"
@@ -1727,7 +1742,7 @@
       "python": "3.12.12",
       "uncaptured_numerical_environment_variables": []
     },
-    "schema_version": "1.0.0",
+    "schema_version": "1.1.0",
     "seeds": {
       "evaluation_action": 12345,
       "evaluation_environment": 12345,
@@ -2092,6 +2107,244 @@
       "local_cache_key": "85573a808670ad3887c2ff13cef1f6c2d28e1eb23f88a77e28cca3fb9c59edc2",
       "local_path": "~/JAX/data/policy_gallery",
       "portable": true,
+      "profile_mapping": {
+        "groups": [
+          {
+            "arrays": {
+              "owner_indices": {
+                "dtype": "int32",
+                "sha256": "10b4796eac59c7d81c33711f219ba227247a4e338adad078159ba01e87590841",
+                "shape": [
+                  10
+                ]
+              },
+              "scales": {
+                "dtype": "float32",
+                "sha256": "00e1a993efd5074e1fc9c7ff6fc46a151ee4ed93935d05ee2ab229ded34975c1",
+                "shape": [
+                  10
+                ]
+              },
+              "source_rows": {
+                "dtype": "int32",
+                "sha256": "2c34ce1df23b838c5abf2a7f6437cca3d3067ed509ff25f11df6b11b582b51eb",
+                "shape": [
+                  10
+                ]
+              },
+              "target_indices": {
+                "dtype": "int32",
+                "sha256": "10b4796eac59c7d81c33711f219ba227247a4e338adad078159ba01e87590841",
+                "shape": [
+                  10
+                ]
+              }
+            },
+            "assignment_mode": "shared",
+            "group": "agent",
+            "net_demand_sign": 0.0,
+            "net_demand_signal": null,
+            "schema": {
+              "group": "agent",
+              "scale_parameter": null,
+              "signals": [
+                {
+                  "maximum": null,
+                  "minimum": null,
+                  "name": "import_price",
+                  "unit": "GBP_per_kWh"
+                },
+                {
+                  "maximum": null,
+                  "minimum": null,
+                  "name": "export_price",
+                  "unit": "GBP_per_kWh"
+                }
+              ]
+            },
+            "source_ids": [
+              "octopus_agile_2025"
+            ],
+            "target_kind": "agent"
+          },
+          {
+            "arrays": {
+              "owner_indices": {
+                "dtype": "int32",
+                "sha256": "10b4796eac59c7d81c33711f219ba227247a4e338adad078159ba01e87590841",
+                "shape": [
+                  10
+                ]
+              },
+              "scales": {
+                "dtype": "float32",
+                "sha256": "129b4d7a8dc34aae0f112d26a9c5c97d863f927004933b7627f3bd036cd4c32e",
+                "shape": [
+                  10
+                ]
+              },
+              "source_rows": {
+                "dtype": "int32",
+                "sha256": "094bb17b2782d2afc16d28333c566cfaf123f52d1f45417c8d35baea53896e72",
+                "shape": [
+                  10
+                ]
+              },
+              "target_indices": {
+                "dtype": "int32",
+                "sha256": "2b686168354b53cb96f262e18122edb5b71e2e7130f87b3f1fd469ba17b30d74",
+                "shape": [
+                  10
+                ]
+              }
+            },
+            "assignment_mode": "sample_with_replacement",
+            "group": "demand",
+            "net_demand_sign": 1.0,
+            "net_demand_signal": "demand",
+            "schema": {
+              "group": "demand",
+              "scale_parameter": "peak_power_kW",
+              "signals": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "name": "demand",
+                  "unit": "unitless"
+                }
+              ]
+            },
+            "source_ids": [
+              "clnr_home_00",
+              "clnr_home_01",
+              "clnr_home_02",
+              "clnr_home_03",
+              "clnr_home_04",
+              "clnr_home_05",
+              "clnr_home_06",
+              "clnr_home_07",
+              "clnr_home_08",
+              "clnr_home_09",
+              "clnr_home_10",
+              "clnr_home_11",
+              "clnr_home_12",
+              "clnr_home_13",
+              "clnr_home_14",
+              "clnr_home_15",
+              "clnr_home_16",
+              "clnr_home_17",
+              "clnr_home_18",
+              "clnr_home_19"
+            ],
+            "target_kind": "device"
+          },
+          {
+            "arrays": {
+              "owner_indices": {
+                "dtype": "int32",
+                "sha256": "10b4796eac59c7d81c33711f219ba227247a4e338adad078159ba01e87590841",
+                "shape": [
+                  10
+                ]
+              },
+              "scales": {
+                "dtype": "float32",
+                "sha256": "17fc02c292bfd1014c084bbe933bc6465aca83831b6a541daacebc199284765c",
+                "shape": [
+                  10
+                ]
+              },
+              "source_rows": {
+                "dtype": "int32",
+                "sha256": "2c34ce1df23b838c5abf2a7f6437cca3d3067ed509ff25f11df6b11b582b51eb",
+                "shape": [
+                  10
+                ]
+              },
+              "target_indices": {
+                "dtype": "int32",
+                "sha256": "b1c83da8bcf0e4865094210e0da73dd3d23edcc2c3960eae9a0cec79284b448b",
+                "shape": [
+                  10
+                ]
+              }
+            },
+            "assignment_mode": "shared",
+            "group": "solar",
+            "net_demand_sign": -1.0,
+            "net_demand_signal": "solar",
+            "schema": {
+              "group": "solar",
+              "scale_parameter": "peak_power_kW",
+              "signals": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "name": "solar",
+                  "unit": "unitless"
+                }
+              ]
+            },
+            "source_ids": [
+              "oxford_pv_2023"
+            ],
+            "target_kind": "device"
+          },
+          {
+            "arrays": {
+              "owner_indices": {
+                "dtype": "int32",
+                "sha256": "52ee959a5cbdb065f5048469055925e3224692b3967f737a8d49c744fd2b4502",
+                "shape": [
+                  14
+                ]
+              },
+              "scales": {
+                "dtype": "float32",
+                "sha256": "6f91366959059ff671babcb62b4cf8b3dfd3c02bb5057674dd18ab30b9452d47",
+                "shape": [
+                  14
+                ]
+              },
+              "source_rows": {
+                "dtype": "int32",
+                "sha256": "d4817aa5497628e7c77e6b606107042bbba3130888c5f47a375e6179be789fbb",
+                "shape": [
+                  14
+                ]
+              },
+              "target_indices": {
+                "dtype": "int32",
+                "sha256": "52ee959a5cbdb065f5048469055925e3224692b3967f737a8d49c744fd2b4502",
+                "shape": [
+                  14
+                ]
+              }
+            },
+            "assignment_mode": "shared",
+            "group": "distribution_demand",
+            "net_demand_sign": 0.0,
+            "net_demand_signal": null,
+            "schema": {
+              "group": "distribution_demand",
+              "scale_parameter": null,
+              "signals": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "name": "demand",
+                  "unit": "unitless"
+                }
+              ]
+            },
+            "source_ids": [
+              "clnr_home_00"
+            ],
+            "target_kind": "network"
+          }
+        ],
+        "sha256": "82d68135c03b036185f4cd103335e5c3328ff14a534765a6cd6fe4379f3b717b"
+      },
       "release_id": "policy_gallery",
       "split_episode_ids": {
         "test": [
@@ -2467,7 +2720,7 @@
         ]
       }
     },
-    "schema_version": "1.0.0"
+    "schema_version": "1.1.0"
   },
   "training_windows": [
     {
@@ -2481,6 +2734,7 @@
         "normalized_constraint_violation_mean": 0.1985912173986435,
         "policy_std_mean": 0.12945547699928284,
         "proximal_coefficient": 50.0,
+        "rejected_environment_gradient_fraction": 0.0,
         "surrogate_loss": -0.16129060089588165,
         "trust_region_rms": 0.0700337141752243,
         "vio_gen_ramp": 0.0,
@@ -2494,22 +2748,23 @@
     {
       "step": 500,
       "metrics": {
-        "cost": -24.11524200439453,
-        "entropy": -3.896745204925537,
-        "environment_gradient_norm": 1712.855224609375,
-        "episode_return_mean": 0.003014405257999897,
+        "cost": -23.81873321533203,
+        "entropy": -3.9285476207733154,
+        "environment_gradient_norm": 1714.0955810546875,
+        "episode_return_mean": 0.0029773416463285685,
         "invalid_environment_gradient_fraction": 0.0,
-        "normalized_constraint_violation_mean": 0.06898674368858337,
-        "policy_std_mean": 0.004950290080159903,
-        "proximal_coefficient": 73.20502471923828,
-        "surrogate_loss": -0.015982046723365784,
-        "trust_region_rms": 0.023168165236711502,
+        "normalized_constraint_violation_mean": 0.06511928141117096,
+        "policy_std_mean": 0.004802814684808254,
+        "proximal_coefficient": 80.52544403076172,
+        "rejected_environment_gradient_fraction": 0.0,
+        "surrogate_loss": -0.012687575072050095,
+        "trust_region_rms": 0.020161781460046768,
         "vio_gen_ramp": 0.0,
-        "vio_soc_end": 0.06124946102499962,
-        "vio_soc_step": 0.004523086361587048,
+        "vio_soc_end": 0.05722877383232117,
+        "vio_soc_step": 0.004717051051557064,
         "vio_temp_end": 0.0,
         "vio_temp_step": 0.0,
-        "vio_voltage": 0.003214192111045122
+        "vio_voltage": 0.00317345280200243
       }
     }
   ],
@@ -2521,8 +2776,8 @@
         "agent/gen_ramp/mean_episode_magnitude": 0.0,
         "agent/gen_ramp/mean_episode_normalized_magnitude": 0.0,
         "agent/soc_end/frequency": 0.3767123287671233,
-        "agent/soc_end/mean_episode_magnitude": 173.37462824991306,
-        "agent/soc_end/mean_episode_normalized_magnitude": 0.09631924155129962,
+        "agent/soc_end/mean_episode_magnitude": 173.37462877247432,
+        "agent/soc_end/mean_episode_normalized_magnitude": 0.09631924175542511,
         "agent/soc_step/frequency": 0.0,
         "agent/soc_step/mean_episode_magnitude": 0.0,
         "agent/soc_step/mean_episode_normalized_magnitude": 0.0,
@@ -2532,18 +2787,18 @@
         "agent/temp_step/frequency": 0.0,
         "agent/temp_step/mean_episode_magnitude": 0.0,
         "agent/temp_step/mean_episode_normalized_magnitude": 0.0,
-        "economic_cost_mean": 134.09866441436407,
-        "economic_cost_median": 128.0107617462054,
-        "economic_cost_std": 227.38342354005283,
-        "episode_return_mean": -0.02209931139742827,
+        "economic_cost_mean": 134.0986643855632,
+        "economic_cost_median": 128.01076371688396,
+        "economic_cost_std": 227.38342374482102,
+        "episode_return_mean": -0.022099311484125583,
         "global/voltage/frequency": 0.1113013698630137,
-        "global/voltage/mean_episode_magnitude": 0.05001742219271725,
-        "global/voltage/mean_episode_normalized_magnitude": 0.010420299773373049,
-        "normalized_constraint_violation_mean": 0.10673954132467267,
+        "global/voltage/mean_episode_magnitude": 0.05001742382572122,
+        "global/voltage/mean_episode_normalized_magnitude": 0.010420300113449315,
+        "normalized_constraint_violation_mean": 0.10673954186887442,
         "solver/network/failure_frequency": 0.0,
         "solver/network/nonfinite_residual_count": 0.0,
-        "solver/network/residual_max": 0.0009984927019104362,
-        "solver/network/residual_mean": 0.0001934682512868237,
+        "solver/network/residual_max": 0.0009984925854951143,
+        "solver/network/residual_mean": 0.00019346831396936271,
         "terminated_count": 0.0,
         "truncated_count": 73.0
       }
@@ -2554,30 +2809,30 @@
         "agent/gen_ramp/frequency": 0.0,
         "agent/gen_ramp/mean_episode_magnitude": 0.0,
         "agent/gen_ramp/mean_episode_normalized_magnitude": 0.0,
-        "agent/soc_end/frequency": 0.6383561643835617,
-        "agent/soc_end/mean_episode_magnitude": 17.828247488361516,
-        "agent/soc_end/mean_episode_normalized_magnitude": 0.00990458235163752,
-        "agent/soc_step/frequency": 0.11449771689497718,
-        "agent/soc_step/mean_episode_magnitude": 877.2228764675251,
-        "agent/soc_step/mean_episode_normalized_magnitude": 0.005711086831723151,
+        "agent/soc_end/frequency": 0.663013698630137,
+        "agent/soc_end/mean_episode_magnitude": 19.15839877193921,
+        "agent/soc_end/mean_episode_normalized_magnitude": 0.010643555238533586,
+        "agent/soc_step/frequency": 0.10901826484018265,
+        "agent/soc_step/mean_episode_magnitude": 839.1111745311789,
+        "agent/soc_step/mean_episode_normalized_magnitude": 0.005462963756744132,
         "agent/temp_end/frequency": 0.0,
         "agent/temp_end/mean_episode_magnitude": 0.0,
         "agent/temp_end/mean_episode_normalized_magnitude": 0.0,
         "agent/temp_step/frequency": 0.0,
         "agent/temp_step/mean_episode_magnitude": 0.0,
         "agent/temp_step/mean_episode_normalized_magnitude": 0.0,
-        "economic_cost_mean": -102.2786594213095,
-        "economic_cost_median": -111.94348822720349,
-        "economic_cost_std": 221.85026127853604,
-        "episode_return_mean": 0.011907203460347114,
-        "global/voltage/frequency": 0.03496004566210046,
-        "global/voltage/mean_episode_magnitude": 0.00929723373831135,
-        "global/voltage/mean_episode_normalized_magnitude": 0.0019369243454380074,
-        "normalized_constraint_violation_mean": 0.017552593522183038,
+        "economic_cost_mean": -101.86290613904815,
+        "economic_cost_median": -111.45341959409416,
+        "economic_cost_std": 223.12257283661242,
+        "episode_return_mean": 0.011843551047766743,
+        "global/voltage/frequency": 0.03125,
+        "global/voltage/mean_episode_magnitude": 0.008062748059834519,
+        "global/voltage/mean_episode_normalized_magnitude": 0.001679739741625594,
+        "normalized_constraint_violation_mean": 0.017786258732997468,
         "solver/network/failure_frequency": 0.0,
         "solver/network/nonfinite_residual_count": 0.0,
-        "solver/network/residual_max": 0.0009995815344154835,
-        "solver/network/residual_mean": 0.00022162570692501373,
+        "solver/network/residual_max": 0.000999397598206997,
+        "solver/network/residual_mean": 0.00022239934575907228,
         "terminated_count": 0.0,
         "truncated_count": 73.0
       }
@@ -2588,48 +2843,33 @@
         "agent/gen_ramp/frequency": 0.0,
         "agent/gen_ramp/mean_episode_magnitude": 0.0,
         "agent/gen_ramp/mean_episode_normalized_magnitude": 0.0,
-        "agent/soc_end/frequency": 0.6315068493150685,
-        "agent/soc_end/mean_episode_magnitude": 20.400013126739083,
-        "agent/soc_end/mean_episode_normalized_magnitude": 0.01133334106221087,
-        "agent/soc_step/frequency": 0.10088470319634703,
-        "agent/soc_step/mean_episode_magnitude": 703.0704502503145,
-        "agent/soc_step/mean_episode_normalized_magnitude": 0.004577281907600991,
+        "agent/soc_end/frequency": 0.5712328767123288,
+        "agent/soc_end/mean_episode_magnitude": 15.487588542781465,
+        "agent/soc_end/mean_episode_normalized_magnitude": 0.008604216269254908,
+        "agent/soc_step/frequency": 0.10358162100456621,
+        "agent/soc_step/mean_episode_magnitude": 739.0964427642422,
+        "agent/soc_step/mean_episode_normalized_magnitude": 0.004811826140311192,
         "agent/temp_end/frequency": 0.0,
         "agent/temp_end/mean_episode_magnitude": 0.0,
         "agent/temp_end/mean_episode_normalized_magnitude": 0.0,
         "agent/temp_step/frequency": 0.0,
         "agent/temp_step/mean_episode_magnitude": 0.0,
         "agent/temp_step/mean_episode_normalized_magnitude": 0.0,
-        "economic_cost_mean": -105.36552209200732,
-        "economic_cost_median": -109.15245701558888,
-        "economic_cost_std": 222.2257043881881,
-        "episode_return_mean": 0.01232092381176068,
-        "global/voltage/frequency": 0.026113013698630137,
-        "global/voltage/mean_episode_magnitude": 0.00520666821362221,
-        "global/voltage/mean_episode_normalized_magnitude": 0.0010847229066771496,
-        "normalized_constraint_violation_mean": 0.01699534587881881,
+        "economic_cost_mean": -106.139313450367,
+        "economic_cost_median": -110.03701198287308,
+        "economic_cost_std": 221.76826255148876,
+        "episode_return_mean": 0.012547851572105527,
+        "global/voltage/frequency": 0.02454337899543379,
+        "global/voltage/mean_episode_magnitude": 0.004681085887020582,
+        "global/voltage/mean_episode_normalized_magnitude": 0.0009752265509227796,
+        "normalized_constraint_violation_mean": 0.014391268966005026,
         "solver/network/failure_frequency": 0.0,
         "solver/network/nonfinite_residual_count": 0.0,
-        "solver/network/residual_max": 0.000999928335659206,
-        "solver/network/residual_mean": 0.0002248342834942106,
+        "solver/network/residual_max": 0.0009995524305850267,
+        "solver/network/residual_mean": 0.00022392428600438396,
         "terminated_count": 0.0,
         "truncated_count": 73.0
       }
     }
-  ],
-  "rendering": {
-    "method": "Recorded verified policy actions, replayed with the original environment RNG stream",
-    "time_step_comparison": "All leaves match the verified trace within rtol=atol=2e-5",
-    "actions_comparison": "Exactly equal",
-    "verified_trace_sha256": "cdc0bf6c8fd8d20c752434ec9f387214a0d173ab0a2db1a979cb32bdadb9ca63",
-    "style": "Original IEEE13 tutorial renderer; HEMS uses ownership and stored energy",
-    "renderer_source_sha256": {
-      "src/sageflex/viz/grid.py": "59634e3d5cc834ac968e97642cdd9f3fba6078f06f6bb88c12bf32b312b0ef66",
-      "src/sageflex/viz/animation.py": "33f44abb2f6e8f2331d515a26233721aba177114cdc647ef2c32266d953c650f",
-      "src/sageflex/viz/rollouts.py": "afe22dd6408c570d7952843a798065c09dbbf948ba9e8ef819760bbd80dec16e"
-    },
-    "static_preview": "Final frame; complete history",
-    "history_display": "Progressive reveal; fixed axes; no scanning cursor"
-  },
-  "show_device_history": true
+  ]
 }

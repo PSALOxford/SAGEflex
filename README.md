@@ -22,7 +22,7 @@ transmission-distribution studies.
 
 ## Train a million agents on a million-node network
 
-**1,020,000 agents without parameter sharing · 1,024,206-node network with exact AC power flow · 4 GH200 GPUs · 2.24 hours**
+**1,020,000 agents without parameter sharing · 1,024,206-node network with exact AC power flow · 4 GH200 GPUs · 2.26 hours**
 
 SAGEflex trained GradMAP across **120 connected IEEE8500 distribution networks**,
 with a separate policy for every battery, heat pump and generator: **0.17 B
@@ -43,14 +43,14 @@ battery curves and placements are sampled independently for each distribution ne
 
 *CS4 training. Raw batches, without smoothing. Negative cost
 differences favor GradMAP over the matched naive controller. The time axis
-sums recorded update intervals (2.21 hours), including data reads and learner
-updates. The full training loop takes 2.24 hours. Both exclude setup and
-348.36 seconds of compilation/warmup; the plotted intervals also exclude checkpoint writes.*
+sums recorded update intervals (2.23 hours), including data reads and learner
+updates. The full training loop takes 2.26 hours. Both exclude setup and
+343.75 seconds of compilation/warmup; the plotted intervals also exclude checkpoint writes.*
 
-Across all 31 held-out days, mean daily cost was **12.60% lower** and aggregate
-normalized constraint violation **88.37% lower** than the naive controller.
-This is one training seed on repeated network geometry; some device and
-terminal violations remain.
+Across all 31 held-out days, mean daily cost was **12.63% lower** and aggregate
+normalized constraint violation **87.68% lower** than the naive controller.
+This is one training seed on repeated network geometry; some network,
+device and terminal violations remain.
 [Measurement details and figure sources](docs/_static/gallery/million_agents.json)
 · [Reproduce the experiment](benchmarks/PAPER.md#cs4-local-and-remote).
 

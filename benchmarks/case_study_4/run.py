@@ -13,7 +13,7 @@ import numpy as np
 import sageflex
 from benchmarks.case_study_4.config import fleet_sample_arrays
 
-PAPER_RECORDS = Path(__file__).parent / "published/isambard-20261124"
+PAPER_RECORDS = Path(__file__).parent / "published/isambard-20261128-repeat"
 FLEET_RECORD = Path(__file__).parent / "published/training/fleet-sampling.npz"
 
 

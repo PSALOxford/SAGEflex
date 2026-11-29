@@ -606,13 +606,17 @@ def test_snapshot_restore_replays_exact_next_batch_after_warmup(
         _ = next(iterator)
         snapshot = iterator.snapshot()
         assert json.loads(json.dumps(asdict(snapshot)))["cursor"] == 2
-        expected = next(iterator)
+        expected = iterator.peek()
+        assert iterator.peek() is expected
+        assert iterator.snapshot() == snapshot
         iterator.close()
 
         restored = provider.restore_batches(snapshot)
-        actual = next(restored)
+        actual = restored.peek()
         _assert_same_tree_and_values(expected.profiles, actual.profiles)
         assert actual.metadata == expected.metadata
+        assert restored.snapshot() == snapshot
+        assert next(restored) is actual
         assert restored.snapshot() == _snapshot_after_batch(
             snapshot,
             split_size=provider.get_split_episode_count("train"),

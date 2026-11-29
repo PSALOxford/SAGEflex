@@ -42,14 +42,22 @@ class _ToyIterator:
     def __init__(self, cursor: int = 0) -> None:
         self.cursor = cursor
         self.closed = False
+        self.pending_batch = None
 
     def __next__(self) -> EpisodeBatchWithMetadata:
+        batch = self.peek()
+        self.pending_batch = None
+        self.cursor = (self.cursor + 1) % 3
+        return batch
+
+    def peek(self) -> EpisodeBatchWithMetadata:
         if self.closed:
             raise RuntimeError("closed")
+        if self.pending_batch is not None:
+            return self.pending_batch
         source_id = self.cursor % 3
-        self.cursor = (self.cursor + 1) % 3
         values = jnp.asarray([[[source_id + 1.0]]], dtype=jnp.float32)
-        return EpisodeBatchWithMetadata(
+        self.pending_batch = EpisodeBatchWithMetadata(
             profiles={"toy": {"value": values}},
             metadata=(
                 EpisodeMetadata(
@@ -60,6 +68,7 @@ class _ToyIterator:
                 ),
             ),
         )
+        return self.pending_batch
 
     def snapshot(self) -> EpisodeScheduleSnapshot:
         return EpisodeScheduleSnapshot(
@@ -221,7 +230,7 @@ def _run_with_recording_shell(
     runtime = SimpleNamespace(
         learner=learner if learner is not None else _learner(total_updates=1),
         episode_provider=_ToyScenarios(),
-        environment=SimpleNamespace(network=SimpleNamespace()),
+        environment=SimpleNamespace(network=SimpleNamespace(), episode_length=1),
         environment_metadata=object(),
         config=config,
         algorithm_definition=SimpleNamespace(
@@ -452,6 +461,7 @@ def _toy_training_run(learner, state, iterator):
         iterator=iterator,
         runtime=SimpleNamespace(
             episode_provider=_ToyScenarios(),
+            environment=SimpleNamespace(episode_length=1),
             config=SimpleNamespace(log_each_update=False, seed=0),
         ),
         completed_updates=0,
@@ -465,9 +475,10 @@ def test_common_chunk_dispatch_retains_only_metric_vectors() -> None:
     calls = []
 
     class RecordingIterator(_ToyIterator):
-        def __next__(self):
-            calls.append("read")
-            return super().__next__()
+        def peek(self):
+            if self.pending_batch is None:
+                calls.append("read")
+            return super().peek()
 
     def update(state, profiles):
         calls.append("update")

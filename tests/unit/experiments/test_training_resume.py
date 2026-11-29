@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from sageflex.algorithms.ippo import IPPOLearnerState
-from sageflex.algorithms import ippo
+from sageflex.algorithms import ippo, mappo, qmix
 from sageflex.algorithm_tools import training
 from sageflex.algorithm_tools.artifacts import RunBundle, read_metrics
 from sageflex.evaluation.runs import run_evaluation
@@ -92,11 +92,16 @@ def _bundle_bytes(run_directory: Path) -> dict[str, bytes]:
 
 
 @pytest.mark.skipif(len(jax.local_devices()) < 2, reason="Requires two local devices.")
+@pytest.mark.parametrize("rollout_steps", (1, 4), ids=("mid-episode", "episode-boundary"))
 def test_saved_checkpoint_can_change_environment_device_count(
-    tmp_path, create_verified_data_package, monkeypatch,
+    tmp_path, create_verified_data_package, monkeypatch, rollout_steps,
 ):
     config_path = _config_file(tmp_path, create_verified_data_package)
-    config_path.write_text(config_path.read_text() + "\nconfig['num_parallel_envs'] = 4\n")
+    config_path.write_text(
+        config_path.read_text()
+        + "\nconfig['num_parallel_envs'] = 4\n"
+        + f"config['steps_per_environment_per_update'] = {rollout_steps}\n"
+    )
     config = load_config(config_path)
     reference = training.run_training(config, output_directory=tmp_path / "reference")
 
@@ -136,10 +141,12 @@ def test_saved_checkpoint_can_change_environment_device_count(
         )
 
 
+@pytest.mark.parametrize("rollout_steps", (3, 4), ids=("short-rollouts", "full-episodes"))
 def test_seed_batch_retains_independent_metrics_and_policy_selection(
     tmp_path,
     create_verified_data_package,
     monkeypatch,
+    rollout_steps,
 ):
     """Batching must not mix seed state, episode schedules, or validation scores."""
     learner_references = []
@@ -152,6 +159,7 @@ def test_seed_batch_retains_independent_metrics_and_policy_selection(
 
     monkeypatch.setattr(training, "build_experiment", record_learner_lifetime)
     base = _validation_config_file(tmp_path, create_verified_data_package)
+    base.write_text(base.read_text() + f"\nconfig['steps_per_environment_per_update'] = {rollout_steps}\n")
     paths = []
     for seed in (3, 7):
         path = tmp_path / f"seed_{seed}.py"
@@ -201,6 +209,58 @@ def test_seed_batch_retains_independent_metrics_and_policy_selection(
     # A completed sweep must not retain learners through a global JIT cache.
     gc.collect()
     assert all(reference() is None for reference in learner_references)
+
+
+@pytest.mark.parametrize("algorithm_module", (ippo, mappo, qmix), ids=("ippo", "mappo", "qmix"))
+def test_short_rollout_training_resumes_current_profile_batch(
+    tmp_path, create_verified_data_package, monkeypatch, algorithm_module,
+):
+    """A checkpoint between fragments must retain both physical state and day."""
+    from sageflex import train
+
+    config_path = _config_file(tmp_path, create_verified_data_package)
+    name = algorithm_module.ALGORITHM_NAME
+    config_path.write_text(
+        config_path.read_text()
+        + f"\nfrom sageflex.algorithms.{name} import {name.upper()}\n"
+        + f"config['algorithm'] = {name.upper()}\n"
+        + "config['steps_per_environment_per_update'] = 3\n"
+        + "config['updates_per_chunk'] = 1\n"
+        + ("\nfor key in ('ppo_epochs', 'num_minibatches', 'gae_lambda', 'clip_epsilon', "
+           "'entropy_coefficient', 'value_loss_coefficient', 'initial_log_std', "
+           "'activation', 'anneal_learning_rate'):\n    config.pop(key)\n"
+           "config.update(replay_capacity=64, replay_batch_size=4, learning_starts=1, "
+           "gradient_steps_per_update=1, mixer_embedding_dim=4, mixer_hypernet_hidden_dim=4)\n"
+           if algorithm_module is qmix else ""),
+    )
+    config = load_config(config_path)
+    reference = train(config)
+    update_chunk = algorithm_module._update_chunk
+    calls = 0
+
+    def stop_after_first_checkpoint(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise KeyboardInterrupt
+        return update_chunk(*args, **kwargs)
+
+    monkeypatch.setattr(algorithm_module, "_update_chunk", stop_after_first_checkpoint)
+    with pytest.raises(KeyboardInterrupt):
+        train(config)
+    checkpoint_run = next(
+        path for path in Path(config.runs_directory).iterdir()
+        if path != reference.run_directory
+    )
+    monkeypatch.setattr(algorithm_module, "_update_chunk", update_chunk)
+    resumed = train(config, resume_from=str(checkpoint_run))
+    assert resumed.completed_updates == reference.completed_updates == 4
+    assert _scientific_metrics(checkpoint_run) == _scientific_metrics(reference.run_directory)
+    rows = [r for r in read_metrics(checkpoint_run / "metrics.jsonl") if r.kind == "train" and r.step > 0]
+    assert [r.sample_count for r in rows] == [3, 4, 7, 8]
+    assert rows[0].episode_ids == rows[1].episode_ids
+    assert rows[2].episode_ids == rows[3].episode_ids
+    assert rows[0].episode_ids != rows[2].episode_ids
 
 
 def test_training_and_saved_run_evaluation_accept_network_array_parameters(

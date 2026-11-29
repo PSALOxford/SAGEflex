@@ -11,7 +11,7 @@ and example files.
 | 1 | Trace devices → meters → network → RL signals | none |
 | 2 | Step one complete HEMS episode | Tutorial 1 |
 | 3 | Inspect a three-phase feeder rollout and animation | Tutorial 2 |
-| 4 | Train, select, evaluate, and plot one policy | Tutorial 2 |
+| 4 | Train, select, evaluate, and plot IPPO, MAPPO and QMIX policies | Tutorial 2 |
 | 5 | Convert a raw time series into a verified package | Tutorial 2 |
 | 6 | Run a readable project-local environment subclass | Tutorials 1–2 |
 | 7 | Differentiate HEMS reward and margins directly | Tutorial 2 |

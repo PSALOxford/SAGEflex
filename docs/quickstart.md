@@ -140,12 +140,14 @@ For the schema and interruption behavior, see
 
 ## Measured example
 
-The commands above were executed on 2026-08-10 with Python 3.12.12, JAX 0.9.2,
-the CPU backend, and an AMD EPYC 7453 host. The first training process took
-13.6 seconds wall time, including a 3.0-second JIT compilation and a new profile
-cache. One-seed, one-episode evaluation took 11.5 seconds in a new process;
-dispatch replay and PNG generation took 14.9 seconds in another new process.
-Runtime depends on core count, cache state, filesystem, and JAX version.
+The Python workflow below was rerun on 2026-11-28 with Python 3.12.12,
+JAX/jaxlib 0.11.1 and the CPU backend on an AMD EPYC 7453 host, restricted
+to eight logical CPUs. Training, one-seed evaluation of one test episode,
+dispatch replay and PNG generation completed in one process in 15.1 seconds.
+Compilation and warm-up took 3.28 seconds. The evaluation cost was
+0.0605 GBP for that one-hour episode. This checks the workflow, not policy
+convergence. The verified dataset already existed; other jobs used separate
+CPU cores. These are single-run timings, not a performance comparison.
 
 ## Python workflow
 

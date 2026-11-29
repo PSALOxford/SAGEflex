@@ -1,9 +1,8 @@
 # Trained-policy animations
 
 Four GradMAP experiments use the same animation tool. The saved animations
-were generated with cuDSS for distribution and transmission. Their recorded
-results remain unchanged. Current gallery configurations use JAX native direct
-solves for forward power flow and implicit gradients. HEMS has no power-flow solve.
+were regenerated on 28 November 2026 with JAX native direct solves for forward
+power flow and implicit gradients. HEMS has no power-flow solve.
 
 These are single-seed demonstrations, not algorithm comparisons or safety
 claims. Each animation shows the first held-out day, not a day selected for its
@@ -15,7 +14,7 @@ aggregate test performance.
 
 Use the CPU or GPU installation from {doc}`../installation`. The current
 configs do not require cuDSS. Commands run from the repository root.
-To reproduce a saved cuDSS run, use its recorded config and source version.
+Use the recorded config and source version to reproduce a saved run.
 
 ```bash
 uv sync --extra benchmarks
@@ -55,8 +54,8 @@ See {doc}`../evaluation` to use the tool with your own environment or topology.
 
 ## Measured checks
 
-These are single runs, not a speed benchmark. Both GPUs ran jobs concurrently
-on the same host. Python 3.12.12, JAX/jaxlib 0.11.0, CUDA 13, SpineAX 0.0.5;
+These are single runs on GPU0, not a speed benchmark. GPU1 ran other jobs
+concurrently on the same host. Python 3.12.12, JAX/jaxlib 0.11.1, CUDA 13;
 the JSON records include the driver, package versions, and content fingerprints.
 
 Validation uses all 73 validation days with deterministic actions. Each arrow
@@ -69,9 +68,9 @@ as an algorithm benchmark.
 | Environment | Validation economic cost (GBP/day) | Normalized violation |
 | --- | ---: | ---: |
 | HEMS | 6.50 → 1.39 | 1.01273 → 0.18415 |
-| IEEE13 | 134.10 → −105.37 | 0.10674 → 0.01700 |
-| IEEE123 | 96.58 → 2.29 | 1.00664 → 0.17018 |
-| Case30 + 3 IEEE13 | 15.57 → 1.32 | 1.02979 → 0.16923 |
+| IEEE13 | 134.10 → −106.14 | 0.10674 → 0.01439 |
+| IEEE123 | 96.58 → 2.35 | 1.00664 → 0.16823 |
+| Case30 + 3 IEEE13 | 15.57 → 1.33 | 1.02979 → 0.16764 |
 
 Each JSON includes the three-day test preview and individual constraint
 metrics. The animation uses the first test day. This short preview is not a
@@ -80,10 +79,10 @@ All four runs selected update 500 using validation episode return, not cost alon
 
 | Environment | GPU | Compile + warm-up (s) | Training segment (s) |
 | --- | --- | ---: | ---: |
-| HEMS | RTX PRO 5000 Blackwell | 6.06 | 18.96 |
-| IEEE13 | RTX A6000 | 6.48 | 183.60 |
-| IEEE123 | RTX A6000 | 12.70 | 394.74 |
-| Case30 + 3 IEEE13 | RTX PRO 5000 Blackwell | 14.22 | 1092.45 |
+| HEMS | RTX PRO 5000 Blackwell | 8.87 | 21.73 |
+| IEEE13 | RTX PRO 5000 Blackwell | 9.75 | 171.22 |
+| IEEE123 | RTX PRO 5000 Blackwell | 28.94 | 359.59 |
+| Case30 + 3 IEEE13 | RTX PRO 5000 Blackwell | 15.95 | 291.77 |
 
 The training segment includes validation and runner work after warm-up. Dataset
 setup, environment construction, the final test preview, and animation export
@@ -91,11 +90,9 @@ are outside this timer. Timings are not repeated measurements.
 
 ## HEMS
 
-The animations use captured, verified policy actions without modifying them.
-Replayed `TimeStep` leaves matched within `rtol=atol=2e-5`.
-Each JSON keeps the original training identity and records the rendering source
-hashes separately. Replaying an old policy still requires its compatible source;
-the renderer does not bypass this check.
+The animations replay the selected policies without modifying their actions.
+Each JSON records the training source, data identity and exported GIF hash.
+Replay checks source and data compatibility.
 
 Three heterogeneous agents. Node colors show import/export; the stored-energy
 panel shows the sum across batteries.

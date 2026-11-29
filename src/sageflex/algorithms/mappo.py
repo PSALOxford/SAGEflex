@@ -87,12 +87,11 @@ CRITIC_INPUT_MODES = ("joint_obs_plus_local", "global_state_plus_local")
 
 MAPPO_METRICS_TO_TRACK = MetricsToTrack(
     required=(
-        "episode_return_mean",
         "cost",
         "normalized_constraint_violation_mean",
         *PPO_DIAGNOSTIC_METRICS,
     ),
-    optional=("policy_std_mean",),
+    optional=("episode_return_mean", "rollout_return_mean", "policy_std_mean"),
 )
 
 
@@ -129,13 +128,14 @@ class MAPPORolloutState:
 
 @struct.dataclass
 class MAPPOLearnerState:
-    """Complete optimizer state for one compiled learner chunk."""
+    """Optimizer state and the optional in-progress environment rollout."""
 
     params: Any  # execution-group PyTree; leaves start with parameter-set count
     opt_state: Any
     constraint_multipliers: jax.Array  # float32 (C,)
     rng: jax.Array  # typed scalar key or legacy uint32 key
     update_count: jax.Array  # int32 scalar
+    rollout_state: MAPPORolloutState | None = None
 
 
 @dataclass(frozen=True)
@@ -149,7 +149,7 @@ class _MAPPOConfig(BaseTrainingConfig):
     """Environment network to load (e.g. ``"hems"``)."""
 
     steps_per_environment_per_update: int = 96
-    """Steps collected per environment before each policy update."""
+    """Maximum steps per environment per update; continue until episode end."""
 
     num_minibatches: int = 1
     """Number of environment minibatches per PPO epoch."""
@@ -540,6 +540,10 @@ class MAPPOLearner:
     def __init__(self, config: _MAPPOConfig, env: Any):
         self.config = config
         self.env = env
+        self.rollouts_per_episode = (
+            env.episode_length + config.steps_per_environment_per_update - 1
+        ) // config.steps_per_environment_per_update
+        self.env_state_spec = env.state_spec() if self.rollouts_per_episode > 1 else None
         self.metadata = build_environment_metadata(env)
         self.algorithm_name = config.algorithm_name
         if config.action_type != self.metadata.action_type:
@@ -683,6 +687,30 @@ class MAPPOLearner:
                 strict=True,
             )
         }
+        rollout_state = None
+        if self.env_state_spec is not None:
+            batch_size = self.config.num_parallel_envs
+            # Shape-only buffers are replaced by reset on the first update.
+            rollout_state = MAPPORolloutState(
+                env_state=jax.tree.map(
+                    lambda spec: jnp.zeros((batch_size, *spec.shape), spec.dtype),
+                    self.env_state_spec,
+                ),
+                observations={
+                    group.key: jnp.zeros(
+                        (len(group.agent_names), batch_size, group.observation_dim), jnp.float32
+                    )
+                    for group in self.execution_groups
+                },
+                critic_observations={
+                    group.key: jnp.zeros(
+                        (len(group.agent_names), batch_size, width), jnp.float32
+                    )
+                    for group, width in zip(self.execution_groups, self.critic_input_dims, strict=True)
+                },
+                active=jnp.zeros((batch_size,), jnp.bool_),
+                rng=next_key,
+            )
         return MAPPOLearnerState(
             params=params,
             opt_state=self.optimizer.init(params),
@@ -691,6 +719,7 @@ class MAPPOLearner:
             ),
             rng=next_key,
             update_count=jnp.asarray(0, dtype=jnp.int32),
+            rollout_state=rollout_state,
         )
 
     def _sample_actions(self, policy_output, rng: jax.Array):
@@ -833,6 +862,7 @@ class MAPPOLearner:
         rollout_state: MAPPORolloutState,
         episode_batch: dict[str, dict[str, jax.Array]],
         constraint_penalties: jax.Array,
+        start_step: jax.Array | int = 0,
     ):
 
         agent_constraint_penalties = constraint_penalties[: self.agent_constraint_count]
@@ -1029,6 +1059,7 @@ class MAPPOLearner:
         next_time_indices = episode_next_time_indices(
             num_steps=int(self.config.steps_per_environment_per_update),
             episode_length=int(self.env.episode_length),
+            start_step=start_step,
         )
         final_rollout_state, trajectory_batch = jax.lax.scan(
             step_function,
@@ -1475,11 +1506,18 @@ class MAPPOLearner:
     ) -> tuple[MAPPOLearnerState, TrainingMetrics]:
         after_rollout_rng, rollout_rng = jax.random.split(learner_state.rng)
         next_rng, update_rng = jax.random.split(after_rollout_rng)
-        rollout_state = self._initialize_rollout_state(
-            rollout_rng,
-            episode_batch,
-        )
-        _, trajectory, final_values = self._collect_trajectories(
+        start_step = (
+            learner_state.update_count % self.rollouts_per_episode
+        ) * self.config.steps_per_environment_per_update
+        if learner_state.rollout_state is None:
+            rollout_state = self._initialize_rollout_state(rollout_rng, episode_batch)
+        else:
+            rollout_state = jax.lax.cond(
+                start_step == 0,
+                lambda: self._initialize_rollout_state(rollout_rng, episode_batch),
+                lambda: learner_state.rollout_state,
+            )
+        final_rollout, trajectory, final_values = self._collect_trajectories(
             learner_state.params,
             rollout_state,
             episode_batch,
@@ -1487,6 +1525,7 @@ class MAPPOLearner:
                 self.constraint_schedule,
                 learner_state.constraint_multipliers,
             ),
+            start_step=start_step,
         )
 
         mean_cost = jnp.mean(jnp.sum(trajectory.info["cost"], axis=0))
@@ -1528,6 +1567,7 @@ class MAPPOLearner:
             constraint_multipliers=next_multipliers,
             rng=next_rng,
             update_count=update_count,
+            rollout_state=final_rollout if self.rollouts_per_episode > 1 else None,
         )
         learning_metrics = (
             update_metrics["actor_loss"],
@@ -1764,6 +1804,7 @@ def _build_learner(config: _MAPPOConfig, env: Any) -> Learner:
         export_policy=implementation.export_policy,
         serialize_state=serialize_learner_state,
         restore_state=restore_learner_state,
+        rollout_episode_length=env.episode_length,
     )
 
 
@@ -1882,14 +1923,19 @@ def _update_chunk(
     update_count: int,
     compiled_updates: dict[tuple[int, bool], Any],
 ) -> tuple[tuple[list[jax.Array], tuple[int, ...]], ...]:
-    """Read one batch per update and advance independent learner states."""
+    """Carry each profile batch to its episode boundary across learner updates."""
     from sageflex.algorithm_tools.training import print_metrics, update_seeds
 
     single_seed = len(runs) == 1
+    steps = runs[0].learner.steps_per_environment_per_update
+    horizon = runs[0].runtime.environment.episode_length
+    rollouts_per_episode = (horizon + steps - 1) // steps
     snapshots = tuple(run.iterator.snapshot() for run in runs)
     shared_profiles = all(
         run.runtime.episode_provider is runs[0].runtime.episode_provider
         and snapshot == snapshots[0]
+        and run.completed_updates % rollouts_per_episode
+        == runs[0].completed_updates % rollouts_per_episode
         for run, snapshot in zip(runs[1:], snapshots[1:], strict=True)
     )
     state = (
@@ -1905,11 +1951,14 @@ def _update_chunk(
         update = compiled_updates.get(signature)
     for offset in range(update_count):
         if shared_profiles:
-            batch = next(runs[0].iterator)
+            batch = runs[0].iterator.peek()
             profiles = batch.profiles
             batches = (batch,) * len(runs)
         else:
-            batches = tuple(next(run.iterator) for run in runs)
+            batches = tuple(
+                run.iterator.peek()
+                for run in runs
+            )
             profiles = jax.tree.map(
                 lambda *arrays: jnp.stack(arrays),
                 *(batch.profiles for batch in batches),
@@ -1929,6 +1978,10 @@ def _update_chunk(
             for run in runs:
                 run.compile_seconds += seconds_per_seed
         state, metrics = update(state, profiles)
+        # Advance data only after the final fragment, including a short tail.
+        for run in runs[:1] if shared_profiles else runs:
+            if (run.completed_updates + offset + 1) % rollouts_per_episode == 0:
+                next(run.iterator)
         metric_values = cast(jax.Array, metrics.metric_values)
         rows = (metric_values,) if single_seed else metric_values
         for index, (run, batch, row) in enumerate(
@@ -1965,7 +2018,7 @@ def learn(
     *,
     sweep_id: str | None = None,
 ) -> tuple[TrainingResult, ...]:
-    """Train this algorithm with one profile batch per learner update."""
+    """Train with complete profile batches and persistent short rollouts."""
     from sageflex.algorithm_tools.training import (
         finish_training_runs,
         record_training_chunk,
@@ -2014,6 +2067,7 @@ MAPPO = AlgorithmDefinition(
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
     constraint_mode="soft",
+    requires_complete_episodes=False,
     metrics_to_track=MAPPO_METRICS_TO_TRACK,
 )
 
@@ -2025,5 +2079,6 @@ PRDL_MAPPO = AlgorithmDefinition(
     load_policy=_load_primal_dual_policy,
     decode_policy_config=_decode_policy_config,
     constraint_mode="hard",
+    requires_complete_episodes=False,
     metrics_to_track=MAPPO_METRICS_TO_TRACK,
 )

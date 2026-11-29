@@ -96,6 +96,31 @@ currently use independent parameters only. Profile assignment such as
 sharing. See {doc}`../tutorials/12_heterogeneous_agents` for a complete example
 with actual shapes, stored parameters, training, and evaluation.
 
+## Short rollouts
+
+IPPO, MAPPO, QMIX, and their primal-dual variants can update before an episode
+ends. Set `steps_per_environment_per_update` to the maximum rollout length.
+For example, a 96-step episode with 32-step rollouts takes three learner updates.
+Each update uses the current policy and continues from the stored physical
+state, observation, profile time, and collection RNG. `sageflex.train` retains
+the same profile batch until the episode ends, then reads the next batch and
+resets the environments. Checkpoints retain this position within the episode.
+
+The final rollout can be shorter when the lengths do not divide evenly.
+Fixed-shape tail entries are masked out of the losses and excluded from
+`sample_count`. Environments that terminate early remain inactive until the
+batch reaches its episode boundary; their scheduled positions still count
+toward `sample_count`. A collection boundary retains bootstrap. Environment
+termination or truncation removes it. Short rollouts report
+`rollout_return_mean`; full-episode rollouts report `episode_return_mean`.
+These metrics and `cost` describe the collected segment, not a running sum
+over all segments of the episode.
+
+When calling `learner.update(state, profiles)` directly, pass the same complete
+profile batch for `ceil(episode_length / steps_per_environment_per_update)`
+updates. Then supply the next batch. This preserves chronological data within
+each episode; it does not carry physical state between different episodes.
+
 ## IPPO and MAPPO
 
 The independent-agent formulation follows
@@ -165,8 +190,8 @@ allows decentralized greedy action selection. Training samples replay and
 updates the target networks according to `target_update_interval` and
 `target_tau`.
 
-`n_step` is the maximum number of transitions in a Bellman target. When calling
-the learner directly with a short rollout, its tail uses the remaining
+`n_step` is the maximum number of transitions in a Bellman target. With a
+short rollout, its tail uses the remaining
 transitions and bootstraps from the last available next observation. For
 {math}`m` available transitions, the target is
 {math}`\sum_{k=0}^{m-1}\gamma^k r_{t+k}+\gamma^m Q_{\mathrm{target}}(s_{t+m})`.
@@ -174,9 +199,8 @@ Environment termination or truncation stops this sum and removes the bootstrap;
 the end of collection alone does not. Constraint penalty features follow the
 same discounted sum, so primal-dual replay can apply the current multipliers.
 
-Short direct learner rollouts report `rollout_return_mean`, not an episode
-return. The standard `sageflex train` workflow still requires complete-episode
-updates and reports `episode_return_mean`.
+Replay can contain masked positions after episode termination or in a short
+final segment. `replay_size` counts occupied slots, not valid transitions.
 
 ## GradMA
 

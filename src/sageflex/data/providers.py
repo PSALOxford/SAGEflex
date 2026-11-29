@@ -55,6 +55,7 @@ class EpisodeBatchIterator:
         self._provider = provider
         self._closed = False
         self._grain_iterator = None
+        self._pending_batch: EpisodeBatchWithMetadata | None = None
         self._restore_fields(snapshot)
         self._start_grain_reader()
         if self._grain_iterator is not None:
@@ -106,11 +107,31 @@ class EpisodeBatchIterator:
         return self
 
     def __next__(self) -> EpisodeBatchWithMetadata:
+        batch = self.peek()
+        self._pending_batch = None
+        next_cursor = self.cursor + len(batch.metadata)
+        if self.repeat:
+            self.repeat_count += next_cursor // len(self.order)
+            self.cursor = next_cursor % len(self.order)
+        else:
+            self.cursor = next_cursor
+            if self.cursor == len(self.order):
+                self._close_grain_reader()
+        return batch
+
+    def peek(self) -> EpisodeBatchWithMetadata:
+        """Read the current batch without advancing its checkpointed schedule.
+
+        Repeated calls retain the same arrays. ``next(iterator)`` consumes it;
+        restoring a snapshot before consumption reads that same batch again.
+        """
         if self._closed:
             raise RuntimeError("The episode batch iterator is closed.")
         self._provider._ensure_open()
         if not self.repeat and self.cursor == len(self.order):
             raise StopIteration
+        if self._pending_batch is not None:
+            return self._pending_batch
         assert self._grain_iterator is not None
 
         row_count = (
@@ -128,17 +149,8 @@ class EpisodeBatchIterator:
             self._provider._metadata_for_block_id(block_id) for block_id in block_ids
         )
 
-        next_cursor = self.cursor + row_count
-        if self.repeat:
-            self.repeat_count += next_cursor // len(self.order)
-            self.cursor = next_cursor % len(self.order)
-        else:
-            self.cursor = next_cursor
-            if self.cursor == len(self.order):
-                # Keep the exhausted schedule available for snapshot/restore,
-                # but do not retain readers until the whole provider closes.
-                self._close_grain_reader()
-        return EpisodeBatchWithMetadata(profiles=profiles, metadata=metadata)
+        self._pending_batch = EpisodeBatchWithMetadata(profiles=profiles, metadata=metadata)
+        return self._pending_batch
 
     def snapshot(self) -> EpisodeScheduleSnapshot:
         """Return only the lightweight schedule state, never the Grain reader."""
@@ -159,6 +171,7 @@ class EpisodeBatchIterator:
         if self._closed:
             return
         self._closed = True
+        self._pending_batch = None
         self._close_grain_reader()
 
     def _close_grain_reader(self) -> None:

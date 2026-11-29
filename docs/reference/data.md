@@ -82,6 +82,13 @@ Batches returned by iteration or `batches()` are JAX arrays shaped
 views are copied before device transfer when they still share mapped source
 memory; already-owned batch buffers and in-memory data keep their usual path.
 
+The iterator returned by `batches()` has a `peek()` method. It retains the
+current batch without advancing the episode schedule; `next(iterator)` consumes
+that batch. A snapshot taken before consumption restores the same batch.
+IPPO, MAPPO, and QMIX use this contract to continue short training rollouts
+within one episode. Custom training providers must supply the same iterator
+contract. See {doc}`algorithms` for the reset and bootstrap rules.
+
 When a factory supplies batches to `evaluate_policy()`, the evaluator opens one
 iterator per seed and calls its `close()` method, if provided, when that seed
 finishes or evaluation fails or is cancelled. The caller-owned provider stays

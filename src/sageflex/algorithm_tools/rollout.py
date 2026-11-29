@@ -120,22 +120,18 @@ def episode_next_time_indices(
     *,
     num_steps: int,
     episode_length: int,
+    start_step: jax.Array | int = 0,
 ) -> jax.Array:
     """Return int32 ``(num_steps,)`` indices for transition input profiles.
 
     Transition ``t`` applies ``action_t`` to state/profile ``x_t`` and records
     its reward at ``t``. The returned index selects the profile used to build
-    the next state and observation. A partial rollout therefore selects
-    ``[x_1, ..., x_num_steps]`` so its final state can be bootstrapped. A full
-    ``T``-step episode selects ``[x_1, ..., x_{T-1}, x_{T-1}]``: the repeated
-    final sample is the single explicit no-bootstrap sentinel.
+    the next state and observation, starting at ``start_step + 1``. Keep the
+    last profile at the episode boundary and in fixed-shape tail padding.
+    The environment's termination and truncation signals control bootstrap;
+    a rollout boundary alone does not end the episode.
     """
-    if num_steps < episode_length:
-        return jnp.arange(1, num_steps + 1, dtype=jnp.int32)
-
-    return jnp.concatenate(
-        (
-            jnp.arange(1, episode_length, dtype=jnp.int32),
-            jnp.asarray([episode_length - 1], dtype=jnp.int32),
-        )
+    return jnp.minimum(
+        start_step + jnp.arange(1, num_steps + 1, dtype=jnp.int32),
+        episode_length - 1,
     )

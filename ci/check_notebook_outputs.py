@@ -21,7 +21,7 @@ CURATED_OUTPUT_CELLS = {
     "01_env_blocks_tutorial.ipynb": (6, 8, 10, 12, 14),
     "02_hems_tutorial.ipynb": (5, 7, 9, 11, 13),
     "03_distnet_tutorial.ipynb": (3, 5, 7, 9, 11, 13),
-    "04_training_tutorial_1.ipynb": (3, 5, 7, 9, 11, 13),
+    "04_training_tutorial_1.ipynb": (3, 5, 7, 9, 11, 13, 15, 17, 19, 21),
     "05_training_tutorial_2.ipynb": (4, 5, 7, 9, 11),
     "07_differentiable_hems.ipynb": (3, 5, 6, 8, 9),
     "08_validation_sweep.ipynb": (3, 7, 8, 10, 12),
@@ -52,6 +52,8 @@ _DISCARDED_LINE_PREFIXES = (
 )
 
 _CELL_LINE_PREFIXES = {
+    ("04_training_tutorial_1.ipynb", 15): ("Completed updates:",),
+    ("04_training_tutorial_1.ipynb", 19): ("Completed updates:",),
     ("12_heterogeneous_agents.ipynb", 13): (
         "Setting:",
         "Training completed:",

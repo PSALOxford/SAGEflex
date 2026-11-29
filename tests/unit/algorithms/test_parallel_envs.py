@@ -185,7 +185,7 @@ def test_device_local_caches_preserve_sharded_reverse_scan():
 
     derivative = jax.jit(jax.grad(cost))
     for batch in (4, 8, 4):
-        voltage = jnp.linspace(.5, 1.5, batch * 2).reshape(batch, 2)
+        voltage = jnp.linspace(.5, 1.5, batch * 2, dtype=jnp.float32).reshape(batch, 2)
         expected = 4 * voltage**3 * jnp.sum(multipliers**4)
         np.testing.assert_allclose(derivative(voltage), expected, rtol=2e-5)
         np.testing.assert_allclose(derivative(voltage), expected, rtol=2e-5)
