@@ -404,12 +404,17 @@ def target_headroom(environment, traces):
     return 1 - loading.max(axis=(-1, -2))
 
 
+@plt.rc_context()
 def plot_dispatch(output):
     from benchmarks.paper_style import STYLE
 
     plt.rcParams.update(STYLE)
-    fig = plt.figure(figsize=(6.5, 8.0), layout="constrained")
-    grid = fig.add_gridspec(6, 3, height_ratios=(0.55, 1, 1, 1, 1.05, 1.05))
+    # LaTeX scales this 6.5-inch figure to 5.5 inches beside a 10-point caption.
+    for setting in ("font.size", "axes.labelsize", "axes.titlesize", "xtick.labelsize",
+                    "ytick.labelsize", "legend.fontsize", "legend.title_fontsize"):
+        plt.rcParams[setting] = 10.6
+    fig = plt.figure(figsize=(6.5, 8.8), layout="constrained")
+    grid = fig.add_gridspec(8, 3, height_ratios=(0.65, 0.22, 1, 1, 1, 0.38, 1.18, 1.18))
     boundaries = np.arange(25)
     tariff = fig.add_subplot(grid[0, :])
     first = np.load(output / "hems_limited.npz")
@@ -431,7 +436,7 @@ def plot_dispatch(output):
     tariff.set(ylabel="GBP/kWh", xlim=(0, 24), xticks=(0, 6, 12, 18, 24))
     tariff.legend(frameon=False, ncols=2, loc="upper left")
     axes = np.array(
-        [[fig.add_subplot(grid[row + 1, col]) for col in range(3)] for row in range(5)]
+        [[fig.add_subplot(grid[row, col]) for col in range(3)] for row in (2, 3, 4, 6, 7)]
     )
     for column, (environment, title) in enumerate(zip(ENVIRONMENTS, TITLES)):
         for mode, style, color in (
@@ -453,8 +458,7 @@ def plot_dispatch(output):
             trace = np.load(output / f"{environment}_{mode}.npz")
             ax = axes[row, column]
             ax.set_title(
-                "Target penalty off" if mode == "ignored" else "Target penalty on",
-                fontsize=7,
+                "Without grid penalty" if mode == "ignored" else "With grid penalty",
                 pad=3,
             )
             if environment == "hems":
@@ -524,7 +528,6 @@ def plot_dispatch(output):
                     transform=ax.transAxes,
                     ha="right",
                     va="top",
-                    fontsize=7,
                     color=(
                         "#AE5068"
                         if highest.max() > 1.05 or lowest.min() < 0.95
@@ -556,15 +559,7 @@ def plot_dispatch(output):
                     baseline=None,
                     color="#507FAF",
                     linewidth=0.85,
-                    label="All branch ends",
-                )
-                ax.stairs(
-                    loading[:, 28].max(axis=-1),
-                    boundaries,
-                    baseline=None,
-                    color="#AE5068",
-                    linewidth=0.85,
-                    label="21–22",
+                    label="Line ends",
                 )
                 ax.stairs(
                     np.maximum(high, 100),
@@ -582,31 +577,19 @@ def plot_dispatch(output):
                     transform=ax.transAxes,
                     ha="left",
                     va="bottom",
-                    fontsize=7,
                     color="#AE5068" if high.max() > 100 else "#333333",
                 )
                 ax.set(
                     ylim=(-5, 145), yticks=(0, 50, 100), ylabel="Current / limit (%)"
                 )
-        axes[0, column].set_title(title, pad=7)
         locations = (
-            ("Common PCC",) * 3
-            if column == 0
-            else (
-                ("632-A (upstream)", "675-A (downstream)", "680-A (downstream)")
-                if column == 1
-                else ("Case30 bus 7", "Case30 bus 21", "Case30 bus 30")
-            )
-        )
+            ("Common PCC",) * 3,
+            ("632-A (upstream)", "675-A (downstream)", "680-A (downstream)"),
+            ("Case30 bus 7", "Case30 bus 21", "Case30 bus 30"),
+        )[column]
         for row, location in enumerate(locations):
-            axes[row, column].text(
-                0.02,
-                0.06,
-                location,
-                transform=axes[row, column].transAxes,
-                fontsize=6.5,
-                color="#555555",
-            )
+            heading = f"{title}\n{location}" if row == 0 else location
+            axes[row, column].set_title(heading, pad=3)
         for row in range(5):
             if row < 3:
                 axes[row, column].axhline(0, color="#999999", linewidth=0.65)
@@ -614,27 +597,28 @@ def plot_dispatch(output):
             if row < 4:
                 axes[row, column].tick_params(labelbottom=False)
             if column == 0 and row < 3:
-                axes[row, column].set_ylabel(f"Battery {'ABC'[row]} (kW)\n+ charge")
+                axes[row, column].set_ylabel(f"Battery {'ABC'[row]} (kW)")
         axes[4, column].set_xlabel("Time (h)")
-        if column > 0:
-            axes[4, column].legend(
-                ncols=3 if column == 1 else 2,
-                frameon=False,
-                loc="upper center",
-                bbox_to_anchor=(0.5, -0.46),
-                handlelength=0.8,
-                columnspacing=0.5,
-                fontsize=6,
-            )
-    fig.legend(
-        [
-            Line2D([], [], color="#438679"),
-            Line2D([], [], color="#777777", linestyle="--"),
-        ],
-        ["Target grid penalty on", "Target grid penalty off"],
-        loc="outside lower center",
-        ncols=2,
-        frameon=False,
+        network_key = fig.add_subplot(grid[5, column])
+        network_key.set_axis_off()
+        if column == 0:
+            handles = [Line2D([], [], color="#777777", linestyle="--")]
+            labels = ["Substation limits"]
+        else:
+            handles, labels = axes[4, column].get_legend_handles_labels()
+            if column == 1:
+                labels = ["A", "B", "C"]
+        network_key.legend(
+            handles, labels, loc="center", ncols=len(labels), frameon=False,
+            title="Voltage phase" if column == 1 else None,
+            handlelength=1, columnspacing=0.55,
+        )
+    battery_key = fig.add_subplot(grid[1, :])
+    battery_key.set_axis_off()
+    battery_key.legend(
+        [Line2D([], [], color="#438679"), Line2D([], [], color="#777777", linestyle="--")],
+        ["With grid penalty", "Without grid penalty"],
+        loc="center", ncols=2, frameon=False,
     )
     save(fig, output, "dispatch")
 

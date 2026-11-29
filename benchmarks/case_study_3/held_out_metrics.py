@@ -18,7 +18,7 @@ from sageflex.algorithms.gradmap import GradMAPLearner
 
 
 ENVIRONMENTS = ("hems", "distnet", "coupled")
-METHODS = ("ippo", "gradma", "gradmap_k1", "gradmap")
+METHODS = ("ippo", "mappo", "qmix", "gradma", "gradmap")
 
 
 def collect_results(campaign, output):
@@ -65,6 +65,11 @@ def collect_results(campaign, output):
         )
     for environment in ENVIRONMENTS:
         for method in METHODS:
+            if not any(
+                trial["environment"] == environment and trial["method"] == method
+                for trial in trials
+            ):
+                continue
             selected = sorted(
                 (
                     trial
@@ -111,11 +116,19 @@ def collect_results(campaign, output):
 
 def write_table(summary, output):
     """Compute cost reduction against the same-seed selected IPPO policy."""
-    labels = ("IPPO", "GradMA", "GradMAP-$K1$", "GradMAP-$K80$")
+    labels = ("IPPO", "MAPPO", "QMIX", "GradMA", "GradMAP")
+    environments = [
+        name
+        for name in ENVIRONMENTS
+        if any(row["environment"] == name for row in summary)
+    ]
+    methods = {row["method"] for row in summary}
     rows = []
     for method, label in zip(METHODS, labels, strict=True):
+        if method not in methods:
+            continue
         cells = [label]
-        for environment in ENVIRONMENTS:
+        for environment in environments:
             baseline = next(
                 row
                 for row in summary
@@ -141,10 +154,15 @@ def write_table(summary, output):
         rows.append(" & ".join(cells) + r" \\")
     table = "\n".join(
         [
-            r"\begin{tabular}{lrrr}",
+            r"\begin{tabular}{l" + "r" * len(environments) + "}",
             r"\toprule",
-            r"Method & HEMS & DistNetEnv & TransDistNetEnv \\",
-            r" & Reduction / V & Reduction / V & Reduction / V \\",
+            "Method & "
+            + " & ".join(
+                dict(hems="HEMS", distnet="DistNetEnv", coupled="TransDistNetEnv")[name]
+                for name in environments
+            )
+            + r" \\",
+            " & " + " & ".join("Reduction / V" for _ in environments) + r" \\",
             r"\midrule",
             *rows,
             r"\bottomrule",

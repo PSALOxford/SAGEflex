@@ -12,11 +12,11 @@ import sageflex
 import numpy as np
 
 
-METHODS = ("ippo", "gradma", "gradmap_k1", "gradmap")
+METHODS = ("ippo", "mappo", "qmix", "gradma", "gradmap")
 ENVIRONMENTS = ("hems", "distnet", "coupled")
-LABELS = ("IPPO", "GradMA", "GradMAP K=1", "GradMAP K=80")
-COLOURS = ("#8295a5", "#9b5265", "#b18462", "#438575")
-MARKERS = ("o", "p", "s", "D")
+LABELS = ("IPPO", "MAPPO", "QMIX", "GradMA", "GradMAP")
+COLOURS = ("#8295a5", "#527caa", "#b18462", "#9b5265", "#438575")
+MARKERS = ("o", "^", "s", "p", "D")
 TITLES = ("HEMS", "IEEE123", "IEEE123 + case14")
 
 
@@ -25,14 +25,27 @@ def validation_curves(records, output, *, clock):
     import matplotlib.pyplot as plt
     from benchmarks.paper_style import STYLE, save_figure
 
+    environments = [
+        name
+        for name in ENVIRONMENTS
+        if any(row["environment"] == name for row in records)
+    ]
+    methods = {row["method"] for row in records}
     with plt.rc_context(STYLE):
         figure, axes = plt.subplots(
-            2, 3, figsize=(5.5, 3.8), sharex="col", layout="constrained"
+            2,
+            len(environments),
+            figsize=(5.5, 4.0),
+            sharex="col",
+            squeeze=False,
+            layout="constrained",
         )
-        for column, environment in enumerate(ENVIRONMENTS):
+        for column, environment in enumerate(environments):
             for method, label, colour, marker in zip(
                 METHODS, LABELS, COLOURS, MARKERS, strict=True
             ):
+                if method not in methods:
+                    continue
                 seed_curves = []
                 for seed in (42, 43, 44):
                     selected = sorted(
@@ -46,23 +59,25 @@ def validation_curves(records, output, *, clock):
                         key=lambda row: row["record_index"],
                     )
                     elapsed = 0.0
+                    training_samples = 0
                     points = []
                     for row in selected:
                         record = row["record"]
                         if record["split"] == "test":
                             continue
                         elapsed += record["wall_time_seconds"]
+                        if record["split"] == "train":
+                            training_samples = record["sample_count"]
                         if record["split"] == "validation":
                             points.append(
                                 (
-                                    elapsed if clock else record["step"] * 4 * 96,
+                                    elapsed if clock else training_samples,
                                     record["metrics"]["economic_cost_mean"],
                                     record["metrics"][
                                         "normalized_constraint_violation_mean"
                                     ],
                                 )
                             )
-                    assert len(points) == 4
                     seed_curves.append(points)
                 trajectories = np.asarray(seed_curves)
                 mean = trajectories.mean(axis=0)
@@ -74,10 +89,8 @@ def validation_curves(records, output, *, clock):
                         mean[:, row + 1],
                         color=colour,
                         marker=marker,
-                        linestyle="--" if method == "gradmap_k1" else "-",
-                        markerfacecolor="none" if method == "gradmap_k1" else colour,
                         linewidth=1.1,
-                        markersize=5.5 if method == "gradmap_k1" else 3.0,
+                        markersize=3.0,
                         label=label,
                     )
                     axis.fill_between(
@@ -88,7 +101,7 @@ def validation_curves(records, output, *, clock):
                         alpha=0.13,
                         linewidth=0.0,
                     )
-            axes[0, column].set_title(TITLES[column])
+            axes[0, column].set_title(TITLES[ENVIRONMENTS.index(environment)])
             axes[1, column].set_xlabel(
                 "Recorded work time (s)" if clock else "Env steps"
             )
@@ -96,7 +109,7 @@ def validation_curves(records, output, *, clock):
                 axes[row, column].text(
                     0.0,
                     1.02,
-                    f"({chr(97+row*3+column)})",
+                    f"({chr(97+row*len(environments)+column)})",
                     transform=axes[row, column].transAxes,
                     fontweight="bold",
                 )
@@ -109,7 +122,7 @@ def validation_curves(records, output, *, clock):
         axes[1, 0].set_ylabel("Normalized violation sum")
         handles, labels = axes[0, 0].get_legend_handles_labels()
         figure.legend(
-            handles, labels, loc="outside upper center", ncol=4, frameon=False
+            handles, labels, loc="outside upper center", ncol=min(4, len(labels)), frameon=False
         )
         save_figure(
             figure, output, "validation_clock" if clock else "validation_samples"
@@ -122,17 +135,15 @@ def main():
     parser.add_argument(
         "--environment", choices=("hems", "distnet", "coupled"), required=True
     )
-    parser.add_argument(
-        "--method", choices=("ippo", "gradma", "gradmap_k1", "gradmap"), required=True
-    )
+    parser.add_argument("--method", choices=METHODS, required=True)
     parser.add_argument("--network", default="ieee123")
     parser.add_argument("--agents", type=int, default=96)
-    parser.add_argument("--batch", type=int, default=4)
+    parser.add_argument("--batch", type=int, default=100)
     parser.add_argument("--steps", type=int, default=96)
     parser.add_argument("--updates", type=int, default=300)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--learning-rate", type=float, required=True)
-    parser.add_argument("--solver", default="spineax_cudss")
+    parser.add_argument("--solver", default=None)
     parser.add_argument("--capacity-scale", type=float, default=1.0)
     parser.add_argument("--data-path", default="policy_gallery")
     parser.add_argument(

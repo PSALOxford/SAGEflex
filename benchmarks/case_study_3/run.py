@@ -20,6 +20,8 @@ from sageflex.agents.example_fleets import heterogeneous_grid_agent_configs
 from sageflex.algorithms.gradma import GRADMA
 from sageflex.algorithms.gradmap import GRADMAP
 from sageflex.algorithms.ippo import IPPO
+from sageflex.algorithms.mappo import MAPPO
+from sageflex.algorithms.qmix import QMIX
 from sageflex.envs import HEMS, DistNetEnv, TransDistNetEnv
 from sageflex.envs.hems import EnvironmentParameters as HEMSParameters
 from sageflex.envs.distnet_env import EnvironmentParameters as DistributionParameters
@@ -27,7 +29,7 @@ from sageflex.envs.trans_distnet_env import EnvironmentParameters as CoupledPara
 
 
 ENVIRONMENTS = ("hems", "distnet", "coupled")
-METHODS = ("ippo", "gradma", "gradmap_k1", "gradmap")
+METHODS = ("ippo", "mappo", "qmix", "gradma", "gradmap")
 LEARNING_RATES = (1e-4, 5e-4)
 
 
@@ -53,7 +55,7 @@ def learning_config(
     learning_rate,
     runs_directory,
     network="ieee123",
-    solver="spineax_cudss",
+    solver=None,
     steps=96,
     data_path="policy_gallery",
     capacity_scale=1.0,
@@ -67,10 +69,13 @@ def learning_config(
     distribution_derivative="implicit",
 ):
     """Return a normal public config; methods share physics and observations."""
+    if solver is None:
+        solver = "native_lu" if method in ("ippo", "mappo", "qmix") else "spineax_cudss"
     algorithms = {
         "ippo": IPPO,
+        "mappo": MAPPO,
+        "qmix": QMIX,
         "gradma": GRADMA,
-        "gradmap_k1": GRADMAP,
         "gradmap": GRADMAP,
     }
     environments = {"hems": HEMS, "distnet": DistNetEnv, "coupled": TransDistNetEnv}
@@ -134,11 +139,8 @@ def learning_config(
         network_name=network,
         agent_configs=mixed_fleet(agents) if fleet is None else fleet,
         environment_options=options,
-        action_type="continuous",
+        action_type="discrete" if method == "qmix" else "continuous",
         hidden_dims=(16,),
-        activation="tanh",
-        initial_log_std=-2.0,
-        entropy_coefficient=0.01,
         seed=seed,
         training_episode_order_seed=4242,
         evaluation_seed=12345,
@@ -180,12 +182,30 @@ def learning_config(
         runs_directory=str(runs_directory),
         run_name=f"{environment}_{method}_n{agents}_s{seed}",
     )
-    if method == "ippo":
-        configuration.update(ppo_epochs=10, num_minibatches=1)
+    if method == "qmix":
+        configuration.update(
+            hidden_dims=(64, 64),
+            gamma=0.99,
+            discrete_action_bins=5,
+            replay_capacity=196_608,
+            replay_batch_size=8192,
+            learning_starts=48_000,
+            gradient_steps_per_update=80,
+            n_step=8,
+            target_update_interval=1,
+            epsilon_anneal_updates=300,
+            evaluation_epsilon=0.0,
+        )
     else:
+        configuration.update(
+            activation="tanh", initial_log_std=-2.0, entropy_coefficient=0.01
+        )
+    if method in ("ippo", "mappo"):
+        configuration.update(ppo_epochs=80, num_minibatches=1)
+    elif method in ("gradma", "gradmap"):
         configuration["checkpoint_environment_step"] = checkpoint_environment_step
-        if method in ("gradmap", "gradmap_k1"):
-            configuration["proximal_updates"] = 1 if method == "gradmap_k1" else 80
+        if method == "gradmap":
+            configuration["proximal_updates"] = 80
     return configuration
 
 
@@ -228,7 +248,7 @@ def gradient_config(*, environment, steps, power_flow, derivative, runs_director
     """Keep the audit fixture distinct from the actual learning scenario."""
     configuration = learning_config(
         environment=environment,
-        method="gradmap_k1",
+        method="gradmap",
         agents=3,
         fleet=audit_fleet(),
         batch=1,
@@ -242,6 +262,7 @@ def gradient_config(*, environment, steps, power_flow, derivative, runs_director
         distribution_power_flow=power_flow,
         distribution_derivative=derivative,
     )
+    configuration["proximal_updates"] = 1
     if environment != "hems":
         parameters = configuration["environment_options"]["environment_parameters"]
         # These narrow voltage limits activate network sensitivities in an audit
@@ -259,18 +280,52 @@ def main():
     )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--tuning", type=Path)
+    parser.add_argument(
+        "--learning-rate", type=float,
+        help="Use a fixed formal learning rate instead of a tuning selection.",
+    )
     parser.add_argument("--gpu", type=int, default=1)
     parser.add_argument("--cpus", default="72-79")
+    parser.add_argument(
+        "--environments", nargs="+", choices=ENVIRONMENTS, default=ENVIRONMENTS
+    )
+    parser.add_argument("--methods", nargs="+", choices=METHODS, default=METHODS)
+    parser.add_argument("--agents", type=int, default=96)
+    parser.add_argument("--batch", type=int, default=100)
+    parser.add_argument("--updates", type=int, default=300)
+    parser.add_argument("--tuning-updates", type=int, default=100)
     args = parser.parse_args()
     if args.phase == "all":
         for phase in ("tune", "formal", "surrogate"):
             command = [
-                sys.executable, "-m", "benchmarks.case_study_3.run",
-                "--phase", phase, "--output", str(args.output / phase),
-                "--gpu", str(args.gpu), "--cpus", args.cpus,
+                sys.executable,
+                "-m",
+                "benchmarks.case_study_3.run",
+                "--phase",
+                phase,
+                "--output",
+                str(args.output / phase),
+                "--gpu",
+                str(args.gpu),
+                "--cpus",
+                args.cpus,
+                "--environments",
+                *args.environments,
+                "--methods",
+                *args.methods,
+                "--agents",
+                str(args.agents),
+                "--batch",
+                str(args.batch),
+                "--updates",
+                str(args.updates),
+                "--tuning-updates",
+                str(args.tuning_updates),
             ]
             if phase == "formal":
                 command.extend(("--tuning", str(args.output / "tune")))
+                if args.learning_rate is not None:
+                    command.extend(("--learning-rate", str(args.learning_rate)))
             environment = os.environ.copy()
             if phase == "surrogate":
                 environment["JAX_PLATFORMS"] = "cpu"
@@ -280,7 +335,7 @@ def main():
     if args.phase == "surrogate":
         from benchmarks.case_study_3.held_out_metrics import check_surrogate
 
-        for environment in ENVIRONMENTS:
+        for environment in args.environments:
             config_path = args.output / f"{environment}.py"
             options = dict(
                 environment=environment,
@@ -313,25 +368,35 @@ def main():
         trials = [
             (environment, method, 7, rate)
             for environment, method, rate in itertools.product(
-                ENVIRONMENTS, METHODS, LEARNING_RATES
+                args.environments, args.methods, LEARNING_RATES
+            )
+        ]
+    elif args.learning_rate is not None:
+        trials = [
+            (environment, method, seed, args.learning_rate)
+            for environment, method, seed in itertools.product(
+                args.environments, args.methods, (42, 43, 44)
             )
         ]
     else:
         tuning = json.loads((args.tuning / "selection.json").read_text())
-        assert tuning["phase"] == "complete" and tuning["completed_trials"] == 24
+        assert tuning["phase"] == "complete"
         assert tuning["source_sha256"] == source_hashes
+        assert tuning["agents"] == args.agents and tuning["batch"] == args.batch
         trials = [
             (environment, method, seed, tuning["learning_rates"][environment][method])
             for environment, method, seed in itertools.product(
-                ENVIRONMENTS, METHODS, (42, 43, 44)
+                args.environments, args.methods, (42, 43, 44)
             )
         ]
-    updates = 100 if args.phase == "tune" else 300
+    updates = args.tuning_updates if args.phase == "tune" else args.updates
     manifest = dict(
         phase=args.phase,
         trial_count=len(trials),
-        agents=96,
-        batch=4,
+        environments=list(args.environments),
+        methods=list(args.methods),
+        agents=args.agents,
+        batch=args.batch,
         steps=96,
         updates=updates,
         training_seeds=[7] if args.phase == "tune" else [42, 43, 44],
@@ -342,7 +407,11 @@ def main():
         validation_days=31,
         test_days=31,
         validation_selection="Maximize mean validation penalized return; retain earlier checkpoint on ties.",
-        learning_rate_selection="Maximize selected validation return; choose1e-4 on ties.",
+        learning_rate_selection=(
+            f"Fixed rate {args.learning_rate}; no new rate search."
+            if args.phase == "formal" and args.learning_rate is not None
+            else "Maximize selected validation return; choose1e-4 on ties."
+        ),
         test_access="None during tuning; each formal run evaluates its saved selected policy on31test days.",
         source_sha256=source_hashes,
         gpu=args.gpu,
@@ -381,9 +450,9 @@ def main():
             "--method",
             method,
             "--agents",
-            "96",
+            str(args.agents),
             "--batch",
-            "4",
+            str(args.batch),
             "--steps",
             "96",
             "--updates",
@@ -433,9 +502,9 @@ def main():
         print(json.dumps(completed[-1]), flush=True)
     if args.phase == "tune":
         rates = {}
-        for environment in ENVIRONMENTS:
+        for environment in args.environments:
             rates[environment] = {}
-            for method in METHODS:
+            for method in args.methods:
                 candidates = [
                     trial
                     for trial in completed
@@ -455,6 +524,8 @@ def main():
                     phase="complete",
                     completed_trials=len(completed),
                     learning_rates=rates,
+                    agents=args.agents,
+                    batch=args.batch,
                     source_sha256=source_hashes,
                 ),
                 indent=2,
@@ -471,7 +542,8 @@ def main():
 
         output = args.output / "figures"
         summary = collect_results(args.output, output)
-        write_table(summary, output)
+        if "ippo" in args.methods:
+            write_table(summary, output)
         validation_curves(
             json.loads((output / "curves.json").read_text()), output, clock=False
         )

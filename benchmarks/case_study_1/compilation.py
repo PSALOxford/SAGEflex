@@ -1386,7 +1386,6 @@ def plot_jit_boundaries(records, output):
                 record for record in records if record["environment"] == environment
             ]
             batches = sorted({record["num_envs"] for record in selected})
-            network = selected[0]["network"]
             axis = axes[column]
             for boundary in BOUNDARIES:
                 points = seed_statistics(
@@ -1439,7 +1438,7 @@ def plot_jit_boundaries(records, output):
                 transform=axis.transAxes,
                 fontweight="bold",
             )
-            axis.set_title("HEMS" if environment == "HEMS" else network.upper())
+            axis.set_title(environment)
             axis.tick_params(direction="out", length=3)
             incomplete = sorted(
                 {
