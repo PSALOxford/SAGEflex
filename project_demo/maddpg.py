@@ -1,4 +1,4 @@
-"""Self-contained MADDPG used by the SAGEflex custom-algorithm tutorial.
+"""Project-local MADDPG with continuous actions and a central critic.
 
 The tutorial uses n-step targets and current joint actions in the actor loss.
 It does not implement policy ensembles.

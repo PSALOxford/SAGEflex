@@ -1,4 +1,4 @@
-"""Formal 500-update HEMS experiment for the MADDPG tutorial."""
+"""Use the project learner with the three homes in the MADDPG guide."""
 
 from sageflex.envs import HEMS
 

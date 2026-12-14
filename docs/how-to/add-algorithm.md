@@ -32,14 +32,14 @@ Inference policies still accept public `TimeStep` dictionaries. See the
 
 ## Complete MADDPG example
 
-Download {download}`maddpg.py <../tutorials/examples/maddpg.py>` and
-{download}`maddpg_experiment.py <../tutorials/examples/maddpg_experiment.py>`.
+Download {download}`maddpg.py <../../project_demo/maddpg.py>` and
+{download}`hems_maddpg.py <../../project_demo/hems_maddpg.py>`.
 Copy them into `projects/maddpg/`, then initialise data, verify it, and train:
 
 ```shell
 mkdir -p projects/maddpg
-cp docs/tutorials/examples/maddpg.py projects/maddpg/maddpg.py
-cp docs/tutorials/examples/maddpg_experiment.py projects/maddpg/experiment.py
+cp project_demo/maddpg.py projects/maddpg/maddpg.py
+cp project_demo/hems_maddpg.py projects/maddpg/experiment.py
 uv run sageflex init-data --config projects/maddpg/experiment.py
 uv run sageflex verify-data data/tutorial_maddpg_24h \
   --config projects/maddpg/experiment.py
@@ -50,5 +50,5 @@ Test the real boundaries: one eager update, one jitted update, policy artifact
 round-trip, exact checkpoint resume, and common evaluator action shapes. Avoid
 testing every private helper.
 
-See {doc}`../tutorials/10_custom_algorithm` for the equations and walkthrough, and
+See {doc}`../how-to/maddpg` for the equations and walkthrough, and
 {doc}`../custom-algorithm` for the provisional interface details.
