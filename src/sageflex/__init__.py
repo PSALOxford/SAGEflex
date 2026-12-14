@@ -1,6 +1,7 @@
 """Small public API for SAGEflex."""
 
 from sageflex.api import (
+    animate_run,
     build_environment,
     build_episode_provider,
     build_experiment,
@@ -9,6 +10,7 @@ from sageflex.api import (
     load_config,
     plot_dispatch,
     plot_dispatches,
+    plot_run_costs,
     sweep,
     train,
     verify_data,
@@ -16,6 +18,7 @@ from sageflex.api import (
 
 
 __all__ = (
+    "animate_run",
     "build_environment",
     "build_episode_provider",
     "build_experiment",
@@ -24,6 +27,7 @@ __all__ = (
     "load_config",
     "plot_dispatch",
     "plot_dispatches",
+    "plot_run_costs",
     "sweep",
     "train",
     "verify_data",
