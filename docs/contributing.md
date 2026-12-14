@@ -273,7 +273,7 @@ type checker.
 ./ci/run_notebooks.sh
 ```
 
-Executes every tutorial notebook under `docs/tutorials/` using
+Executes the notebooks in `docs/tutorials/` and `docs/how-to/` with
 [nbmake](https://github.com/treebeardtech/nbmake) and fails if any cell raises
 an error. Expensive GPU tutorials use an explicit reduced CPU budget in CI;
 that mode checks the public lifecycle, not scientific performance. The script
@@ -288,7 +288,7 @@ write the executed copies to a separate directory and run:
 uv run python ci/check_notebook_outputs.py --update-from PATH
 ```
 
-Only declared cells are retained. The updater removes ANSI escapes, local
+Tag a code cell with `keep-output` to publish its output. Only those cells are retained. The updater removes ANSI escapes, local
 paths, compiler warnings, and long training logs; CI rejects uncurated output
 or notebooks that lose their expected figures.
 
