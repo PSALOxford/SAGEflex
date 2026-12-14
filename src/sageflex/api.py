@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from types import TracebackType
@@ -78,6 +78,48 @@ class ExperimentRuntime:
 
     def close(self) -> None:
         self.episode_provider.close()
+
+
+def init_data(
+    output_path: str | Path | None = None,
+    *,
+    config: Any | None = None,
+    input_fn: Callable[[str], str] = input,
+    print_fn: Callable[[str], None] = print,
+) -> Path:
+    """Create a profile package and return its directory.
+
+    Set ``output_path`` or supply a loaded experiment ``config`` to use its
+    data path and component schemas. By default, setup prompts for the time
+    grid and sources. Pass ``input_fn(prompt)`` to supply answers in a notebook.
+    Fill any custom CSV templates before calling :func:`verify_data`.
+    """
+    from sageflex.data.setup import initialise_data_package
+
+    return initialise_data_package(
+        output_path, config=config, input_fn=input_fn, print_fn=print_fn
+    )
+
+
+def verify_data(
+    dataset_path: str | Path,
+    *,
+    config: Any | None = None,
+    write_certificate: bool = True,
+    print_fn: Callable[[str], None] = print,
+) -> dict[str, Any]:
+    """Check a profile package and return its verification report.
+
+    Pass the loaded ``config`` for custom profile schemas. The verifier checks
+    the CSV columns, time indices, bounds and source counts. On success it
+    writes ``verification.json`` in ``dataset_path`` unless ``write_certificate``
+    is false. Verify the package again after changing a file.
+    """
+    from sageflex.data.verification import verify_data_package
+
+    return verify_data_package(
+        dataset_path, config=config, write_certificate=write_certificate, print_fn=print_fn
+    )
 
 
 def load_config(config_path: str | PathLike[str]) -> Any:
