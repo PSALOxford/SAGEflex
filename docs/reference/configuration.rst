@@ -202,3 +202,10 @@ Config, shapes, action cardinalities, device batches, profile assignments, and
 network topology are resolved before JIT and remain static. State, actions,
 profile rows, rewards, costs, constraints, and PRNG keys are runtime arrays.
 Changing a static shape normally triggers a new compilation.
+
+.. toctree::
+   :hidden:
+   :maxdepth: 1
+
+   ../how-to/configure-experiment
+   ../how-to/lifecycle

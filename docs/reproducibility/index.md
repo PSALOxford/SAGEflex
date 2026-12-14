@@ -1,54 +1,88 @@
-# Benchmarks and reproducibility
+# Benchmarks
 
-Software performance, policy quality, constraint behavior, and numerical
-correctness require separate measurements. Each result needs its protocol and
-machine-readable evidence.
+Use the paper’s case studies to distinguish three questions: how fast
+the solver runs, how many samples a policy needs and how large a network
+fits on the available hardware.
 
-## Choose the evidence you need
+## Sparse AC power flow
 
-| Question | Page |
-| --- | --- |
-| Which power-flow solver should I use on an NVIDIA GPU? | {doc}`power-flow-solvers` |
-| Which networks were compared with OpenDSS and pandapower? | {doc}`network-coverage` |
-| Can material initial overload and SOC shortfall both decrease? | {doc}`joint-constraints` |
-| How do dual rates affect coupled GradMAP constraints? | {doc}`coupled-gradmap` |
-| Can several feeders influence transmission congestion? | {doc}`multiple-feeders` |
-| What exactly should a benchmark record? | {doc}`methodology` |
-| Why can the same seed differ across hardware? | {doc}`hardware-variation` |
-| What CPU/GPU runtime evidence is checked in? | {doc}`../benchmarks` |
-| What research baselines exist, and what are their caveats? | {doc}`../science-baselines` |
-| How are validation and test separated? | [Training and model selection](../training.md#select-a-policy-without-test-leakage) |
-| What does a run preserve? | {doc}`../reference/run-artifacts` |
+The native JAX solver was faster than the cuDSS backend on average in
+the paper’s batched forward tests, for both distribution and transmission
+networks. The faster choice for an individual network depends on its
+sparsity pattern and the batch size.
 
-The checked-in science records are historical protocol calibrations, not
-claims that one algorithm has converged, dominates another, or guarantees
-constraint satisfaction. Read each record's notice before reusing a number.
+[Compare the solvers](power-flow-solvers.md) ·
+[Check network coverage](network-coverage.md)
 
-Historical measurements remain bound to their recorded source and protocol.
-The standalone power-flow comparison has a separate current campaign; do not
-combine its numbers with older algorithm or environment-throughput records.
+## Training throughput
+
+Passing actions and observations through host memory at every step slows
+training. Compiling the rollout keeps these exchanges on the GPU.
+SAGEflex also compiles the loss and optimiser step with the rollout.
+
+The EPyMARL comparison reports environment steps per second during IPPO
+training. EPyMARL counts partial rollouts and includes worker startup.
+SAGEflex counts completed steps after GPU warmup. These timings do not
+isolate the power flow solver.
+
+[Compilation and worker experiments](https://github.com/PSALOxford/SAGEflex/tree/main/benchmarks/case_study_1) ·
+[JAX execution](../concepts/jax-execution.md)
+
+## Policy learning
+
+In all three environments, GradMAP reduced validation cost and
+constraint violations in fewer environment steps than IPPO, MAPPO
+and QMIX. This compares samples, not seconds.
+Check the [battery dispatch](../concepts/representative-environments.md#battery-dispatch)
+to see which physical limits changed the actions.
+
+[Learning experiments](https://github.com/PSALOxford/SAGEflex/tree/main/benchmarks/case_study_3) ·
+[Policy animations](policy-gallery.md)
+
+## Fleet control
+
+GradMAP trained over a million controllers without sharing policy
+parameters. Each GPU simulated complete copies of a network of IEEE8500
+feeders. The feeders share an upstream bus. The rings in the
+[network drawing](../_static/gallery/million_agents_topology.png)
+show the layout, not additional electrical connections.
+
+On held-out days, these policies reduced mean daily cost and aggregate
+constraint violations relative to a controller that issued zero commands.
+A zero command need not mean zero applied power.
+
+[Fleet experiment](https://github.com/PSALOxford/SAGEflex/tree/main/benchmarks/case_study_4) ·
+[Training curves](../_static/gallery/million_agents_training.png)
+
+## Reproduce a result
+
+The [experiment guide](https://github.com/PSALOxford/SAGEflex/blob/main/benchmarks/PAPER.md)
+maps each paper figure and table to its source. Each directory has a
+`run.py` for the experiment and a `plot.ipynb` for saved measurements.
+Keep the [measurement protocol](methodology.md), [hardware](hardware-variation.md)
+and [run files](../reference/run-artifacts.md) with the results.
 
 ```{toctree}
+:hidden:
 :maxdepth: 1
 
 power-flow-solvers
 network-coverage
 policy-gallery
+methodology
+hardware-variation
 joint-constraints
 coupled-gradmap
 multiple-feeders
-methodology
-hardware-variation
-../benchmarks
-../science-baselines
-../sweeps-and-tracking
+Runtime archive <../benchmarks>
+Learning archive <../science-baselines>
 ```
 
 ## Historical measurement records
 
-Superseded pilot configs and their narrative reports are no longer maintained
-as examples. Their original configurations, measurements and negative results
-remain in these records; they are not recommendations or new results for D.
+The earlier [runtime](../benchmarks.md) and [learning](../science-baselines.md)
+records describe their own source revisions. Do not combine them with the
+paper’s measurements. The pilot studies below include negative results.
 
 | Study | Retained evidence |
 | --- | --- |

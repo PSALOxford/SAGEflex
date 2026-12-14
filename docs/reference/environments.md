@@ -1,9 +1,11 @@
 # Environments
 
 Each agent controls devices behind a meter. A transition advances device
-physics, sums meter powers, solves the network, then constructs the next state
-and learning signals. Choose the network scale below; reset/step share one
-interface.
+physics, sums meter powers, solves the network and returns the next
+state and learning signals.
+
+[Compare battery dispatch](../concepts/representative-environments.md#battery-dispatch) ·
+[Reset and step](environment-contract.md) · [Device equations](devices.md)
 
 | Environment | System boundary | Network order | Global constraints |
 | --- | --- | --- | --- |
@@ -52,18 +54,18 @@ $F_{limit}>0$ and the
 transmission solve converges; when disabled, its margin and violation are zero.
 Voltage constraints are inapplicable after the corresponding failed solve.
 If an injected coupled network uses different distribution voltage bands, define
-$\ell_f=v_{min,f}-\min_i v_{f,i}$, $u_f=\max_i v_{f,i}-v_{max,f}$, and
+$d_f=v_{min,f}-\min_i v_{f,i}$, $u_f=\max_i v_{f,i}-v_{max,f}$, and
 $s_f=L(v_{max,f}-v_{min,f})/2$ for each feeder's energised phases. The raw
-signed margin is $B(\max_f\ell_f,\max_f u_f)$; the normalized signed margin is
-$B(\max_f(\ell_f/s_f),\max_f(u_f/s_f))$. Violations are their positive parts.
+signed margin is $B(\max_f d_f,\max_f u_f)$; the normalized signed margin is
+$B(\max_f(d_f/s_f),\max_f(u_f/s_f))$. Violations are their positive parts.
 Thus an undervoltage on one feeder and an overvoltage on another both count;
 identical bands reduce to the common-band formula above.
 
 In current mode the separate `transmission_current` signal is
-$[\max_{\ell,e}(I_{\ell,e}/I^{max}_{\ell,e}-1)]_+/L$, with end
+$[\max_{b,e}(I_{b,e}/I^{max}_{b,e}-1)]_+/L$, with branch $b$ and end
 $e\in\{\mathrm{from},\mathrm{to}\}$. Its signed margin omits the positive
 part. Raw `transmission_current_A` instead reports
-$[\max_{\ell,e}(I_{\ell,e}-I^{max}_{\ell,e})]_+$ in A. Different limits mean
+$[\max_{b,e}(I_{b,e}-I^{max}_{b,e})]_+$ in A. Different limits mean
 the worst relative and worst absolute overload need not be on the same branch.
 The separate solver report remains available even when no solver-failure
 penalty is configured. These scales are optimization choices rather than
@@ -284,8 +286,10 @@ The shared constructor parameters and callable methods are in
 environment-contract
 devices
 networks
-../concepts/scientific-semantics
-../concepts/mental-model
 ../custom-environment
 ../custom-network-block
+../how-to/add-device
+../how-to/add-environment
+../how-to/custom-hems
+../how-to/add-network
 ```

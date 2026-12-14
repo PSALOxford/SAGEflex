@@ -1,22 +1,27 @@
-# Mental model
+# Software architecture
 
-SAGEflex builds a fixed-shape JAX program from a Python configuration and
-verified profile data. Training or evaluation runs that program. The saved
-files record the configuration, data identity, policies, and results.
+An experiment starts with a Python configuration and a set of verified
+profiles. The environment maps a policy’s actions to devices, solves the
+network and returns the observations, costs and constraint violations
+for the next decision.
 
-```{mermaid}
-flowchart LR
-    C[Python config] --> B[Build and validate]
-    D[Verified profile package] --> B
-    B --> R[Resolved agents, devices,<br/>profiles, and network]
-    R --> J[Fixed-shape JAX runtime]
-    J --> L[Training or evaluation shell]
-    L --> A[Run bundle:<br/>identity, metrics, policies,<br/>checkpoints, reports]
-```
+:::{figure} /_static/paper/modules.svg
+:width: 100%
+:class: sf-paper
+:alt: SAGEflex modules and their dependencies, from devices and networks to training, evaluation and visualisation.
 
-SAGEflex reads the configuration and files during construction on the CPU.
-A compiled step receives arrays and fixed static structure. It does not read
-files, search registries, or discover objects.
+The environment connects the physical model to the learner. You can also
+call the network solver directly, without building an environment.
+:::
+
+The `devices` and `networks` modules define the physical equations.
+`agents` assigns devices to controllers. `data` supplies the profiles.
+`env_tools` resolves the layout before `envs` runs a transition.
+
+Each learner in `algorithms` owns its update rule. `algorithm_tools`
+provides common training operations. `evaluation` replays a saved policy,
+and `viz_tools` plots the resulting traces. File access and name resolution
+stay outside the compiled step.
 
 ## Experiment vocabulary
 
@@ -113,8 +118,8 @@ Agents in the same execution group do not necessarily share parameters.
 The built-in IPPO learner uses its configured actor and critic architectures
 across execution groups. Input/output widths follow each group's specs;
 it does not select a separate architecture for each agent.
-{doc}`../how-to/heterogeneous-agents` shows the actual shapes, parameter
-ownership, and training workflow.
+The [MAPPO example](../tutorials/2_09_training_distnet_mappo_heterogeneous.ipynb)
+shows how action sizes and parameter sharing affect the execution groups.
 
 ## Static and dynamic values
 
@@ -128,6 +133,5 @@ custom state update may change leaf values, but not the tree, shape, or dtype.
 
 ## Next step
 
-Read {doc}`scientific-semantics` before interpreting a metric, or follow
-{doc}`../how-to/device-meter-network` to see these objects in a runnable
-example.
+Read {doc}`scientific-semantics` before interpreting a metric, or see
+[how to reset and step an environment](../reference/environment-contract.md#minimal-reset-and-step).

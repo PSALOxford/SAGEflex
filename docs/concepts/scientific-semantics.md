@@ -1,8 +1,31 @@
-# Scientific semantics
+# The coordination problem
 
-The maintained grid environments share these physical and learning conventions.
-For environment-specific differences, see
-{doc}`../reference/environments`.
+A controller can charge a battery when electricity is cheap. If every
+controller does that at once, demand can exceed the site import limit.
+On a feeder, the same actions can lower the voltage at a distant bus.
+
+## What the agents control
+
+Agent $i$ chooses an action vector $\mathbf a_{i,t}$ for its devices.
+The devices convert these commands into applied powers $\mathbf p_{i,t}$.
+The operating cost depends on those powers, the agent’s own net passive
+demand $d_{i,t}$ and the tariffs $\tau_{i,t}$.
+
+$$
+\min_\pi\ \mathrm{E}_\pi\!\left[
+  \sum_t\sum_i C_i(\mathbf p_{i,t},d_{i,t},\tau_{i,t})
+\right].
+$$
+
+The network sees **all** injections, including passive loads outside the
+agents’ meters. Its equations determine which combinations of actions
+satisfy the grid limits. Device limits also apply, including requirements
+on the final state. A learner can penalise violations without guaranteeing
+that the resulting policy satisfies every limit.
+
+[Compare the environments](representative-environments.md) ·
+[Constraint definitions](../reference/environments.md) ·
+[Learning objectives](../reference/algorithms.md)
 
 ## Power, energy, and signs
 
@@ -12,13 +35,14 @@ Active power uses kW and follows the meter-load convention:
 - negative means generation or export.
 
 Reactive power uses kVAr with positive import. Distribution voltage magnitude
-uses per unit (p.u.), line current uses A, and transmission line flow uses MVA.
+uses per unit (p.u.), line current uses A, and transmission limits can use apparent
+power in MVA or current in A.
 Energy over one regular step is power multiplied by `dt` in hours.
 
 For one agent meter,
 
 $$
-P_{a,t} = \sum_{d\in\mathcal D_a} P_{d,t},
+P_{a,t} = \sum_{d\inD_a} P_{d,t},
 $$
 
 where passive demand is positive, passive solar is negative, a battery uses
@@ -37,8 +61,8 @@ C^{\mathrm{energy}}_{a,t} = \Delta t\left[
 $$
 
 Power is kW, price is GBP/kWh, and $\Delta t$ is hours, so the result is GBP
-per step. SAGEflex adds device degradation, comfort, or generator costs
-separately. `TimeStep.costs.raw_agent` stores agent costs in physical units.
+per step. Device degradation and generator fuel costs enter separately.
+The heat pump’s comfort range is a constraint. `TimeStep.costs.raw_agent` stores agent costs in physical units.
 The normalized field stores the scaled costs used for learning.
 
 If $\bar P$ is the mean configured maximum power over controllable devices

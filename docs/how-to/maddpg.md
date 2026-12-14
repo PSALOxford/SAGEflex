@@ -22,7 +22,7 @@ dispatch results. It does not make the action spaces or sample budgets identical
 ## 1. Problem and CTDE assumptions
 
 Let there be {math}`A` agents. At time {math}`t`, agent {math}`i` observes
-{math}`o_{i,t}\in\mathbb{R}^{O}` and emits a continuous action
+{math}`o_{i,t}\in\mathbf{R}^{O}` and emits a continuous action
 {math}`a_{i,t}\in[-1,1]^D`.
 
 MADDPG uses centralized training with decentralized execution (CTDE):
@@ -106,7 +106,7 @@ The environment supplies the cost-based reward
 {math}`\widehat{r}_{i,t}`, while the soft algorithm applies the configured
 constraint coefficients before storing replay. If
 {math}`c^{\mathrm{agent}}_{i,k,t}` and
-{math}`c^{\mathrm{global}}_{\ell,t}` are applicable normalized violations,
+{math}`c^{\mathrm{global}}_{j,t}` are applicable normalized violations,
 then
 
 ```{math}
@@ -117,7 +117,7 @@ r_{i,t}
 \left(
 \sum_k \lambda_k c^{\mathrm{agent}}_{i,k,t}
 +
-\sum_\ell \lambda_\ell c^{\mathrm{global}}_{\ell,t}
+\sum_j \lambda_j c^{\mathrm{global}}_{j,t}
 \right).
 ```
 
@@ -149,7 +149,7 @@ Q_{\bar{\phi}_i}(\mathbf{o}_{t+h_t},\mathbf{a}'_{t+h_t}).
 The target is stopped before differentiating. The masked critic objective is
 
 ```{math}
-\mathcal{L}_Q(\phi_1,\ldots,\phi_A)
+L_Q(\phi_1,\ldots,\phi_A)
 =
 \frac{
 \sum_{t,i}m_t
@@ -181,7 +181,7 @@ For actor {math}`i`, the critic sees current actions from every actor:
 where {math}`\operatorname{sg}` means stop-gradient. The objective is
 
 ```{math}
-\mathcal{L}_{\mu_i}(\theta_i)
+L_{\mu_i}(\theta_i)
 =
 -\frac{
 \sum_t m_t
@@ -190,9 +190,9 @@ Q_{\phi_i}(\mathbf{o}_t,\widetilde{\mathbf{a}}_{i,t})
 \sum_t m_t
 },
 \qquad
-\mathcal{L}_{\mu}
+L_{\mu}
 =
-\frac{1}{A}\sum_i\mathcal{L}_{\mu_i}.
+\frac{1}{A}\sum_iL_{\mu_i}.
 ```
 
 Using replay actions for the other agents would define a
@@ -207,7 +207,7 @@ The first runner update ignores the untrained actors and fills replay with
 independent uniform actions:
 
 ```{math}
-a^{\mathrm{env}}_{i,t}\sim\mathcal{U}[-1,1].
+a^{\mathrm{env}}_{i,t}\sim\mathrm{U}[-1,1].
 ```
 
 Later updates add independent Gaussian exploration before clipping to the
@@ -222,7 +222,7 @@ a^{\mathrm{env}}_{i,t}
 -1,1
 \right),
 \qquad
-\epsilon_{i,t}\sim\mathcal{N}(0,I).
+\epsilon_{i,t}\sim\mathrm{N}(0,I).
 ```
 
 For runner update {math}`u`, after {math}`K` uniform warm-up updates, the

@@ -1,9 +1,9 @@
 Python functions
 ================
 
-Run from a checkout with a verified data package. These functions execute on
-the host; environment and learner operations inside them use JAX. They write
-local files as documented. Remote tracking is optional.
+Start with :func:`sageflex.load_config`. A configuration is enough to
+plot a network. To train a policy, first prepare and verify the profiles.
+Use the run directory returned by :doc:`train` to evaluate or replay it.
 
 Prepare data
 ------------
@@ -26,7 +26,12 @@ Load and build
 Train and evaluate
 ------------------
 
-.. autofunction:: sageflex.train
+.. raw:: html
+
+   <span id="sageflex.train"></span>
+
+:doc:`sageflex.train <train>` trains a policy and saves its configuration,
+checkpoints and metrics.
 
 .. autofunction:: sageflex.evaluate
 

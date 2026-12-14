@@ -4,8 +4,13 @@ orphan: true
 
 # Training and model selection
 
-For a first run, use
-{doc}`quickstart`; for exact fields, use {doc}`reference/configuration`.
+Call {py:func}`sageflex.train` with an experiment configuration. SAGEflex
+records the policy, metrics and checkpoints in a run directory. Use
+validation episodes to choose a policy and reserve the test set for
+[evaluation](evaluation.md).
+
+[CPU quickstart](quickstart.md) · [Training options](reference/configuration.rst) ·
+[Training notebooks](tutorials/index.md#2-train-a-policy)
 
 ## Start one run
 
@@ -153,19 +158,14 @@ The checkout example
 {download}`prdl_gradmap_ieee13_multigpu.py <../conf/distnet/prdl_gradmap_ieee13_multigpu.py>`
 imports the adjacent
 {download}`prdl_gradmap_ieee13.py <../conf/distnet/prdl_gradmap_ieee13.py>`;
-keep both files together if copying them outside the checkout. It selects
-cuDSS for distribution physics and its implicit derivative. Install
-the CUDA 13 extra described in {doc}`installation`, then initialize, verify
-and train this config through the same commands as any other experiment.
-cuDSS creates separate device-local factors. Its factor cache must hold the
-replicas used by the experiment; see {doc}`reference/networks`.
+keep both files together if copying them outside the checkout. It uses
+`native_lu` for both distribution power flow and its implicit derivative.
+Choose a JAX installation for your hardware, then prepare data and train
+as for a single device. No cuDSS package is needed.
 
-Two-CPU-device comparisons cover synchronized updates, unequal episode
-lengths, seed batching and saved-checkpoint resume. Each local GPU is checked
-separately for cuDSS. **Same-model multi-GPU execution, cuDSS concurrency and
-speedup still require hardware validation.** The local Blackwell/A6000 pair
-cannot run a shared JAX mesh executable. This feature does not establish the
-paper's million-agent capacity or scaling result.
+Use matching GPUs. Each must have room for the full network and all
+policy parameters. The [fleet study](reproducibility/index.md#fleet-control)
+shows how this layout works with independent policies.
 
 ## Startup and recording
 
@@ -224,7 +224,7 @@ what can be removed and what is always retained.
 | `mappo` | local actor | centralized critic | fixed penalties |
 | `qmix` | local Q values | monotonic mixer with global observation | fixed penalties |
 | `prdl-*` | corresponding base method | corresponding base method | projected dual ascent |
-| `gradma` | local Gaussian policy | differentiable DistNet rollout | fixed penalties |
+| `gradma` | local Gaussian policy | differentiable environment rollout | fixed penalties |
 | `gradmap` | local Gaussian policy | cached-gradient proximal updates | fixed penalties |
 | `prdl-gradma`, `prdl-gradmap` | as base method | as base method | projected dual ascent |
 
@@ -245,13 +245,12 @@ projected dual ascent; the base identities use fixed constraint penalties. See
 {doc}`reference/algorithms` for the equations, numerical evidence, and dynamic
 failure checks.
 
-If `invalid_environment_gradient_fraction` becomes positive, training warns
-about skipped rollout rows: a forward solve failed or action gradients were
-non-finite; the metric does not distinguish these causes. Complete rejection
-of a chunk triggers a separate `CRITICAL WARNING` and an end-of-run reminder,
-without stopping training. Later fractions remain in `metrics.jsonl`.
-See {doc}`reproducibility/power-flow-solvers` for the warning behavior and when cuDSS may
-improve linear-solve robustness. Training never switches solvers automatically.
+`invalid_environment_gradient_fraction` counts rollouts with a non-finite
+adjoint component before the solver replaces it with zero. This can affect
+accuracy without discarding the rollout. `rejected_environment_gradient_fraction`
+counts rows excluded after a failed forward solve or a non-finite action
+gradient. Check the [gradient diagnostics](reproducibility/power-flow-solvers.md#skipped-environment-gradient-rows)
+before interpreting the run. Training never switches solvers automatically.
 
 Primal-dual optimization is a constraint-handling framework, not a formal
 safety shield. Report held-out physical-unit violations and applicability,

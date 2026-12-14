@@ -53,5 +53,5 @@ agents, each device type, and network-owned demand:
 Replacement assignment never remaps a device on every episode. Dataset
 episodes remain chronological within each source trajectory.
 
-See {doc}`../how-to/convert-time-series` for raw-to-processed plots and
+See [Tutorial 1](../tutorials/1_dataset.ipynb) for profile conversion and plots, and
 {doc}`../how-to/dataset-authoring` for the exact CSV and manifest format.

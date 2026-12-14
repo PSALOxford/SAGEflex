@@ -31,12 +31,10 @@ Inject the instance through `environment_options["network"]` or construct it in 
 project-local environment's `build_network`. Validate meter injections with
 `sageflex.networks.api.validate_meter_injections`.
 
-Run the focused contract checks and the executable tutorial:
+Run the network contract checks:
 
 ```shell
 uv run pytest tests/unit/envs/test_network_blocks.py -q
-uv run --with nbmake pytest --nbmake \
-  docs/how-to/replace-network.ipynb -q
 ```
 
 See {doc}`../custom-network-block` for the complete lossy-copper example and

@@ -1,24 +1,12 @@
 # CPU quickstart
 
-Prepare data, run one IPPO update on CPU, evaluate the saved policy, and plot
-dispatch. No external account is required; W&B is off. One update checks
-installation, not policy quality.
+Train an IPPO policy, evaluate the saved policy and plot the dispatch.
+This short CPU run checks your installation. It does not test policy
+quality or require a tracking account.
 
-```{admonition} Real-world data is the default
-:class: important
-Choosing `no` when `init-data` asks about custom data creates a reusable package
-from 20 CLNR residential-demand traces, Oxford solar and temperature series
-from Renewables.ninja, and Octopus Agile price records. These sources come from
-different calendar periods. They were not measured together. See {doc}`reference/data`
-for the exact dates, transformations, checksums, capacity limits, and
-source-specific terms.
-```
-
-```{admonition} Full GPU training example
-:class: tip
-Use {doc}`tutorials/2_01_training_hems_ippo` for a three-site HEMS run and
-saved results, or download {download}`quickstart.py`.
-```
+Use the commands below or go to the [Python workflow](#python-workflow).
+For a complete training example, see [HEMS with IPPO](tutorials/2_01_training_hems_ippo.ipynb)
+or download {download}`quickstart.py`.
 
 ## 1. Install
 
@@ -31,6 +19,10 @@ uv sync --dev
 See {doc}`installation` for accelerator installation.
 
 ## 2. Initialise and verify the profiles
+
+The default data combines household demand, Oxford weather and electricity
+tariffs from different years. See [profile data](concepts/profiles.md)
+for source details and assignment options.
 
 The smoke config declares `data_path="hems"`, which resolves to the repository
 directory `data/hems`. Create it with the bundled source profiles:
@@ -81,7 +73,7 @@ Expected output structure (numbers vary by run):
 
 ```text
 Episode data: Grain | cache=... | storage=memory | ...
-JIT compilation: ...s
+JIT compilation and warm-up: ...s
 Initial policy | step=0 | episode_return_mean=... | cost=...
 Training completed: 1/1 updates in ...s
 Run bundle: runs/<timestamp>_ippo_HEMS
@@ -137,17 +129,6 @@ substation power, and end-of-interval physical state.
 
 For the schema and interruption behavior, see
 {doc}`reference/run-artifacts`.
-
-## Measured example
-
-The Python workflow below was rerun on 2026-11-28 with Python 3.12.12,
-JAX/jaxlib 0.11.1 and the CPU backend on an AMD EPYC 7453 host, restricted
-to eight logical CPUs. Training, one-seed evaluation of one test episode,
-dispatch replay and PNG generation completed in one process in 15.1 seconds.
-Compilation and warm-up took 3.28 seconds. The evaluation cost was
-0.0605 GBP for that one-hour episode. This checks the workflow, not policy
-convergence. The verified dataset already existed; other jobs used separate
-CPU cores. These are single-run timings, not a performance comparison.
 
 ## Python workflow
 
