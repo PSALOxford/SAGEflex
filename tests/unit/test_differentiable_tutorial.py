@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-TUTORIAL_PATH = REPOSITORY_ROOT / "docs/tutorials/07_differentiable_hems.ipynb"
+TUTORIAL_PATH = REPOSITORY_ROOT / "docs/how-to/differentiate-hems.ipynb"
 
 
 def test_differentiable_tutorial_uses_the_public_environment_gradient() -> None:

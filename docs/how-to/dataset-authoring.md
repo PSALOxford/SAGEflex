@@ -1,15 +1,25 @@
-# Dataset authoring guide
+# Write a dataset manifest
 
 A dataset directory stores reusable time-series profiles. The experiment
 config maps profile IDs to agents, devices, and network loads. The same
 verified dataset can support different agent counts, device layouts,
 distribution feeders, and transmission cases.
 
-## Start with the guided command
+## Create a data package
 
-Start from the experiment config that you intend to run. Every config names one
-initialized package explicitly; SAGEflex never falls back to a bundled runtime
-dataset. For example, `conf/hems/ippo.py` points to `data/hems`, so run:
+Load the config for your experiment. For example, `conf/hems/ippo.py` sets
+the package directory to `data/hems`. In Python, use:
+
+```python
+import sageflex
+
+config = sageflex.load_config("conf/hems/ippo.py")
+profiles = sageflex.init_data(config=config)
+# Fill any custom CSV templates before verification.
+report = sageflex.verify_data(profiles, config=config)
+```
+
+For the same setup in the shell, run:
 
 ```console
 sageflex init-data --config conf/hems/ippo.py
@@ -157,16 +167,15 @@ FLEXIBLE_LOAD_SPEC = DeviceSpec(
 
 For a custom environment or device catalog, select the environment class
 explicitly and put its immutable `agent_spec` / `device_specs` on the class.
-Then use a config selecting that environment as the schema source:
+Load the config that selects your environment. SAGEflex uses its schemas to
+create the templates and check the completed files.
 
-```console
-sageflex init-data --config conf/my_custom_env.py
-sageflex verify-data data/my-study --config conf/my_custom_env.py
+```python
+config = sageflex.load_config("conf/my_custom_env.py")
+profiles = sageflex.init_data(config=config)
+# Fill the new device columns in the CSV files.
+report = sageflex.verify_data(profiles, config=config)
 ```
-
-The commands resolve the same class-level specs that environment construction
-uses. Do not duplicate a new device's schema inside the CLI or a second
-callback/configuration layer.
 
 A static device such as a battery does not need a profile schema. A device that
 needs external time-series data but omits `profile_schema` receives no generated

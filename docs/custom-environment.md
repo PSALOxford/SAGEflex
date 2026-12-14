@@ -14,7 +14,7 @@ consume episode batches and must not open, resample, repair, or reinterpret
 CSV files.
 
 Start with
-[Tutorial 6: Customize a Research Environment](tutorials/06_training_tutorial_3.md)
+[Customize a research environment](how-to/custom-hems.md)
 for a short example using direct class methods.
 
 ## Read and modify the grid RL formulation
@@ -1024,4 +1024,4 @@ uv run pytest tests/unit/envs -q
 sageflex train conf/myenv/ippo.py
 ```
 
-See the [Dataset Authoring Guide](tutorials/06_dataset_authoring.md).
+See the [Dataset Authoring Guide](how-to/dataset-authoring.md).

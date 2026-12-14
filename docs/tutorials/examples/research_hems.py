@@ -1,4 +1,4 @@
-"""Readable custom HEMS used by Tutorial 6."""
+"""Readable custom HEMS for the custom environment guide."""
 
 from dataclasses import dataclass
 from numbers import Real

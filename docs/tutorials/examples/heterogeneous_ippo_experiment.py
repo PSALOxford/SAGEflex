@@ -21,7 +21,7 @@ passive_devices = [
 ]
 
 config = dict(
-    # Required subpath below repository data/. Tutorial 12 sets a fresh path.
+    # Required subpath below repository data/. The heterogeneous agent example sets a fresh path.
     data_path="tutorial_heterogeneous_agents",
     algorithm=IPPO,
     environment=HEMS,

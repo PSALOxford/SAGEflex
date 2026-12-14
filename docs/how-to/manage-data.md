@@ -5,8 +5,18 @@ Every experiment must use an initialized and verified package below repository
 
 ## Create the package
 
-Use the experiment config so the terminal can resolve agent, device, and
-network profile schemas:
+In Python, pass your experiment configuration to both calls. If you choose
+custom profiles, fill the CSV templates before you run the last line.
+
+```python
+import sageflex
+
+config = sageflex.load_config("conf/hems/ippo.py")
+profiles = sageflex.init_data(config=config)
+report = sageflex.verify_data(profiles, config=config)
+```
+
+From the terminal, use the same configuration:
 
 ```shell
 uv run sageflex init-data --config conf/hems/ippo.py
@@ -18,7 +28,7 @@ Specify the time resolution in either case.
 The command creates templates and a `data-plan.json`. You must supply the
 measurements for any groups that you selected as custom data.
 
-## Verify it
+## Verify the package from the terminal
 
 ```shell
 uv run sageflex verify-data data/hems --config conf/hems/ippo.py
@@ -43,5 +53,5 @@ agents, each device type, and network-owned demand:
 Replacement assignment never remaps a device on every episode. Dataset
 episodes remain chronological within each source trajectory.
 
-See {doc}`../tutorials/05_training_tutorial_2` for raw-to-processed plots and
-{doc}`../tutorials/06_dataset_authoring` for the exact CSV and manifest format.
+See {doc}`../how-to/convert-time-series` for raw-to-processed plots and
+{doc}`../how-to/dataset-authoring` for the exact CSV and manifest format.

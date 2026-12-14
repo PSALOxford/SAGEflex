@@ -113,7 +113,7 @@ Agents in the same execution group do not necessarily share parameters.
 The built-in IPPO learner uses its configured actor and critic architectures
 across execution groups. Input/output widths follow each group's specs;
 it does not select a separate architecture for each agent.
-{doc}`../tutorials/12_heterogeneous_agents` shows the actual shapes, parameter
+{doc}`../how-to/heterogeneous-agents` shows the actual shapes, parameter
 ownership, and training workflow.
 
 ## Static and dynamic values
@@ -129,5 +129,5 @@ custom state update may change leaf values, but not the tree, shape, or dtype.
 ## Next step
 
 Read {doc}`scientific-semantics` before interpreting a metric, or follow
-{doc}`../tutorials/01_env_blocks_tutorial` to see these objects in a runnable
+{doc}`../how-to/device-meter-network` to see these objects in a runnable
 example.

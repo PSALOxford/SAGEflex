@@ -98,7 +98,7 @@ on the environment class and override the named `GridEnv` methods directly.
 Runtime differentiability signatures and the special `differentiable_hems`
 learner were removed with them: use the ordinary physical-action transition,
 validate derivatives numerically, and check actual solver convergence and
-finite gradients. Tutorial 7 shows that direct JAX path.
+finite gradients. See {doc}`../how-to/differentiate-hems` for a worked example.
 
 The same cleanup replaced abbreviated or misleading names elsewhere. Configs
 must use the current names directly; the loader does not keep silent aliases.
