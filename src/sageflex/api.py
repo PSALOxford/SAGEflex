@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from sageflex.env_tools.interface import SAGEflexEnv
     from sageflex.algorithm_tools.sweeps import SweepSelection, SweepSpec
     from matplotlib.animation import FuncAnimation
+    from matplotlib.axes import Axes
     from sageflex.viz_tools.animation import AnimationTopology
 
 
@@ -613,6 +614,21 @@ def plot_dispatches(
         data_path=data_path,
         agents=agents,
     )
+
+
+def plot_network(
+    network: Any, *, meter_types: Sequence[str] | None = None, ax: Axes | None = None
+) -> Axes:
+    """Draw a network or a DistNetEnv or TransDistNetEnv configuration.
+
+    Use ``sageflex.plot_network(config)`` to show the configured site meters
+    without loading profiles, building an experiment or solving a power flow.
+    Pass meter types in agent order to distinguish them by marker shape.
+    Supply ``ax`` to draw in an existing figure.
+    """
+    from sageflex.viz_tools import plot_network as draw
+
+    return draw(network, meter_types=meter_types, ax=ax)
 
 
 def plot_run_costs(run_directory: str | Path, save_path: str | Path | None = None) -> Path:

@@ -22,7 +22,6 @@ from sageflex.networks.distribution import DistributionNetwork
 from sageflex.networks.transmission_distribution import (
     TransmissionDistributionNetwork,
 )
-from sageflex.networks.transmission_nr_sparse import make_pv_connection_case
 
 from sageflex.evaluation.rollouts import RolloutTrace
 from sageflex.viz_tools.network_series import substation_power_series
@@ -197,7 +196,7 @@ def build_grid_layout(env) -> GridLayout:
     Build a stable layout once.
     """
     if isinstance(env.network, TransmissionDistributionNetwork):
-        return _build_coupled_layout(env)
+        return _build_coupled_layout(env.network, env.device_to_agent, env.device_types_list)
     return _build_feeder_layout(
         _distribution_network(env).feeder, np.asarray(env.device_net_indices),
         device_types=env.device_types_list,
@@ -310,13 +309,84 @@ def _build_feeder_layout(network, device_net_indices, *, device_types=None) -> G
     )
 
 
-def plot_network(network: DistributionNetwork, *, meter_types=None, ax=None):
-    """Draw a distribution feeder and its optional resource connections.
+def _network_from_config(config, agent_names):
+    """Build only the networks and meter connections needed for the drawing."""
+    from sageflex.env_tools.feeder import build_distribution_feeders
+    from sageflex.envs import DistNetEnv, TransDistNetEnv
+    from sageflex.envs.trans_distnet_env import EnvironmentParameters
+    from sageflex.networks.transmission import TransmissionNetwork
+
+    options = config.environment_options
+    if options.get("network") is not None:
+        return options["network"]
+    # The first device with an explicit connection sets the site meter.
+    meter_to_bus = [
+        next((int(d["net_index"]) for d in site["devices"] if d.get("net_index") is not None), None)
+        for site in config.agent_configs
+    ]
+    feeder_options = dict(
+        network_name=config.network_name, num_meters=len(agent_names),
+        seed=options.get("network_seed", 42), meter_to_bus=meter_to_bus,
+    )
+    if issubclass(config.environment, DistNetEnv):
+        return DistributionNetwork.create(**feeder_options)
+    if not issubclass(config.environment, TransDistNetEnv):
+        raise TypeError("plot_network requires a DistNetEnv or TransDistNetEnv configuration.")
+
+    feeders = options.get("distribution_feeders")
+    if feeders is None:
+        distributions = (DistributionNetwork.create(**feeder_options),)
+        meter_indices = None
+    else:
+        distributions, indices = zip(
+            *build_distribution_feeders(feeder_options, feeders, agent_names), strict=True
+        )
+        meter_indices = tuple(np.asarray(rows, dtype=np.int32) for rows in indices)
+    parameters = options.get("environment_parameters", EnvironmentParameters())
+    transmission = TransmissionNetwork.create(
+        case_name=options.get("transmission_case", "case14"),
+        distribution_power_scale=1.0,  # A drawing needs no power calibration.
+        connection_bus=(
+            options.get("transmission_connection_bus", 10) if feeders is None
+            else tuple(feeder.transmission_bus for feeder in feeders)
+        ),
+        line_constraint=parameters.transmission_line_constraint,
+        line_current_limits_A=parameters.transmission_line_current_limits_A,
+    )
+    return TransmissionDistributionNetwork.create(
+        distributions=distributions, transmission=transmission,
+        meter_indices=meter_indices,
+        feeder_names=None if feeders is None else tuple(feeder.name for feeder in feeders),
+    )
+
+
+def _draw_coupled_lines(ax, layout, transmission):
+    """Label feeder connections and mark the unique lowest explicit current limit."""
+    xy = layout.bus_positions
+    ax.add_collection(LineCollection(xy[list(layout.line_bus_pairs)], colors="slategray", zorder=1))
+    ax.add_collection(LineCollection(xy[list(layout.transformer_bus_pairs)], colors="teal",
+                                     linestyles="--", zorder=1))
+    buses = dict.fromkeys(np.atleast_1d(transmission.connection_bus_index), (-16, -11))
+    if transmission.current_limit_source == "explicit_amperes":
+        ratings = np.min(np.asarray(transmission.line_current_limits_A), axis=1)
+        lowest = np.flatnonzero(ratings == ratings.min())
+        if len(lowest) == 1:
+            pair = layout.line_bus_pairs[lowest[0]]
+            ax.plot(*xy[list(pair)].T, color="crimson", lw=3)
+            left, right = sorted(pair, key=lambda bus: xy[bus, 0])
+            buses[left], buses[right] = (-19, -4), (4, 7)
+    for bus, offset in buses.items():
+        ax.annotate(layout.bus_names[bus][1:], xy[bus], xytext=offset, textcoords="offset points")
+
+
+def plot_network(network, *, meter_types=None, ax=None):
+    """Draw a distribution feeder or a coupled transmission and distribution grid.
 
     Parameters
     ----------
-    network : DistributionNetwork
-        Built feeder. No power-flow solve, dataset, or GPU is needed.
+    network : DistributionNetwork, TransmissionDistributionNetwork or configuration
+        A built network or a configuration from ``sageflex.load_config``.
+        No power-flow solve, dataset, or GPU is needed.
     meter_types : sequence of str, shape (num_meters,), optional
         Resource labels in meter order, for example ``battery``, ``heat_pump``,
         or ``gen``. Omitting labels draws circles for all meters. Colors show
@@ -331,27 +401,41 @@ def plot_network(network: DistributionNetwork, *, meter_types=None, ax=None):
 
     Notes
     -----
-    Host-only plotting. IEEE8500 retains the GradMA native backbone and
+    For explicit transmission current limits, red marks the line with the
+    lowest limit if that line is unique. It does not indicate an overload.
+    IEEE8500 retains the GradMA native backbone and
     schematic expanded LV branches. Symbol offsets are not physical distances.
     Other bundled feeders use the existing schematic layout.
     """
-    feeder = network.feeder
-    layout = _build_feeder_layout(
-        feeder, np.asarray(network.meter_to_bus), device_types=meter_types,
-    )
+    agent_names = ()
+    if not isinstance(network, (DistributionNetwork, TransmissionDistributionNetwork)):
+        agent_names = tuple(site["agent_name"] for site in network.agent_configs)
+        network = _network_from_config(network, agent_names)
+    meter_buses = np.asarray(network.meter_to_bus)
+    labels = np.full(len(meter_buses), "meter") if meter_types is None else np.asarray(meter_types)
+    coupled = isinstance(network, TransmissionDistributionNetwork)
+    if coupled:
+        layout = _build_coupled_layout(network, np.arange(len(labels)), labels)
+        phase_ids = np.concatenate([d.feeder.phase_ids for d in network.distributions])[meter_buses]
+    else:
+        layout = _build_feeder_layout(network.feeder, meter_buses, device_types=meter_types)
+        phase_ids = np.asarray(network.feeder.phase_ids)[meter_buses]
     if ax is None:
         _, ax = plt.subplots(figsize=(9, 9), facecolor="white")
     ax.set_facecolor("white")
     positions = layout.bus_positions
-    edges = np.asarray(layout.line_bus_pairs + layout.transformer_bus_pairs)
-    ax.add_collection(LineCollection(positions[edges], colors="#b3bac2", linewidths=.35, zorder=1))
+    if coupled:
+        _draw_coupled_lines(ax, layout, network.transmission)
+    else:
+        edges = np.asarray(layout.line_bus_pairs + layout.transformer_bus_pairs)
+        width = 1.2 if agent_names and len(positions) <= 40 else .35
+        ax.add_collection(LineCollection(positions[edges], colors="#909ca9" if width > 1 else "#b3bac2",
+                                         linewidths=width, zorder=1))
     resource_positions = layout.device_positions
-    labels = np.full(len(resource_positions), "meter") if meter_types is None else np.asarray(meter_types)
     markers = _RESOURCE_MARKERS
     resource_types = [label for label in markers if label in labels]
     resource_types.extend(label for label in np.unique(labels) if label not in markers)
     colors = ("#0084bf", "#00a82d", "#ed233b")
-    phase_ids = np.asarray(feeder.phase_ids)[np.asarray(network.meter_to_bus)]
     connectors = []
     for bus in np.unique(layout.device_bus_indices):
         indices = np.flatnonzero(layout.device_bus_indices == bus)
@@ -374,8 +458,15 @@ def plot_network(network: DistributionNetwork, *, meter_types=None, ax=None):
     ax.scatter(*positions.T, s=.5 if len(positions) > 1000 else 8, c="#78838e", linewidths=0, zorder=4)
     for root in layout.slack_bus_indices:
         ax.scatter(*positions[root], s=100, marker="*", facecolors="none", edgecolors="#202124", zorder=5)
-        ax.annotate("PCC", positions[root], xytext=(-4, 7), textcoords="offset points",
-                    ha="right", fontfamily="serif")
+        label = "Slack" if coupled and root < len(network.transmission.bus_ids) else "PCC"
+        ax.annotate(label, positions[root], xytext=(6 if coupled else -4, -8 if label == "Slack" else 7),
+                    textcoords="offset points", ha="left" if coupled else "right", fontfamily="serif")
+    if 0 < len(agent_names) <= 20:
+        for name, bus, point in zip(agent_names, layout.device_bus_indices, resource_positions):
+            bus_name = layout.bus_names[bus].split(":")[-1]
+            ax.annotate(f"{name}: {bus_name}", point, xytext=(5, 3), textcoords="offset points",
+                        weight="bold", color="#175c77")
+        ax.margins(.13)
     handles = [Line2D([], [], color=color, marker="o", ls="none", label=f"Phase {phase}")
                for phase, color in zip("ABC", colors)]
     resource_handles = [Line2D([], [], color="#444444", marker=markers.get(label, "o"), ls="none",
@@ -462,12 +553,10 @@ def _spread_network_positions(node_count, edges):
     return (positions @ axes[:, ::-1]).astype(np.float32)
 
 
-def _build_coupled_layout(env) -> GridLayout:
+def _build_coupled_layout(network, device_to_agent, device_types) -> GridLayout:
     """Place the transmission mesh above separate feeder trees."""
-    network = env.network
     transmission = network.transmission
-    case = make_pv_connection_case(transmission.case_name, transmission.connection_bus)
-    names = [f"T{int(bus)}" for bus in case.bus[:, 0]]
+    names = [f"T{bus}" for bus in np.asarray(transmission.bus_ids)]
     lines = list(
         zip(
             np.asarray(transmission.branch_from).tolist(),
@@ -483,11 +572,11 @@ def _build_coupled_layout(env) -> GridLayout:
     position_groups = [positions]
     transformers = []
     limits = [np.full(len(lines), np.nan, dtype=np.float32)]
-    slack_indices = list(case.slack_idx)
+    slack_indices = list(np.asarray(transmission.slack_idx))
     voltage_bounds = [("Transmission", transmission.v_min, transmission.v_max)]
-    device_positions = np.zeros((env.num_devices, 2), dtype=np.float32)
-    device_bus_indices = np.zeros(env.num_devices, dtype=np.int32)
-    device_to_agent = np.asarray(env.device_to_agent)
+    device_to_agent = np.asarray(device_to_agent)
+    device_positions = np.zeros((len(device_to_agent), 2), dtype=np.float32)
+    device_bus_indices = np.zeros(len(device_to_agent), dtype=np.int32)
     connections = np.atleast_1d(transmission.connection_bus_index)
     feeder_columns = np.argsort(np.argsort(positions[connections, 0]))
     for index, (distribution, agent_indices) in enumerate(
@@ -501,7 +590,7 @@ def _build_coupled_layout(env) -> GridLayout:
         ]
         feeder = _build_feeder_layout(
             distribution.feeder, device_phases,
-            device_types=np.asarray(env.device_types_list)[device_indices],
+            device_types=np.asarray(device_types)[device_indices],
         )
         # Include device connections when spacing each feeder's local cluster.
         bus_count = len(feeder.bus_names)
