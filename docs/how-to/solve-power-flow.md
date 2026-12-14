@@ -9,8 +9,9 @@ with direct linear solves. These defaults run on JAX CPU and GPU backends
 with FP64 support. Krylov methods remain optional prototypes; see
 {doc}`../reproducibility/power-flow-solvers` for their performance limitations.
 
-Start with {doc}`../tutorials/13_standalone_power_flow` for a short notebook
-with saved solutions and measured pandapower/OpenDSS comparisons.
+The {doc}`power flow tutorial <../tutorials/5_standalone_power_flow>` shows how to
+set P and Q directly or scale a case load. Each example prints the solution,
+sensitivities and JAX native times for the forward and reverse passes.
 
 Built-in `solve_pf` methods compile automatically. Call them directly; you do
 not need `jax.jit(network.solve_pf)`. The first call compiles, and later calls
