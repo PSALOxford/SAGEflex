@@ -173,6 +173,41 @@ def validate_feeder_measurements(
     return power_flow_output
 
 
+def build_distribution_feeders(
+    distribution_kwargs, distribution_feeders, agent_names, *, legacy_single=False
+):
+    """Yield each feeder and its meter rows in the global agent order."""
+    from sageflex.networks.distribution import DistributionNetwork
+
+    solver_models = {}
+    feeder_seed = distribution_kwargs["seed"]
+    for definition in distribution_feeders:
+        indices = (
+            tuple(range(distribution_kwargs["num_meters"]))
+            if legacy_single
+            else tuple(agent_names.index(name) for name in definition.agents)
+        )
+        kwargs = {
+            **distribution_kwargs,
+            "network_name": definition.network_name,
+            "num_meters": len(indices),
+            "seed": feeder_seed,
+            "meter_to_bus": [distribution_kwargs["meter_to_bus"][i] for i in indices],
+        }
+        distribution = DistributionNetwork.create(**kwargs)
+        # Validate the original seed unchanged; wrap only derived seeds
+        # so a valid uint32 seed also works with multiple feeders.
+        feeder_seed = (int(feeder_seed) + 1) % (2**32)
+        # These feeders were built with the same numerical configuration.
+        model = solver_models.setdefault(
+            definition.network_name, distribution.feeder.pf_model
+        )
+        distribution = distribution.replace(
+            feeder=distribution.feeder.replace(pf_model=model)
+        )
+        yield distribution, indices
+
+
 def build_coupled_network(
     *,
     distribution_kwargs: dict,
@@ -193,7 +228,6 @@ def build_coupled_network(
     transmission_line_current_limits_A: tuple | None = None,
 ) -> "TransmissionDistributionNetwork":
     """Resolve environment agent names to physical feeder ports on the host."""
-    from sageflex.networks.distribution import DistributionNetwork
     from sageflex.networks.feeder_config import DistributionFeeder
     from sageflex.networks.transmission import TransmissionNetwork
     from sageflex.networks.transmission_distribution import (
@@ -242,34 +276,14 @@ def build_coupled_network(
                 "distribution_feeders must assign each configured agent exactly once."
             )
     distributions, meter_indices, baselines = [], [], []
-    solver_models = {}
-    feeder_seed = distribution_kwargs["seed"]
-    for definition in distribution_feeders:
-        indices = (
-            tuple(range(distribution_kwargs["num_meters"]))
-            if legacy_single
-            else tuple(agent_names.index(name) for name in definition.agents)
-        )
-        kwargs = {
-            **distribution_kwargs,
-            "native_adjoint_tolerance": native_adjoint_tolerance,
-            "native_adjoint_regularization": native_adjoint_regularization,
-            "network_name": definition.network_name,
-            "num_meters": len(indices),
-            "seed": feeder_seed,
-            "meter_to_bus": [distribution_kwargs["meter_to_bus"][i] for i in indices],
-        }
-        distribution = DistributionNetwork.create(**kwargs)
-        # Validate the original seed unchanged; wrap only derived seeds
-        # so a valid uint32 seed also works with multiple feeders.
-        feeder_seed = (int(feeder_seed) + 1) % (2**32)
-        # These feeders were built with the same numerical configuration.
-        model = solver_models.setdefault(
-            definition.network_name, distribution.feeder.pf_model
-        )
-        distribution = distribution.replace(
-            feeder=distribution.feeder.replace(pf_model=model)
-        )
+    feeder_options = dict(
+        distribution_kwargs,
+        native_adjoint_tolerance=native_adjoint_tolerance,
+        native_adjoint_regularization=native_adjoint_regularization,
+    )
+    for distribution, indices in build_distribution_feeders(
+        feeder_options, distribution_feeders, agent_names, legacy_single=legacy_single
+    ):
         distributions.append(distribution)
         meter_indices.append(jnp.asarray(indices, dtype=jnp.int32))
         zero_power = jnp.zeros((len(indices),), dtype=jnp.float32)

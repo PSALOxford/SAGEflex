@@ -67,6 +67,20 @@ assert warnings.filters == before_filters
     subprocess.run([sys.executable, "-c", script], check=True)
 
 
+@pytest.mark.parametrize("network_name", ["ieee13", "ieee123", "4Bus-DY-Bal"])
+def test_profile_targets_match_the_feeder_without_building_power_flow(network_name, monkeypatch):
+    from types import SimpleNamespace
+    from sageflex.networks.Network_3ph_pf import Network_3ph
+
+    def unexpected_setup(*args, **kwargs):
+        pytest.fail("Reading fixed demand must not build the admittance matrix")
+
+    expected = DistributionNetwork.create(network_name=network_name).profile_requirements
+    monkeypatch.setattr(Network_3ph, "update_YandZ", unexpected_setup)
+    config = SimpleNamespace(network_name=network_name)
+    assert DistNetEnv.network_profile_requirements(config) == expected
+
+
 def test_standalone_distribution_loads_support_jit_vmap_and_grad():
     network = DistributionNetwork.create()
     assert network.distribution_power_flow == "implicit_zbus"

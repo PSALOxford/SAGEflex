@@ -13,27 +13,11 @@ import nbformat
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-TUTORIAL_ROOT = REPOSITORY_ROOT / "docs" / "tutorials"
-
-# Only these cells carry stored output. Setup warnings, compiler logs, local
-# paths, and long learner logs are intentionally excluded from the website.
-CURATED_OUTPUT_CELLS = {
-    "01_env_blocks_tutorial.ipynb": (6, 8, 10, 12, 14),
-    "02_hems_tutorial.ipynb": (5, 7, 9, 11, 13),
-    "03_distnet_tutorial.ipynb": (3, 5, 7, 9, 11, 13),
-    "04_training_tutorial_1.ipynb": (3, 5, 7, 9, 11, 13, 15, 17, 19, 21),
-    "05_training_tutorial_2.ipynb": (4, 5, 7, 9, 11),
-    "07_differentiable_hems.ipynb": (3, 5, 6, 8, 9),
-    "08_validation_sweep.ipynb": (3, 7, 8, 10, 12),
-    "09_custom_network_block.ipynb": (5, 7, 8, 10),
-    "11_hedge_profile_generation.ipynb": (3, 4, 6, 8, 10, 12, 14, 16, 18),
-    "12_heterogeneous_agents.ipynb": (3, 5, 7, 9, 11, 13, 15, 17, 19),
-    "13_standalone_power_flow.ipynb": (3, 5, 7, 9, 11, 12),
-}
-
-FIGURE_NOTEBOOKS = {
-    name for name in CURATED_OUTPUT_CELLS if not name.startswith("01_")
-}
+DOCS = REPOSITORY_ROOT / "docs"
+NOTEBOOKS = sorted(
+    path for section in ("tutorials", "how-to")
+    for path in (DOCS / section).glob("*.ipynb")
+)
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _TEMPORARY_REPOSITORY_ROOT = re.compile(
@@ -49,44 +33,17 @@ _DISCARDED_LINE_PREFIXES = (
     "WARNING:absl:Grain multiprocess worker profiling",
     "Compiling JAX Power Flow...",
     "Grid rollout animation saved to ",
+    "Learning plot: ",
+    "Figure: ",
 )
 
 _CELL_LINE_PREFIXES = {
-    ("04_training_tutorial_1.ipynb", 15): ("Completed updates:",),
-    ("04_training_tutorial_1.ipynb", 19): ("Completed updates:",),
-    ("12_heterogeneous_agents.ipynb", 13): (
-        "Setting:",
-        "Training completed:",
-        "Completed updates:",
-        "Run directory:",
+    ("heterogeneous-agents.ipynb", 13): (
+        "Setting:", "Training completed:", "Completed updates:", "Run directory:",
     ),
-    ("11_hedge_profile_generation.ipynb", 14): (
-        "JIT compilation and warm-up:",
-        "Validation |",
-        "Training completed:",
-        "Run directory:",
-        "Completed updates:",
-    ),
-    ("04_training_tutorial_1.ipynb", 5): (
-        "JIT compilation:",
-        "Validation |",
-        "Training completed:",
-        "Run bundle:",
-        "Training cost:",
-        "Training normalized violation:",
-        "Run directory:",
-        "Completed updates:",
-        "Interrupted:",
-    ),
-    ("04_training_tutorial_1.ipynb", 11): (
-        "Evaluation |",
-        "Report:",
-        "Seeds:",
-        "Evaluated episodes:",
-        "Mean economic cost:",
-        "Mean normalized violation:",
-        "Network failure frequency:",
-        "Detailed report:",
+    ("train-with-hedge.ipynb", 14): (
+        "JIT compilation and warm-up:", "Validation |", "Training completed:",
+        "Run directory:", "Completed updates:",
     ),
 }
 
@@ -126,6 +83,10 @@ def _sanitise_outputs(
 ) -> list[Any]:
     sanitised = []
     for notebook_output in copy.deepcopy(outputs):
+        if notebook_output.get("output_type") == "error":
+            raise ValueError(f"Execution failed in {notebook_name} cell {cell_index}.")
+        if notebook_output.get("name") == "stderr" and "FutureWarning:" in notebook_output.text:
+            continue
         if "text" in notebook_output:
             notebook_output["text"] = _sanitise_text(
                 notebook_output["text"], notebook_name, cell_index
@@ -148,31 +109,34 @@ def _sanitise_outputs(
 
 def update_outputs(executed_root: Path) -> None:
     """Copy only declared, sanitised outputs from freshly executed notebooks."""
-    for notebook_name, retained_indices in CURATED_OUTPUT_CELLS.items():
-        source_path = TUTORIAL_ROOT / notebook_name
+    for source_path in NOTEBOOKS:
+        notebook_name = source_path.name
         executed_path = executed_root / notebook_name
+        if not executed_path.is_file():
+            continue
         source_notebook = nbformat.read(source_path, as_version=4)
         executed_notebook = nbformat.read(executed_path, as_version=4)
         if len(source_notebook.cells) != len(executed_notebook.cells):
             raise ValueError(f"Cell count changed while executing {notebook_name}.")
 
-        retained = set(retained_indices)
         for cell_index, (source_cell, executed_cell) in enumerate(
             zip(source_notebook.cells, executed_notebook.cells, strict=True)
         ):
+            if source_cell.cell_type != executed_cell.cell_type:
+                raise ValueError(f"Cell type changed in {notebook_name}.")
+            if source_cell.cell_type != "code":
+                continue
             if source_cell.source != executed_cell.source:
                 raise ValueError(
                     f"Cell {cell_index} source changed while executing "
                     f"{notebook_name}."
                 )
-            if source_cell.cell_type != "code":
-                continue
             source_cell.execution_count = executed_cell.execution_count
             source_cell.outputs = (
                 _sanitise_outputs(
                     executed_cell.outputs, notebook_name, cell_index
                 )
-                if cell_index in retained
+                if 'keep-output' in source_cell.metadata.get('tags', ())
                 else []
             )
         source_notebook.metadata.setdefault("sageflex", {})[
@@ -184,11 +148,11 @@ def update_outputs(executed_root: Path) -> None:
 def check_outputs() -> None:
     """Require the deliberate output cells and reject machine-local residue."""
     failures: list[str] = []
-    for notebook_name, retained_indices in CURATED_OUTPUT_CELLS.items():
-        notebook_path = TUTORIAL_ROOT / notebook_name
+    for notebook_path in NOTEBOOKS:
+        notebook_name = notebook_path.name
         notebook = nbformat.read(notebook_path, as_version=4)
-        retained = set(retained_indices)
         has_png = False
+        has_gif = False
         recorded_fingerprint = notebook.metadata.get("sageflex", {}).get(
             "curated_output_code_sha256"
         )
@@ -205,11 +169,12 @@ def check_outputs() -> None:
                 failures.append(
                     f"{notebook_name} cell {cell_index} has no execution count."
                 )
-            if cell_index in retained and not outputs:
+            keep = "keep-output" in cell.metadata.get("tags", ())
+            if keep and not outputs:
                 failures.append(
                     f"{notebook_name} cell {cell_index} lost its curated output."
                 )
-            if cell_index not in retained and outputs:
+            if not keep and outputs:
                 failures.append(
                     f"{notebook_name} cell {cell_index} has uncurated output."
                 )
@@ -240,14 +205,20 @@ def check_outputs() -> None:
             has_png = has_png or any(
                 "image/png" in output.get("data", {}) for output in outputs
             )
-        if notebook_name in FIGURE_NOTEBOOKS and not has_png:
+            has_gif = has_gif or any("image/gif" in output.get("data", {}) for output in outputs)
+        if notebook_name.startswith("2_") and not has_gif:
+            failures.append(f"{notebook_name} lost its dispatch animation.")
+        if notebook_name == "5_standalone_power_flow.ipynb":
+            if has_png or has_gif:
+                failures.append(f"{notebook_name} should contain only numeric results.")
+        elif notebook_name != "device-meter-network.ipynb" and not has_png:
             failures.append(f"{notebook_name} lost its curated figure output.")
 
     if failures:
         raise SystemExit("Notebook output check failed:\n" + "\n".join(failures))
     print(
         "Curated notebook outputs: PASSED "
-        f"({len(CURATED_OUTPUT_CELLS)} notebooks)"
+        f"({len(NOTEBOOKS)} notebooks)"
     )
 
 

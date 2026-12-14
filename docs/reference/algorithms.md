@@ -93,7 +93,7 @@ parameter sharing: feature positions and action meanings also matter.
 In IPPO, a label shares the full actor-critic parameter set. GradMA and GradMAP
 currently use independent parameters only. Profile assignment such as
 `profile_assignments` with `shared` data is separate from neural parameter
-sharing. See {doc}`../tutorials/12_heterogeneous_agents` for a complete example
+sharing. See {doc}`../how-to/heterogeneous-agents` for a complete example
 with actual shapes, stored parameters, training, and evaluation.
 
 ## Short rollouts
@@ -394,7 +394,7 @@ primal-dual identities used by the reference implementation:
 
 Use {doc}`configuration` for source-derived fields and defaults,
 {doc}`../training` for update budgets and checkpoint selection, and
-{doc}`../tutorials/10_custom_algorithm` to implement a project-local learner.
+{doc}`../how-to/maddpg` to implement a project-local learner.
 Numerical and policy results retain their full protocol in
 {doc}`../reproducibility/index`.
 
@@ -441,7 +441,7 @@ ICML 2018, PMLR 80, pp. 4295–4304.
 Lowe, R., et al. (2017).
 [Multi-Agent Actor-Critic for Mixed Cooperative-Competitive Environments](https://proceedings.neurips.cc/paper/2017/hash/68a9750337a418a86fe06c1991a1d64c-Abstract.html).
 NeurIPS 2017. The project-local implementation and its adaptations are described
-in {doc}`../tutorials/10_custom_algorithm`; MADDPG is not a built-in algorithm.
+in {doc}`../how-to/maddpg`; MADDPG is not a built-in algorithm.
 
 (gradmap-paper)=
 ### GradMA and GradMAP

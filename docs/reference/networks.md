@@ -90,11 +90,14 @@ zero entries for absent conductors. They are diagnostics, not enforced limits.
 For a `DistNetEnv`, set `capacity_scale` explicitly for the intended fleet;
 there is no automatic IEEE8500 fleet-size calibration.
 
-Plot the network without an environment or power-flow solve:
+For a `DistNetEnv` or `TransDistNetEnv` configuration, call
+`sageflex.plot_network(config)` directly after `sageflex.load_config`.
+The plot shows one meter per agent. It needs no dataset or training run.
+For a standalone network, pass the network object:
 
 ```python
 from sageflex.networks import DistributionNetwork
-from sageflex.viz_tools import plot_network
+import sageflex
 
 network = DistributionNetwork.create(
     network_name="ieee8500", num_meters=3, seed=42,
@@ -102,8 +105,7 @@ network = DistributionNetwork.create(
     distribution_power_flow="implicit_zbus",
     distribution_linear_solver="native_lu",
 )
-power_flow = network.solve_pf()
-axis = plot_network(network, meter_types=["battery", "heat_pump", "gen"])
+axis = sageflex.plot_network(network, meter_types=["battery", "heat_pump", "gen"])
 axis.figure.savefig("ieee8500.png", dpi=220, bbox_inches="tight")
 ```
 
@@ -596,8 +598,8 @@ block or environment build contract.
 ## Callable reference
 
 Construction runs on the host. `solve_pf` compiles automatically and accepts
-numerical arrays without an RL environment or dataset. Tutorial 13 provides
-executed distribution and transmission examples, gradients and timing records.
+numerical arrays without an RL environment or dataset. See
+{doc}`../tutorials/5_standalone_power_flow` for inputs, outputs, gradients and timings.
 
 ```{eval-rst}
 .. autoclass:: sageflex.networks.DistributionNetwork

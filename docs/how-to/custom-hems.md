@@ -1,4 +1,4 @@
-# Tutorial 6: Customize a research environment
+# Customize a research environment
 
 Create a custom environment and config. Prepare data in the terminal, then
 train and evaluate in Python.
@@ -21,7 +21,7 @@ Keep both files in your project; no package-source edit is needed.
 | the physics of one appliance | one device block and `DeviceSpec` |
 | state, actions, observations, costs, constraints, or rewards | a small `GridEnv` subclass |
 | the order of a complete step | the subclass's `step_env` method |
-| electrical network physics | a `NetworkBlock`; see Tutorial 9 |
+| electrical network physics | a `NetworkBlock`; see {doc}`replace-network` |
 
 The normal physical order remains visible:
 
@@ -87,7 +87,7 @@ FIXED_LOAD_SPEC = DeviceSpec(
 
 The constant load does not need a CSV signal. If your new device reads an
 external time series, its `DeviceSpec` must also declare a `profile_schema`.
-Tutorial 5 explains how to prepare the corresponding data, and the custom
+The data conversion example explains how to prepare the corresponding data, and the custom
 device section of {doc}`../custom-environment` shows the schema boundary.
 
 ## 4. Change the control problem
@@ -161,9 +161,9 @@ The repository ignores `projects/` so this research environment stays local.
 Completed runs still capture its exact imported source for reproducibility.
 
 Copy the complete source rendered below into the editor. It is also available
-as {download}`research_hems.py <examples/research_hems.py>`.
+as {download}`research_hems.py <../tutorials/examples/research_hems.py>`.
 
-```{literalinclude} examples/research_hems.py
+```{literalinclude} ../tutorials/examples/research_hems.py
 :language: python
 :linenos:
 ```
@@ -187,9 +187,9 @@ nano projects/custom_env/experiment.py
 ```
 
 Copy the complete config below, or use
-{download}`the standalone file <examples/research_hems_experiment.py>`.
+{download}`the standalone file <../tutorials/examples/research_hems_experiment.py>`.
 
-```{literalinclude} examples/research_hems_experiment.py
+```{literalinclude} ../tutorials/examples/research_hems_experiment.py
 :language: python
 :linenos:
 ```
@@ -227,11 +227,10 @@ StartupLockoutHEMS 8
 
 ## 8. Initialize the data package
 
-Data initialization remains mandatory even though `fixed_load` itself needs no
-CSV. The existing agent, demand, and solar signals still do:
+The new `fixed_load` device needs no CSV file. Create the package for the tariffs, demand and solar profiles:
 
-```bash
-uv run sageflex init-data --config projects/custom_env/experiment.py
+```python
+profiles = sageflex.init_data(config=config)
 ```
 
 For this example, answer:
@@ -245,12 +244,12 @@ Do you want to provide any custom agent, device, or network data? no
 
 Choosing `no` fills `data/tutorial_custom_env/` from compatible bundled
 defaults. If the new device had declared a time-series schema, running
-`init-data --config ...` would also generate that device's exact CSV template.
+`sageflex.init_data(config=config)` would also generate that device's exact CSV template.
 
 ## 9. Verify the data package
 
-```bash
-uv run sageflex verify-data data/tutorial_custom_env --config projects/custom_env/experiment.py
+```python
+report = sageflex.verify_data(profiles, config=config)
 ```
 
 Verification resolves `StartupLockoutHEMS.device_specs`, checks every required
@@ -284,4 +283,4 @@ rather than importing whichever project file happens to exist later.
 ## Next step
 
 Use {doc}`../custom-environment` for method signatures and state requirements,
-or {doc}`09_custom_network_block` to replace the electrical model.
+or {doc}`replace-network` to replace the electrical model.

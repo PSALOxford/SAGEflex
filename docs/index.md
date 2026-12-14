@@ -20,7 +20,7 @@ html_theme.sidebar_secondary.remove: true
     </p>
     <div class="sf-actions">
       <a class="sf-button sf-button-primary" href="quickstart.html">Run the CPU quickstart <span>→</span></a>
-      <a class="sf-button sf-button-secondary" href="tutorials/04_training_tutorial_1.html">See a trained GPU run</a>
+      <a class="sf-button sf-button-secondary" href="tutorials/2_01_training_hems_ippo.html">See a trained GPU run</a>
     </div>
     <nav class="sf-hero-links" aria-label="Research documentation">
       <a href="installation.html">Installation</a>
@@ -55,7 +55,7 @@ html_theme.sidebar_secondary.remove: true
       not policy convergence.
     </p>
     <a class="sf-text-link" href="quickstart.html">Run the CPU quickstart <span>→</span></a>
-    <a class="sf-text-link" href="tutorials/04_training_tutorial_1.html">Inspect the full GPU training run <span>→</span></a>
+    <a class="sf-text-link" href="tutorials/2_01_training_hems_ippo.html">Train on the three sites from Figure 4 <span>→</span></a>
   </div>
   <div class="sf-terminal" role="region" aria-label="Quickstart commands">
     <div class="sf-terminal-bar"><i></i><i></i><i></i><span>terminal</span></div>
@@ -126,19 +126,19 @@ html_theme.sidebar_secondary.remove: true
       <span class="sf-number">01</span>
       <h3>Heterogeneous agents</h3>
       <p>Batch agents with different observation/action sizes. Choose independent or shared parameters.</p>
-      <a href="tutorials/12_heterogeneous_agents.html">Inspect execution groups →</a>
+      <a href="tutorials/2_09_training_distnet_mappo_heterogeneous.html">Compare MAPPO weight sharing →</a>
     </article>
     <article>
       <span class="sf-number">02</span>
       <h3>Differentiable power flow</h3>
       <p>Solve three-phase distribution and balanced transmission models on CPU or GPU.</p>
-      <a href="tutorials/13_standalone_power_flow.html">Solve and differentiate a case →</a>
+      <a href="tutorials/5_standalone_power_flow.html">Solve and differentiate a case →</a>
     </article>
     <article>
       <span class="sf-number">03</span>
       <h3>Reusable profile data</h3>
       <p>Use the real-world defaults or import your own profiles, then reuse them across experiment sizes.</p>
-      <a href="tutorials/05_training_tutorial_2.html">Prepare a dataset →</a>
+      <a href="tutorials/1_dataset.html">Prepare a dataset →</a>
     </article>
   </div>
 </section>
@@ -151,23 +151,23 @@ html_theme.sidebar_secondary.remove: true
     <h2 id="sf-paths-title">Choose a starting point.</h2>
   </div>
   <div class="sf-path-grid">
-    <a class="sf-path-card" href="tutorials/01_env_blocks_tutorial.html">
-      <span>New to the system</span>
-      <h3>Understand devices, meters, and network blocks</h3>
-      <p>Follow the power flow from a home to the grid before you change training code.</p>
-      <strong>Begin Tutorial 1 →</strong>
+    <a class="sf-path-card" href="tutorials/1_dataset.html">
+      <span>Data</span>
+      <h3>Prepare and verify profiles</h3>
+      <p>Plot the default data and convert profiles from HEDGE. Check the units and the time axis.</p>
+      <strong>Open the dataset notebook →</strong>
     </a>
-    <a class="sf-path-card sf-path-featured" href="tutorials/04_training_tutorial_1.html">
+    <a class="sf-path-card sf-path-featured" href="tutorials/index.html">
       <span>Ready to train</span>
       <h3>Train, validate, evaluate, and plot dispatch</h3>
       <p>Train and evaluate a policy. Keep test data separate from training and model selection.</p>
-      <strong>Begin Tutorial 4 →</strong>
+      <strong>Choose an environment and a learner →</strong>
     </a>
-    <a class="sf-path-card" href="tutorials/10_custom_algorithm.html">
+    <a class="sf-path-card" href="tutorials/4_customisation.html">
       <span>Building new methods</span>
-      <h3>Add a custom algorithm</h3>
-      <p>Use the complete MADDPG example to add an algorithm in your project directory.</p>
-      <strong>Begin Tutorial 10 →</strong>
+      <h3>Build a charging project</h3>
+      <p>Add an EV charger and tune your own MADDPG learner. See how a shared import limit changes charging times.</p>
+      <strong>Open the project notebook →</strong>
     </a>
   </div>
 </section>

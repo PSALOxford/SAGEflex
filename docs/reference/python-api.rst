@@ -5,6 +5,13 @@ Run from a checkout with a verified data package. These functions execute on
 the host; environment and learner operations inside them use JAX. They write
 local files as documented. Remote tracking is optional.
 
+Prepare data
+------------
+
+.. autofunction:: sageflex.init_data
+
+.. autofunction:: sageflex.verify_data
+
 Load and build
 --------------
 
@@ -14,6 +21,8 @@ Load and build
 
 .. autofunction:: sageflex.build_environment
 
+.. autofunction:: sageflex.build_episode_provider
+
 Train and evaluate
 ------------------
 
@@ -21,8 +30,14 @@ Train and evaluate
 
 .. autofunction:: sageflex.evaluate
 
-Plot dispatch
--------------
+Plot results
+------------
+
+.. autofunction:: sageflex.plot_network
+
+.. autofunction:: sageflex.plot_run_costs
+
+.. autofunction:: sageflex.animate_run
 
 .. autofunction:: sageflex.plot_dispatch
 

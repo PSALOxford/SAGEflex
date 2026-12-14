@@ -40,6 +40,14 @@ configs run 1000 updates. Use the environment directory in config paths; old
 flat paths are not aliases. A saved command then identifies both the environment
 and algorithm.
 
-`conf/hems/ippo_hedge_smoke.py` is the executable companion to Tutorial 11.
+`conf/hems/ippo_hedge_smoke.py` is the configuration for [the HEDGE example](../docs/how-to/train-with-hedge.ipynb).
 It expects the tutorial's verified `data/hedge-study` package and retains the
 four sample homes' converted demand and solar peak powers.
+
+## Figure 4 training examples
+
+Choose a file such as `conf/tutorials/distnet_mappo.py` in the
+[training matrix](../docs/tutorials/index.md). The notebooks prepare the
+profiles in `data/tutorial_three_sites`. The paper and notebooks share the
+site definitions in `conf/tutorials/figure4.py`. The learner settings and
+tutorial output paths are in `conf/tutorials/three_sites.py`.

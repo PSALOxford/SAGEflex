@@ -36,7 +36,7 @@ Run the focused contract checks and the executable tutorial:
 ```shell
 uv run pytest tests/unit/envs/test_network_blocks.py -q
 uv run --with nbmake pytest --nbmake \
-  docs/tutorials/09_custom_network_block.ipynb -q
+  docs/how-to/replace-network.ipynb -q
 ```
 
 See {doc}`../custom-network-block` for the complete lossy-copper example and

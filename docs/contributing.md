@@ -1,3 +1,6 @@
+---
+orphan: true
+---
 
 # Developer guide
 

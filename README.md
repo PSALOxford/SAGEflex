@@ -135,6 +135,10 @@ Every experiment uses an initialized and verified data package. This first run
 checks installation, saved files, evaluation, and plotting on a supported CPU.
 It performs one learner update. Do not use this run to assess policy quality.
 
+For Python, follow the [quickstart](docs/quickstart.md#python-workflow).
+Use `sageflex.init_data` to create the package and `sageflex.verify_data` to
+check it. For the shell, use the commands below.
+
 ```bash
 uv run sageflex init-data --config conf/hems/ippo_smoke_2node.py
 uv run sageflex verify-data data/hems --config conf/hems/ippo_smoke_2node.py
@@ -155,12 +159,13 @@ inference-only policies, metrics, and figures.
 
 ## Train an interpretable policy on GPU
 
-The [GPU training tutorial](docs/tutorials/04_training_tutorial_1.ipynb)
-contains retained output from three-home battery-arbitrage training: learning and
-validation selection, untouched test evaluation, and physical battery
-dispatch. For a separate, smaller configuration, use the
-[Python quickstart](docs/quickstart.py). It selects `conf/hems/ippo_quickstart.py`,
-not the tutorial's arbitrage config. Both reuse the verified `data/hems` package:
+Choose a notebook in the [training matrix](docs/tutorials/index.md).
+The [HEMS example](docs/tutorials/2_01_training_hems_ippo.ipynb) trains IPPO
+on the three sites from Figure 4. It prepares its own profiles, selects a
+policy on validation days and replays a test day.
+
+For a smaller run, the [Python quickstart](docs/quickstart.py) uses
+`conf/hems/ippo_quickstart.py` and the verified `data/hems` package:
 
 ```bash
 uv sync --dev --extra cuda12
@@ -212,15 +217,11 @@ gradient requirements.
 
 ## Extend an experiment
 
-- Add or change grid-control equations with the [environment tutorial](docs/tutorials/06_training_tutorial_3.md).
-- Add network physics with the [network block guide](docs/custom-network-block.md).
-- Add a project-local learner with the [custom algorithm guide](docs/custom-algorithm.md) or the [formal MADDPG tutorial](docs/tutorials/10_custom_algorithm.md).
-- Prepare reusable profiles with [Bring Your Own Data](docs/tutorials/05_training_tutorial_2.ipynb).
-
-The [tutorial map](docs/tutorials/index.md) introduces
-devices, networks, training, data, and research extensions. Tutorial 3 includes
-an executable [feeder rollout animation](docs/tutorials/03_distnet_tutorial.ipynb)
-showing homes coupled at different distribution buses.
+- [Plot and verify the default data and HEDGE profiles](docs/tutorials/1_dataset.ipynb).
+- [Train a feeder policy and replay its dispatch](docs/tutorials/2_08_training_distnet_gradmap.ipynb).
+- [Tune MAPPO learning rates and minibatch sizes](docs/tutorials/3_tuning_distnet_mappo.ipynb).
+- [Add a device, reward, constraint and learner](docs/tutorials/4_customisation.ipynb) in [project_demo](project_demo).
+- [Solve and differentiate power flow](docs/tutorials/5_standalone_power_flow.ipynb) without training.
 
 ## Reproducibility note
 

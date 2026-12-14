@@ -8,7 +8,12 @@ remain the experiment records.
 
 ## A small validation-selected sweep
 
-A sweep file defines exactly one `SweepSpec` named `sweep`:
+In a notebook, pass a `SweepSpec` to `sageflex.sweep` and set `base_config_path`
+relative to your working directory. See the [MAPPO example](tutorials/3_tuning_distnet_mappo.ipynb).
+The runner reads the selection objective from the base config. Use the resolved
+objective in the sweep report, not the unbound specification in the cell.
+
+To save the search in a Python file, define one `SweepSpec` named `sweep`:
 
 ```python
 # conf/sweeps/hems/my_ippo_sweep.py
@@ -97,7 +102,7 @@ Multi-GPU workers never write concurrently to the same run directory.
 The compilation report counts each distinct run only once.
 
 The executable tutorial is
-`conf/sweeps/hems/ippo_validation_tutorial.py`; {doc}`tutorials/08_validation_sweep`
+`conf/sweeps/hems/ippo_validation_tutorial.py`; {doc}`how-to/ippo-validation-sweep`
 walks through every resulting artifact. Its full GPU mode compares three
 learning rates across three training seeds, with 1000 updates per run. It then
 refits the selected configuration. `SAGEFLEX_TUTORIAL_MODE=ci` reduces this to

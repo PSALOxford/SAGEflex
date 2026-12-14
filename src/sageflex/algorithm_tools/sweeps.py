@@ -424,18 +424,22 @@ def _selection_from_document(document: Mapping[str, Any]) -> SweepSelection:
     )
 
 
-def load_sweep_spec(path: str | Path) -> SweepSpec:
+def load_sweep_spec(path: str | Path | SweepSpec) -> SweepSpec:
     """Load a sweep and derive its selection protocol from the base algorithm."""
-    source = Path(path).resolve()
-    module = ProjectImports(source.parent).load_config(source)
-    sweep: SweepSpec = module.sweep
+    if isinstance(path, SweepSpec):
+        base_directory = Path.cwd()
+        sweep = path
+    else:
+        source = Path(path).resolve()
+        base_directory = source.parent
+        sweep = ProjectImports(base_directory).load_config(source).sweep
     if sweep.constraint_mode is not None or sweep.feasibility_tolerance is not None:
         raise ValueError(
             "SweepSpec constraint_mode and feasibility_tolerance are derived "
-            "from its base config; remove them from the sweep file."
+            "from its base config; remove them from the sweep specification."
         )
     base = Path(sweep.base_config_path)
-    base = (source.parent / base).resolve()
+    base = (base_directory / base).resolve()
     from sageflex.algorithm_tools.configuration import load_config
 
     base_config = load_config(str(base))
@@ -451,11 +455,11 @@ def run_sweep_file(
     spec_path, *, output_directory=None, final_evaluation=True
 ) -> SweepSelection:
     """Load a Python sweep and run it in a new output directory."""
-    source = Path(spec_path).resolve()
-    spec = load_sweep_spec(source)
+    spec = load_sweep_spec(spec_path)
     if output_directory is None:
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-        output_directory = Path("sweeps") / f"{timestamp}_{source.stem}"
+        source = spec.base_config_path if isinstance(spec_path, SweepSpec) else spec_path
+        output_directory = Path("sweeps") / f"{timestamp}_{Path(source).stem}"
     selection = run_sweep(output_directory, spec, final_evaluation=final_evaluation)
     print(
         f"Sweep completed | candidate={selection.candidate_id} | validation={selection.aggregate_validation_value:.6g}"

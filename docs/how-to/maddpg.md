@@ -1,4 +1,4 @@
-# Tutorial 10: Define and run MADDPG
+# Define and run MADDPG
 
 Add **multi-agent deep deterministic policy gradient (MADDPG)** as a
 project-local algorithm, based on
@@ -7,7 +7,7 @@ This tutorial adapts MADDPG with n-step targets and the current-joint-action
 actor objective in Section 4. It does not implement the paper's policy ensembles.
 Download the implementation:
 
-{download}`Download maddpg.py <examples/maddpg.py>`
+{download}`Download maddpg.py <../../project_demo/maddpg.py>`
 
 The default experiment runs 500 updates. It
 matches the maintained HEMS IPPO experiment's fleet, physical horizon,
@@ -338,7 +338,7 @@ Read that file in mathematical order:
 
 ## 9. Create the experiment config
 
-Download {download}`maddpg_experiment.py <examples/maddpg_experiment.py>` and
+Download {download}`hems_maddpg.py <../../project_demo/hems_maddpg.py>` and
 save it as `projects/maddpg/experiment.py`.
 
 The downloaded config imports `MADDPG` and assigns it directly as
@@ -366,10 +366,10 @@ TrainingConfig tutorial_maddpg 96 500
 
 ## 10. Initialize and verify data
 
-Initialization is mandatory:
+Use the config from the previous cell:
 
-```bash
-uv run sageflex init-data --config projects/maddpg/experiment.py
+```python
+profiles = sageflex.init_data(config=config)
 ```
 
 Prepare eight chronological daily episodes, as in the HEMS example:
@@ -385,8 +385,8 @@ The config uses `shared` assignment, so the same source trajectory may serve
 all three homes while remaining fixed across episodes. Verify the resulting
 package against the exact config:
 
-```bash
-uv run sageflex verify-data data/tutorial_maddpg_24h --config projects/maddpg/experiment.py
+```python
+report = sageflex.verify_data(profiles, config=config)
 ```
 
 Training refuses an absent, stale, timestep-incompatible, or

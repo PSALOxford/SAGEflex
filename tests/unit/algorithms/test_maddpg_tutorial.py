@@ -34,7 +34,7 @@ def tutorial_learner(request):
         "agent_name": "home",
         "devices": [{"type": "battery", "device_name": "battery"}],
     }]
-    path = Path(__file__).resolve().parents[3] / "docs/tutorials/examples/maddpg_experiment.py"
+    path = Path(__file__).resolve().parents[3] / "project_demo/hems_maddpg.py"
     config = replace(
         load_config(path), agent_configs=agents, num_parallel_envs=2,
         hours=4, dt=1, steps_per_environment_per_update=4, total_updates=2,

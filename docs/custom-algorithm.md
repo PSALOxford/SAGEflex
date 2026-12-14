@@ -9,9 +9,9 @@ loop in one module. Select it with an explicit `AlgorithmDefinition`; there
 is no registry or algorithm-name dispatch.
 
 For a complete implementation, download
-{download}`maddpg.py <tutorials/examples/maddpg.py>` and
-{download}`maddpg_experiment.py <tutorials/examples/maddpg_experiment.py>`.
-{doc}`tutorials/10_custom_algorithm` gives the equations and the commands to
+{download}`maddpg.py <../project_demo/maddpg.py>` and
+{download}`hems_maddpg.py <../project_demo/hems_maddpg.py>`.
+{doc}`how-to/maddpg` gives the equations and the commands to
 initialize data, verify it, train, evaluate and plot dispatch. Do not replace
 the example's objective with a toy loss just to exercise the interface.
 
@@ -165,4 +165,4 @@ scalarized outputs. Compare derivatives with finite differences at
 representative operating points. Report non-finite gradients and failed
 power-flow convergence; a network's name is not a derivative guarantee.
 
-Next: {doc}`tutorials/10_custom_algorithm`.
+Next: {doc}`how-to/maddpg`.

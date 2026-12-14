@@ -73,9 +73,9 @@ training metric is not a per-update cost and must not be paired with one day.
 ## Animate a saved policy
 
 ```python
-from sageflex.evaluation.runs import animate_run
+import sageflex
 
-animation = animate_run(
+animation = sageflex.animate_run(
     "runs/<run>",
     save_path="dispatch.gif",
     evaluation_seed=1001,
@@ -86,7 +86,8 @@ animation = animate_run(
 
 This replays the selected policy on the first test episode with deterministic
 actions. It checks the saved configuration, dataset, and source identity.
-It does not replace full held-out evaluation. See the
+If you passed `nominal_reset=True` to `sageflex.evaluate`, pass it to
+`sageflex.animate_run` too. This starts the animation from the same device states. See the
 {doc}`reproducibility/policy-gallery` for complete training examples.
 
 `show_device_history=True` adds a fixed bottom row to `animate_run`,
@@ -283,9 +284,9 @@ print(result.aggregate.economic_cost_mean)
 Save a learning-curve figure to `runs/<run>/learning.png`:
 
 ```python
-from sageflex.viz_tools import plot_run_costs
+import sageflex
 
-plot_run_costs("runs/<run>")
+sageflex.plot_run_costs("runs/<run>")
 ```
 
 This requires `selection_strategy="validation"`. For final-selection IPPO/MAPPO
@@ -481,7 +482,7 @@ The Python equivalent is
 
 .. autofunction:: sageflex.viz_tools.plot_run_costs
 
-.. autofunction:: sageflex.evaluation.runs.animate_run
+See :func:`sageflex.animate_run` for animation options.
 
 .. autofunction:: sageflex.viz_tools.animate_rollout
 

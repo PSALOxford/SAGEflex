@@ -34,8 +34,7 @@ html_theme_options = {
     },
 }
 
-# CI executes every notebook with nbmake. The website renders only curated,
-# source-controlled results so local paths and compiler logs are not published.
+# The website renders only the notebook outputs saved in the repository.
 nb_execution_mode = "off"
 
 myst_enable_extensions = ["colon_fence", "dollarmath", "amsmath"]

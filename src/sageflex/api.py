@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from types import TracebackType
@@ -20,7 +20,10 @@ if TYPE_CHECKING:
         Learner,
     )
     from sageflex.env_tools.interface import SAGEflexEnv
-    from sageflex.algorithm_tools.sweeps import SweepSelection
+    from sageflex.algorithm_tools.sweeps import SweepSelection, SweepSpec
+    from matplotlib.animation import FuncAnimation
+    from matplotlib.axes import Axes
+    from sageflex.viz_tools.animation import AnimationTopology
 
 
 RuntimePurpose = Literal["training", "evaluation"]
@@ -78,6 +81,48 @@ class ExperimentRuntime:
 
     def close(self) -> None:
         self.episode_provider.close()
+
+
+def init_data(
+    output_path: str | Path | None = None,
+    *,
+    config: Any | None = None,
+    input_fn: Callable[[str], str] = input,
+    print_fn: Callable[[str], None] = print,
+) -> Path:
+    """Create a profile package and return its directory.
+
+    Set ``output_path`` or supply a loaded experiment ``config`` to use its
+    data path and component schemas. By default, setup prompts for the time
+    grid and sources. Pass ``input_fn(prompt)`` to supply answers in a notebook.
+    Fill any custom CSV templates before calling :func:`verify_data`.
+    """
+    from sageflex.data.setup import initialise_data_package
+
+    return initialise_data_package(
+        output_path, config=config, input_fn=input_fn, print_fn=print_fn
+    )
+
+
+def verify_data(
+    dataset_path: str | Path,
+    *,
+    config: Any | None = None,
+    write_certificate: bool = True,
+    print_fn: Callable[[str], None] = print,
+) -> dict[str, Any]:
+    """Check a profile package and return its verification report.
+
+    Pass the loaded ``config`` for custom profile schemas. The verifier checks
+    the CSV columns, time indices, bounds and source counts. On success it
+    writes ``verification.json`` in ``dataset_path`` unless ``write_certificate``
+    is false. Verify the package again after changing a file.
+    """
+    from sageflex.data.verification import verify_data_package
+
+    return verify_data_package(
+        dataset_path, config=config, write_certificate=write_certificate, print_fn=print_fn
+    )
 
 
 def load_config(config_path: str | PathLike[str]) -> Any:
@@ -571,8 +616,135 @@ def plot_dispatches(
     )
 
 
+def plot_network(
+    network: Any, *, meter_types: Sequence[str] | None = None, ax: Axes | None = None
+) -> Axes:
+    """Draw a network or a DistNetEnv or TransDistNetEnv configuration.
+
+    Use ``sageflex.plot_network(config)`` to show the configured site meters
+    without loading profiles, building an experiment or solving a power flow.
+    Pass meter types in agent order to distinguish them by marker shape.
+    Supply ``ax`` to draw in an existing figure.
+    """
+    from sageflex.viz_tools import plot_network as draw
+
+    return draw(network, meter_types=meter_types, ax=ax)
+
+
+def plot_run_costs(run_directory: str | Path, save_path: str | Path | None = None) -> Path:
+    """Plot training, validation and test costs for an evaluated run.
+
+    Use a run with validation selection. Return the saved figure path.
+    The default destination is ``learning.png`` in the run directory.
+    """
+    from sageflex.viz_tools import plot_run_costs as plot
+
+    return plot(run_directory, save_path=save_path)
+
+
+def animate_run(
+    run_directory: str | Path,
+    *,
+    save_path: str | Path,
+    evaluation_seed: int = 1001,
+    episode_index: int = 0,
+    nominal_reset: bool = False,
+    topology: AnimationTopology | None = None,
+    fps: int = 8,
+    frame_stride: int = 1,
+    dpi: int = 110,
+    show: bool = False,
+    show_device_history: bool = False,
+) -> FuncAnimation:
+    """Replay a saved policy deterministically and export one dispatch animation.
+
+    Parameters
+    ----------
+    run_directory : str or pathlib.Path
+        Complete run with a selected inference policy and compatible source/data.
+    save_path : str or pathlib.Path
+        Output GIF or MP4 path. GIF uses Pillow; MP4 requires FFmpeg.
+    evaluation_seed : int, default 1001
+        Seed for an independent physical reset. Inference is deterministic.
+    episode_index : int, default 0
+        Zero-based index within the held-out test split.
+    nominal_reset : bool, default False
+        Use the nominal device states, as in ``evaluate(..., nominal_reset=True)``.
+    topology : AnimationTopology, optional
+        Explicit drawing layout. ``None`` uses built-in electrical topology
+        where available, otherwise agent/device ownership.
+    fps : int, default 8
+        Animation frames per second, not the physical simulation timestep.
+    frame_stride : int, default 1
+        Display every nth frame. Recorded data and histories are not discarded.
+    dpi : int, default 110
+        Export resolution in dots per inch.
+    show : bool, default False
+        Display the Matplotlib figure interactively.
+    show_device_history : bool, default False
+        Add capacity-weighted battery SOC (%), mean indoor temperature (deg C)
+        and total generator power (kW). Missing types leave blank panels.
+
+    Returns
+    -------
+    animation : matplotlib.animation.FuncAnimation
+        Animation object; retain it for notebook display.
+
+    Notes
+    -----
+    Reads the run/data, checks saved identities, replays physics and writes
+    the animation on the host. No prior evaluation report is required. This
+    single episode is not an aggregate evaluation or a policy-selection step.
+    Use ``sageflex.evaluate`` for test metrics across episodes and seeds.
+    """
+    from typing import cast
+
+    from sageflex.algorithm_tools.artifacts import RunBundle
+    from sageflex.envs import GridEnv
+    from sageflex.evaluation.rollouts import iter_policy_rollouts
+    from sageflex.evaluation.runs import load_selected_policy, open_evaluation_runtime
+    from sageflex.networks.distribution import DistributionNetwork
+    from sageflex.networks.transmission_distribution import (
+        TransmissionDistributionNetwork,
+    )
+    from sageflex.viz_tools.animation import animate_rollout
+
+    bundle = RunBundle.open(run_directory)
+    with open_evaluation_runtime(bundle) as runtime:
+        env = cast(GridEnv, runtime.environment)
+        policy, _, _ = load_selected_policy(bundle, runtime)
+        rollouts = iter_policy_rollouts(
+            env,
+            policy,
+            evaluation_seed=evaluation_seed,
+            episode_indices=(episode_index,),
+            initial_state_arrays=(
+                env.initial_state_arrays(use_random_perturbation=False)
+                if nominal_reset else None
+            ),
+            deterministic=True,
+            include_grid_telemetry=topology is None
+            and isinstance(
+                env.network,
+                (DistributionNetwork, TransmissionDistributionNetwork),
+            ),
+        )
+        return animate_rollout(
+            env,
+            next(rollouts),
+            topology=topology,
+            title=runtime.config.environment.__name__,
+            show_device_history=show_device_history,
+            save_path=save_path,
+            fps=fps,
+            frame_stride=frame_stride,
+            dpi=dpi,
+            show=show,
+        )
+
+
 def sweep(
-    spec_path: str | PathLike[str],
+    spec_path: str | PathLike[str] | SweepSpec,
     *,
     output_directory: str | PathLike[str] | None = None,
     final_evaluation: bool = True,
@@ -581,9 +753,11 @@ def sweep(
 
     Parameters
     ----------
-    spec_path : str or os.PathLike
-        Python file defining one ``SweepSpec`` named ``sweep``. Its base config
-        path is relative to the spec file.
+    spec_path : str, os.PathLike or SweepSpec
+        Python file defining ``sweep``, or a ``SweepSpec`` from a notebook.
+        Relative base config paths start at the file's directory for a file
+        and at the working directory for an in-memory specification.
+        The base config sets the validation objective in both cases.
     output_directory : str or os.PathLike, optional
         New output directory. ``None`` creates a timestamped directory under
         ``sweeps/``. Existing sweep output is not resumed or overwritten.

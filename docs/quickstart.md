@@ -16,7 +16,7 @@ source-specific terms.
 
 ```{admonition} Full GPU training example
 :class: tip
-Use {doc}`tutorials/04_training_tutorial_1` for three-home CUDA training and
+Use {doc}`tutorials/2_01_training_hems_ippo` for a three-site HEMS run and
 saved results, or download {download}`quickstart.py`.
 ```
 
@@ -151,9 +151,19 @@ CPU cores. These are single-run timings, not a performance comparison.
 
 ## Python workflow
 
-After the same data package has been initialised and verified, the public
-Python API runs the same implementation. The example is also available
-as {download}`quickstart_api.py` and is executed in CI:
+To prepare the data in Python instead of the shell, use the answers in
+step 2. If you already verified `data/hems`, skip this cell.
+
+```python
+import sageflex
+
+config = sageflex.load_config("conf/hems/ippo_smoke_2node.py")
+profiles = sageflex.init_data(config=config)
+report = sageflex.verify_data(profiles, config=config)
+```
+
+Train and evaluate the policy with the same config. CI runs this example
+from {download}`quickstart_api.py`:
 
 ```python
 import sageflex
@@ -196,7 +206,7 @@ The physical layout and profile requirements are unchanged, so the verified
 two `resolved_config.json` and `metrics.jsonl` files.
 
 For GPU battery-arbitrage training and saved results, continue with
-{doc}`tutorials/04_training_tutorial_1`. The separate command
+{doc}`tutorials/2_01_training_hems_ippo`. The separate command
 `uv run --locked --no-dev python docs/quickstart.py` runs the smaller
 `conf/hems/ippo_quickstart.py` configuration. Neither is part of the CPU smoke
 check.
@@ -205,5 +215,3 @@ check.
 
 Read {doc}`concepts/scientific-semantics` before interpreting reward or
 constraint values, then use {doc}`training` for resume and validation details.
-To read the implementation, follow the
-[first source reading](contributing.md#first-source-reading) route.

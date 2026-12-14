@@ -182,7 +182,7 @@ dataset identity rather than train-fitted preprocessing. Preserving the
 source's physical scale also requires the corresponding static scale in the
 experiment config. For the full authoring workflow, interpolation rules, and
 verification diagnostics, see
-{doc}`../tutorials/06_dataset_authoring`.
+{doc}`../how-to/dataset-authoring`.
 
 ## Offline cache tools
 
