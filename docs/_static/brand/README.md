@@ -1,13 +1,10 @@
 # SAGEflex brand assets
 
-The base PNG assets are exact crops of the SAGEflex brand board supplied by the
-project owner. The light and dark SVG wordmarks are the canonical display
-assets. They preserve the signal geometry, palette, and outlined letterforms as
-resolution-independent vectors, then animate small particles from the four
-agent inputs into the coordinated system response. Animation is disabled when
-the viewer requests reduced motion.
+The light and dark SVG logos are the canonical display assets. The rocket
+leaves a trail of grid connections and a blue waveform. The pulses on the
+waveform stop when the viewer requests reduced motion.
 
-The `-4x` PNG files are 4200 x 800 transparent static exports generated from
+The `-4x` PNG files are 2800 x 720 transparent static exports generated from
 those same SVG paths. The older base and `-hd` PNG files are retained as
 historical raster crops and resizes.
 
