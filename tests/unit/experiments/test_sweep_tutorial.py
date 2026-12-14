@@ -5,15 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from sageflex.algorithm_tools.sweeps import load_sweep_spec
-from sageflex.algorithm_tools.sweeps import Grid
-from sageflex.algorithm_tools.configuration import load_config
+from sageflex import load_config
+from sageflex.algorithm_tools.sweeps import Grid, SweepSpec, load_sweep_spec
 
 
 ROOT = Path(__file__).resolve().parents[3]
 BASE_CONFIG = ROOT / "conf" / "hems" / "ippo_validation_tutorial.py"
 SWEEP_CONFIG = ROOT / "conf" / "sweeps" / "hems" / "ippo_validation_tutorial.py"
-NOTEBOOK = ROOT / "docs" / "tutorials" / "08_validation_sweep.ipynb"
+NOTEBOOK = ROOT / "docs" / "how-to" / "ippo-validation-sweep.ipynb"
 
 
 def test_full_tutorial_config_uses_real_episodes_and_local_tracking(monkeypatch):
@@ -90,6 +89,21 @@ def test_tutorial_sweep_changes_only_learning_rate(monkeypatch):
     assert spec.train_seeds == (3, 7, 11)
     assert spec.final_fit_data == "train_only"
     assert spec.execution == "sequential"
+
+
+def test_notebook_sweep_derives_selection_from_relative_mappo_config(monkeypatch):
+    monkeypatch.chdir(ROOT / "conf" / "tutorials")
+    grid = SweepSpec(
+        base_config_path="distnet_mappo.py",
+        parameters={"learning_rate": Grid((0.0005, 0.002))},
+        train_seeds=(48,), seed_aggregation="mean",
+        candidate_count=2, sampler_seed=42, execution="sequential",
+    )
+    spec = load_sweep_spec(grid)
+
+    assert Path(spec.base_config_path) == Path.cwd() / "distnet_mappo.py"
+    assert spec.validation_objective == "validation/episode_return_mean"
+    assert spec.direction == "maximize"
 
 
 def test_nested_sweep_configs_are_not_ignored():
