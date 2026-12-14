@@ -32,6 +32,16 @@ def strCpx2cpx(X):
         i+=1
     return X
 
+def bus_loads_va(bus_df):
+    """Return total, wye and delta demand in bus and phase order, excluding slack."""
+    buses = bus_df.iloc[1:]
+    p = buses[['Pa', 'Pb', 'Pc']].to_numpy(dtype=float) * 1e3
+    q = buses[['Qa', 'Qb', 'Qc']].to_numpy(dtype=float) * 1e3
+    total = np.nan_to_num(p + 1j * q).ravel()
+    connections = np.repeat(buses['connect'].to_numpy(), 3)
+    return total, np.where(connections == 'Y', total, 0), np.where(connections == 'D', total, 0)
+
+
 class Network_3ph:
     """
     A 3-phase electric power network. Default to an unloaded IEEE 13 Bus Test
@@ -1203,6 +1213,68 @@ class Network_3ph:
         if include_network_impedance:
             self.Znet = np.linalg.inv(self.Ynet + 1e-20*np.eye(self.Ynet.shape[0]))
 
+    @staticmethod
+    def ieee13_buses(v_base=4.16e3 / np.sqrt(3)):
+        """Read the IEEE13 bus table without constructing the electrical model."""
+        #Create buses dataframe
+        bus_columns = ['name','number','v_base','load_type','connect',\
+                       'Pa','Pb','Pc','Qa','Qb','Qc']
+        bus_index = range(13)
+        bus_df = pd.DataFrame(index = bus_index,columns = bus_columns)
+        bus_df.iloc[0]= \
+                {'name':'650','number':0,
+                 'v_base': v_base, 'load_type':'S', 'connect':'Y',
+                 'Pa':  0,'Pb':  0,'Pc':  0,'Qa':  0,'Qb':  0,'Qc':  0}
+        bus_df.iloc[1]= \
+                {'name':'632','number':1,
+                 'v_base': v_base, 'load_type':'PQ','connect':'Y',
+                 'Pa':  0,'Pb':  0,'Pc':  0,'Qa':  0,'Qb':  0,'Qc':  0}
+        bus_df.iloc[2]= \
+                {'name':'645','number':2,
+                 'v_base': v_base, 'load_type':'PQ','connect':'Y',
+                 'Pa':  0,'Pb':  170,'Pc':  0,'Qa':  0,'Qb':  125,'Qc':  0}
+        bus_df.iloc[3]= \
+                {'name':'646','number':3,
+                 'v_base': v_base, 'load_type':'Z', 'connect':'D',
+                 'Pa':  0,'Pb':  230,'Pc':  0,'Qa':  0,'Qb':  132,'Qc':  0}
+        bus_df.iloc[4]= \
+                {'name':'633','number':4,
+                 'v_base': v_base, 'load_type':'PQ','connect':'Y',
+                 'Pa':  0,'Pb':  0,'Pc':  0,'Qa':  0,'Qb':  0,'Qc':  0}
+        bus_df.iloc[5]= \
+                {'name':'634','number':5,
+                 'v_base': v_base, 'load_type':'PQ','connect':'Y',
+                 'Pa':  160,'Pb':  120,'Pc':  120,'Qa':  110,'Qb':  90,'Qc':  90}
+        bus_df.iloc[6]= \
+                {'name':'671','number':6,
+                 'v_base': v_base, 'load_type':'PQ','connect':'D',
+                 'Pa':  385,'Pb':  385,'Pc':  385,'Qa':  220,'Qb':  220,'Qc':  220}
+        bus_df.iloc[7]= \
+                {'name':'680','number':7,
+                 'v_base': v_base, 'load_type':'PQ','connect':'Y',
+                 'Pa':  0,'Pb':  0,'Pc':  0,'Qa':  0,'Qb':  0,'Qc':  0}
+        bus_df.iloc[8]= \
+                {'name':'684','number':8,
+                 'v_base': v_base, 'load_type':'PQ','connect':'Y',
+                 'Pa':  0,'Pb':  0,'Pc':  0,'Qa':  0,'Qb':  0,'Qc':  0}
+        bus_df.iloc[9]= \
+                {'name':'611','number':9,
+                 'v_base': v_base, 'load_type':'I', 'connect':'Y',
+                 'Pa':  0,'Pb':  0,'Pc':  170,'Qa':  0,'Qb':  0,'Qc':  80}
+        bus_df.iloc[10]=\
+                {'name':'652','number':10,
+                 'v_base': v_base, 'load_type':'Z', 'connect':'Y',
+                 'Pa':  128,'Pb':  0,'Pc':  0,'Qa':  86,'Qb':  0,'Qc':  0}
+        bus_df.iloc[11]=\
+                {'name':'692','number':11,
+                 'v_base': v_base, 'load_type':'I', 'connect':'D',
+                 'Pa':  0,'Pb':  0,'Pc':  170,'Qa':  0,'Qb':  0,'Qc':  151}
+        bus_df.iloc[12]=\
+                {'name':'675','number':12,
+                 'v_base': v_base, 'load_type':'PQ','connect':'Y',
+                 'Pa':  485,'Pb':  68,'Pc':  290,'Qa':  190,'Qb':  60,'Qc':  212}
+        return bus_df
+
     def setup_network_ieee13(self):
         """
         Set up the network as the unloaded IEEE 13 Bus Test Feeder
@@ -1211,63 +1283,7 @@ class Network_3ph:
         self.N_buses = 13
         self.N_lines = 11
         self.N_phases = 3
-        #Create buses dataframe
-        bus_columns = ['name','number','v_base','load_type','connect',\
-                       'Pa','Pb','Pc','Qa','Qb','Qc']
-        bus_index = range(self.N_buses)
-        self.bus_df = pd.DataFrame(index = bus_index,columns = bus_columns)
-        self.bus_df.iloc[0]= \
-                {'name':'650','number':0,
-                 'v_base': self.Vslack_ph, 'load_type':'S', 'connect':'Y',
-                 'Pa':  0,'Pb':  0,'Pc':  0,'Qa':  0,'Qb':  0,'Qc':  0}
-        self.bus_df.iloc[1]= \
-                {'name':'632','number':1,
-                 'v_base': self.Vslack_ph, 'load_type':'PQ','connect':'Y',
-                 'Pa':  0,'Pb':  0,'Pc':  0,'Qa':  0,'Qb':  0,'Qc':  0}
-        self.bus_df.iloc[2]= \
-                {'name':'645','number':2,
-                 'v_base': self.Vslack_ph, 'load_type':'PQ','connect':'Y',
-                 'Pa':  0,'Pb':  170,'Pc':  0,'Qa':  0,'Qb':  125,'Qc':  0}
-        self.bus_df.iloc[3]= \
-                {'name':'646','number':3,
-                 'v_base': self.Vslack_ph, 'load_type':'Z', 'connect':'D',
-                 'Pa':  0,'Pb':  230,'Pc':  0,'Qa':  0,'Qb':  132,'Qc':  0}
-        self.bus_df.iloc[4]= \
-                {'name':'633','number':4,
-                 'v_base': self.Vslack_ph, 'load_type':'PQ','connect':'Y',
-                 'Pa':  0,'Pb':  0,'Pc':  0,'Qa':  0,'Qb':  0,'Qc':  0}
-        self.bus_df.iloc[5]= \
-                {'name':'634','number':5,
-                 'v_base': self.Vslack_ph, 'load_type':'PQ','connect':'Y',
-                 'Pa':  160,'Pb':  120,'Pc':  120,'Qa':  110,'Qb':  90,'Qc':  90}
-        self.bus_df.iloc[6]= \
-                {'name':'671','number':6,
-                 'v_base': self.Vslack_ph, 'load_type':'PQ','connect':'D',
-                 'Pa':  385,'Pb':  385,'Pc':  385,'Qa':  220,'Qb':  220,'Qc':  220}
-        self.bus_df.iloc[7]= \
-                {'name':'680','number':7,
-                 'v_base': self.Vslack_ph, 'load_type':'PQ','connect':'Y',
-                 'Pa':  0,'Pb':  0,'Pc':  0,'Qa':  0,'Qb':  0,'Qc':  0}
-        self.bus_df.iloc[8]= \
-                {'name':'684','number':8,
-                 'v_base': self.Vslack_ph, 'load_type':'PQ','connect':'Y',
-                 'Pa':  0,'Pb':  0,'Pc':  0,'Qa':  0,'Qb':  0,'Qc':  0}
-        self.bus_df.iloc[9]= \
-                {'name':'611','number':9,
-                 'v_base': self.Vslack_ph, 'load_type':'I', 'connect':'Y',
-                 'Pa':  0,'Pb':  0,'Pc':  170,'Qa':  0,'Qb':  0,'Qc':  80}
-        self.bus_df.iloc[10]=\
-                {'name':'652','number':10,
-                 'v_base': self.Vslack_ph, 'load_type':'Z', 'connect':'Y',
-                 'Pa':  128,'Pb':  0,'Pc':  0,'Qa':  86,'Qb':  0,'Qc':  0}
-        self.bus_df.iloc[11]=\
-                {'name':'692','number':11,
-                 'v_base': self.Vslack_ph, 'load_type':'I', 'connect':'D',
-                 'Pa':  0,'Pb':  0,'Pc':  170,'Qa':  0,'Qb':  0,'Qc':  151}
-        self.bus_df.iloc[12]=\
-                {'name':'675','number':12,
-                 'v_base': self.Vslack_ph, 'load_type':'PQ','connect':'Y',
-                 'Pa':  485,'Pb':  68,'Pc':  290,'Qa':  190,'Qb':  60,'Qc':  212}
+        self.bus_df = self.ieee13_buses(self.Vslack_ph)
         #Create line configuration data frame
         line_config_col = ['name','Zaa','Zbb','Zcc','Zab','Zac','Zbc',
                            'Baa','Bbb','Bcc','Bab','Bac','Bbc']
@@ -1353,7 +1369,7 @@ class Network_3ph:
         #Create line data frame
         line_columns = ['busA','busB','Zaa','Zbb','Zcc','Zab','Zac','Zbc',\
                         'Baa','Bbb','Bcc','Bab','Bac','Bbc']
-        self.line_df = pd.DataFrame(columns = line_columns)
+        lines = []
         for i in range(len(self.line_info_df)):
             line_info_i = self.line_info_df.iloc[i]
             busA_i = line_info_i['busA']
@@ -1394,31 +1410,22 @@ class Network_3ph:
             Bbc_i = self.line_config_df[self.line_config_df['name']
                 ==line_info_i['config']]['Bbc'].values[0]*\
                 line_info_i['B_conv_factor']*line_info_i['length']
-            #self.line_df = self.line_df._append({'busA':busA_i,'busB':busB_i,
-            #                'Zaa':Zaa_i,'Zbb':Zbb_i,'Zcc':Zcc_i,'Zab':Zab_i,
-            #                'Zac':Zac_i,'Zbc':Zbc_i,\
-            #                'Baa':Baa_i,'Bbb':Bbb_i,'Bcc':Bcc_i,'Bab':Bab_i,
-            #                'Bac':Bac_i,'Bbc':Bbc_i},ignore_index=True)
-            self.line_df = pd.concat([self.line_df, pd.DataFrame({'busA': busA_i, 'busB': busB_i,
-                                                                  'Zaa': Zaa_i, 'Zbb': Zbb_i, 'Zcc': Zcc_i,
-                                                                  'Zab': Zab_i,
-                                                                  'Zac': Zac_i, 'Zbc': Zbc_i,
-                                                                  'Baa': Baa_i, 'Bbb': Bbb_i, 'Bcc': Bcc_i,
-                                                                  'Bab': Bab_i,
-                                                                  'Bac': Bac_i, 'Bbc': Bbc_i}, index=[0])], axis=0,
-                                     ignore_index=True)
-        #Add the switch (low impedance) between buses 671 and 692
+            lines.append({
+                'busA': busA_i, 'busB': busB_i,
+                'Zaa': Zaa_i, 'Zbb': Zbb_i, 'Zcc': Zcc_i,
+                'Zab': Zab_i, 'Zac': Zac_i, 'Zbc': Zbc_i,
+                'Baa': Baa_i, 'Bbb': Bbb_i, 'Bcc': Bcc_i,
+                'Bab': Bab_i, 'Bac': Bac_i, 'Bbc': Bbc_i,
+            })
+        # Add the low-impedance switch between buses 671 and 692.
         Zswitch = 1e-6+0j
-        # self.line_df = self.line_df.append({'busA':'671','busB':'692',
-        #                 'Zaa':Zswitch,'Zbb':Zswitch,'Zcc':Zswitch,'Zab':0,
-        #                 'Zac':0,'Zbc':0,\
-        #                 'Baa':0,'Bbb':0,'Bcc':0,'Bab':0,'Bac':0,'Bbc':0},
-        #                 ignore_index=True)
-        self.line_df = pd.concat([self.line_df, pd.DataFrame({'busA': '671', 'busB': '692',
-                                                              'Zaa': Zswitch, 'Zbb': Zswitch, 'Zcc': Zswitch, 'Zab': 0,
-                                                              'Zac': 0, 'Zbc': 0,
-                                                              'Baa': 0, 'Bbb': 0, 'Bcc': 0, 'Bab': 0, 'Bac': 0,
-                                                              'Bbc': 0}, index=[0])], axis=0, ignore_index=True)
+        lines.append({
+            'busA': '671', 'busB': '692',
+            'Zaa': Zswitch, 'Zbb': Zswitch, 'Zcc': Zswitch,
+            'Zab': 0, 'Zac': 0, 'Zbc': 0,
+            'Baa': 0, 'Bbb': 0, 'Bcc': 0, 'Bab': 0, 'Bac': 0, 'Bbc': 0,
+        })
+        self.line_df = pd.DataFrame(lines, columns=line_columns)
         #Add Transformer XFM-1 between buses 633 and 634
         #Y-G to Y-G transformer - therefore diagonal Y matrix
         #500kVA, 4.16kV/0.48kV, R=1.1%, X=2%
@@ -1434,49 +1441,16 @@ class Network_3ph:
         #Create transformer data frame
         #Types: 'wye-g', 'wye', 'delta'
         transformer_columns =['busA','busB','typeA','typeB','Zseries','Zshunt']
-        self.transformer_df = pd.DataFrame(columns = transformer_columns)
-        # self.transformer_df = self.transformer_df.append({'busA':'633',
-        #                                                   'busB':'634',
-        #                                                   'typeA':'wye-g',
-        #                                                   'typeB':'wye-g',
-        #                                                 'Zseries':0.381+0.692j,
-        #                                                   'Zshunt':0},
-        #                                                     ignore_index=True)
-        self.transformer_df = pd.concat([self.transformer_df, pd.DataFrame({'busA': '633', 'busB': '634',
-                                                                            'typeA': 'wye-g', 'typeB': 'wye-g',
-                                                                            'Zseries': 0.381 + 0.692j,
-                                                                            'Zshunt': 0}, index=[0])], axis=0,
-                                        ignore_index=True)
+        self.transformer_df = pd.DataFrame([
+            ('633', '634', 'wye-g', 'wye-g', 0.381 + 0.692j, 0),
+        ], columns=transformer_columns, dtype=object).astype({'Zseries': complex})
 
         capacitor_columns = ['name','number','bus','kVln','connect',
                              'Qa','Qb','Qc']
-        self.capacitor_df = pd.DataFrame(columns = capacitor_columns)
-        # self.capacitor_df = self.capacitor_df.append({'name': 'cap2',
-        #                                                'number': 0,
-        #                                                'bus': '675',
-        #                                                'kVln': 2.4,
-        #                                                'connect': 'Y',
-        #                                                'Qa': 200,
-        #                                                'Qb': 200,
-        #                                                'Qc': 200},
-        #                                               ignore_index=True)
-        self.capacitor_df = pd.concat([self.capacitor_df, pd.DataFrame({'name': 'cap2', 'number': 0, 'bus': '675',
-                                                                        'kVln': 2.4, 'connect': 'Y', 'Qa': 200,
-                                                                        'Qb': 200, 'Qc': 200}, index=[0])], axis=0,
-                                      ignore_index=True)
-        # self.capacitor_df = self.capacitor_df.append({'name': 'cap2',
-        #                                                'number': 1,
-        #                                                'bus': '611',
-        #                                                'kVln': 2.4,
-        #                                                'connect': 'Y',
-        #                                                'Qa': 0,
-        #                                                'Qb': 0,
-        #                                                'Qc': 100},
-        #                                               ignore_index=True)
-        self.capacitor_df = pd.concat([self.capacitor_df, pd.DataFrame({'name': 'cap2', 'number': 1, 'bus': '611',
-                                                                        'kVln': 2.4, 'connect': 'Y', 'Qa': 0,
-                                                                        'Qb': 0, 'Qc': 100}, index=[0])], axis=0,
-                                      ignore_index=True)
+        self.capacitor_df = pd.DataFrame([
+            ('cap2', 0, '675', 2.4, 'Y', 200, 200, 200),
+            ('cap2', 1, '611', 2.4, 'Y', 0, 0, 100),
+        ], columns=capacitor_columns, dtype=object).astype({'kVln': float})
 
     def setup_network_eulv(self, updateYZ: bool = True):
         self.loadDssNetwork('eulv', updateYZ=updateYZ)
@@ -1669,40 +1643,20 @@ class Network_3ph:
             print('Updating Y and Z...')
             self.update_YandZ()
 
-    def setup_network_ieee123(self, updateYZ=True):
-
-        #path = os.path.dirname(os.path.abspath(__file__))
-        #path = os.path.dirname(os.path.dirname(__file__))
-        file_location = Path(files("sageflex.data").joinpath('networks', 'feeder123/'))  # pyright: ignore[reportArgumentType]
+    @staticmethod
+    def ieee123_buses(file_location, v_base=4.16e3 / np.sqrt(3)):
+        """Read IEEE123 spot loads in the solver's bus order."""
         bus_load_data = pd.read_excel(file_location / 'spot loads data.xls', header=[2, 3])
         bus_load_data = bus_load_data[:-1]
-
-        lines_data = pd.read_excel(file_location / 'line data.xls', header=2)
         bus_name_list = [150] + list(range(1, 115)) + [135, 149, 151, 152, 160, 197, 250, 300, 350, 450, 610]
-
-        switch_data = pd.read_excel(file_location / 'switch data.xls', header=2)
-        # the switches that are open
-        switch_data_open = switch_data.loc[switch_data['Normal'] == 'open']
-        # the switches that are closed
-        switch_data_closed = switch_data.loc[switch_data['Normal'] == 'closed']
-        ###keep only lines that connect two connected buses
-
-        self.N_buses = len(bus_name_list)
-        self.N_lines = lines_data.shape[0]
-        self.N_phases = 3
-        ##Create buses dataframe
-        self.Vslack = 4.16e3  # slack bus line-to-line voltage
-        self.Vslack_ph = self.Vslack / np.sqrt(3)  # slack bus phase voltage
-
-        #### bus_df
         bus_columns = ['name', 'number', 'v_base', 'load_type', 'connect', 'Pa', 'Pb', 'Pc', 'Qa', 'Qb', 'Qc']
-        bus_index = range(self.N_buses)
-        self.bus_df = pd.DataFrame(index=bus_index, columns=bus_columns)
+        bus_index = range(len(bus_name_list))
+        bus_df = pd.DataFrame(index=bus_index, columns=bus_columns)
         for i, bus_name in enumerate(bus_name_list):
             # if there are specified bus load, set it as the bus_load_data
             if bus_name in bus_load_data['Node', 'bus'].values:
                 index = bus_load_data.index[bus_name == bus_load_data['Node', 'bus']][0]
-                self.bus_df.iloc[i] = {'name': str(bus_name), 'number': i, 'v_base': self.Vslack_ph,
+                bus_df.iloc[i] = {'name': str(bus_name), 'number': i, 'v_base': v_base,
                                        'load_type': bus_load_data['Load', 'Model'][index][2:],
                                        'connect': bus_load_data['Load', 'Model'][index][0], \
                                        'Pa': bus_load_data['Ph-1', 'kW'][index], 'Pb': bus_load_data['Ph-2', 'kW'][index],
@@ -1711,7 +1665,7 @@ class Network_3ph:
                                        'Qc': bus_load_data['Ph-4', 'kVAr'][index]}
             # if not, set the bus to some default settings
             else:
-                self.bus_df.iloc[i] = {'name': str(bus_name), 'number': i, 'v_base': self.Vslack_ph,
+                bus_df.iloc[i] = {'name': str(bus_name), 'number': i, 'v_base': v_base,
                                        'load_type': 'PQ' if i > 0 else 'S',
                                        'connect': 'Y', \
                                        'Pa': 0,
@@ -1720,6 +1674,29 @@ class Network_3ph:
                                        'Qa': 0,
                                        'Qb': 0,
                                        'Qc': 0}
+        return bus_df
+
+    def setup_network_ieee123(self, updateYZ=True):
+
+        #path = os.path.dirname(os.path.abspath(__file__))
+        #path = os.path.dirname(os.path.dirname(__file__))
+        file_location = Path(files("sageflex.data").joinpath('networks', 'feeder123/'))  # pyright: ignore[reportArgumentType]
+        lines_data = pd.read_excel(file_location / 'line data.xls', header=2)
+
+        switch_data = pd.read_excel(file_location / 'switch data.xls', header=2)
+        # the switches that are open
+        switch_data_open = switch_data.loc[switch_data['Normal'] == 'open']
+        # the switches that are closed
+        switch_data_closed = switch_data.loc[switch_data['Normal'] == 'closed']
+        ###keep only lines that connect two connected buses
+
+        self.N_lines = lines_data.shape[0]
+        self.N_phases = 3
+        ##Create buses dataframe
+        self.Vslack = 4.16e3  # slack bus line-to-line voltage
+        self.Vslack_ph = self.Vslack / np.sqrt(3)  # slack bus phase voltage
+        self.bus_df = self.ieee123_buses(file_location, self.Vslack_ph)
+        self.N_buses = len(self.bus_df)
 
         #### line config df Z in Ohm/mile and B in micro Siemens per mile
         line_config_col = ['name', 'Zaa', 'Zbb', 'Zcc', 'Zab', 'Zac', 'Zbc', 'Baa', 'Bbb', 'Bcc', 'Bab', 'Bac', 'Bbc']

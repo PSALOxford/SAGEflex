@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from importlib.resources import files
 from typing import Any
 
 import numpy as np
@@ -30,7 +31,6 @@ TRANSMISSION_DEMAND_SCHEMA = ProfileSchema(
 def distribution_fixed_demand_indices(network_name: str) -> tuple[int, ...]:
     """Return feeder phase rows whose built-in base demand is non-zero."""
     if network_name == "ieee8500" or network_name.startswith("ieee8500_multi_"):
-        from importlib.resources import files
         from sageflex.networks.ieee8500 import feeder_node_maps
 
         with np.load(str(files("sageflex.data").joinpath("networks/ieee8500/network.npz"))) as archive:
@@ -38,10 +38,20 @@ def distribution_fixed_demand_indices(network_name: str) -> tuple[int, ...]:
             node_maps = feeder_node_maps(archive['node_names'], num_feeders)
             return tuple(int(index) for mapped in node_maps
                          for index in mapped[archive["placement"] + 3] - 3)
-    from sageflex.networks.Network_3ph_pf_jax import Network_3ph_jax
+    import pandas as pd
+    from sageflex.networks.Network_3ph_pf import Network_3ph, bus_loads_va
 
-    model = Network_3ph_jax(network_name=network_name)
-    total, wye, delta = model.get_zbus_pf_inps_from_bus_df()
+    root = files("sageflex.data").joinpath("networks")
+    if network_name == "ieee13":
+        buses = Network_3ph.ieee13_buses()
+    elif network_name == "ieee123":
+        buses = Network_3ph.ieee123_buses(root.joinpath("feeder123"))
+    elif network_name == "eulv_reduced":
+        buses = pd.read_csv(str(root.joinpath("eulv_reduced", "eulv_bus_df.csv")))
+    else:
+        name = network_name.removesuffix("_dss")
+        buses = pd.read_csv(str(root.joinpath(f"{name}_dss", f"{name}_bus_df.csv")), index_col=0)
+    total, wye, delta = bus_loads_va(buses)
     magnitude = np.abs(total) + np.abs(wye) + np.abs(delta)
     return tuple(int(index) for index in np.flatnonzero(magnitude > 1.0e-6))
 

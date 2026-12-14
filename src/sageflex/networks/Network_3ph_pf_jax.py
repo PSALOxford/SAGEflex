@@ -20,7 +20,7 @@ from sageflex.networks.linear_solvers import (
     bind_cudss_factor_cache,
     copy_cudss_factor_to_device, load_spineax_cudss, make_sparsax_solve,
 )
-from .Network_3ph_pf import Network_3ph
+from .Network_3ph_pf import Network_3ph, bus_loads_va
 from .precision import (
     POWER_FLOW_COMPLEX_DTYPE,
     POWER_FLOW_COMPLEX_NUMPY_DTYPE,
@@ -835,8 +835,6 @@ class Network_3ph_jax(Network_3ph):
         """
         Bind fixed network arrays to the core and create the JIT function.
         """
-        print("Compiling JAX Power Flow...")
-
         # Bind topology and impedance arrays before JAX traces the solver.
         if self.power_flow == "implicit_zbus":
             adjoint_factor_cache = None
@@ -1055,41 +1053,8 @@ class Network_3ph_jax(Network_3ph):
 
 
     def get_zbus_pf_inps_from_bus_df(self):
-        """
-        Prepares input arrays for Z-Bus PF from DataFrame.
-        """
-        # Logic matches previous version, extracting data from Pandas
-        # Note: This part runs on CPU because Pandas is CPU-bound
-        pa = self.bus_df['Pa'].iloc[1:].values.astype(float) * 1e3
-        pb = self.bus_df['Pb'].iloc[1:].values.astype(float) * 1e3
-        pc = self.bus_df['Pc'].iloc[1:].values.astype(float) * 1e3
-        qa = self.bus_df['Qa'].iloc[1:].values.astype(float) * 1e3
-        qb = self.bus_df['Qb'].iloc[1:].values.astype(float) * 1e3
-        qc = self.bus_df['Qc'].iloc[1:].values.astype(float) * 1e3
-
-        S_loads = np.zeros(
-            len(pa) * 3, dtype=POWER_FLOW_COMPLEX_NUMPY_DTYPE
-        )
-        S_loads[0::3] = pa + 1j * qa
-        S_loads[1::3] = pb + 1j * qb
-        S_loads[2::3] = pc + 1j * qc
-        S_loads = np.nan_to_num(S_loads)
-
-        S_PQ_wye = np.zeros_like(S_loads)
-        S_PQ_del = np.zeros_like(S_loads)
-
-        connect = self.bus_df['connect'].iloc[1:].values
-        is_wye = (connect == 'Y')
-        is_delta = (connect == 'D')
-
-        is_wye_flat = np.repeat(is_wye, 3)
-        is_delta_flat = np.repeat(is_delta, 3)
-
-        np.putmask(S_PQ_wye, is_wye_flat, S_loads)
-        np.putmask(S_PQ_del, is_delta_flat, S_loads)
-
-        # Convert to JAX arrays (Input for the JIT function)
-        return jnp.array(S_loads), jnp.array(S_PQ_wye), jnp.array(S_PQ_del)
+        """Prepare the feeder's total, wye and delta loads for JAX."""
+        return tuple(jnp.asarray(load) for load in bus_loads_va(self.bus_df))
 # ==============================================================================
 
 if __name__ == "__main__":
