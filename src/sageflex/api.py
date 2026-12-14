@@ -20,7 +20,7 @@ if TYPE_CHECKING:
         Learner,
     )
     from sageflex.env_tools.interface import SAGEflexEnv
-    from sageflex.algorithm_tools.sweeps import SweepSelection
+    from sageflex.algorithm_tools.sweeps import SweepSelection, SweepSpec
 
 
 RuntimePurpose = Literal["training", "evaluation"]
@@ -614,7 +614,7 @@ def plot_dispatches(
 
 
 def sweep(
-    spec_path: str | PathLike[str],
+    spec_path: str | PathLike[str] | SweepSpec,
     *,
     output_directory: str | PathLike[str] | None = None,
     final_evaluation: bool = True,
@@ -623,9 +623,11 @@ def sweep(
 
     Parameters
     ----------
-    spec_path : str or os.PathLike
-        Python file defining one ``SweepSpec`` named ``sweep``. Its base config
-        path is relative to the spec file.
+    spec_path : str, os.PathLike or SweepSpec
+        Python file defining ``sweep``, or a ``SweepSpec`` from a notebook.
+        Relative base config paths start at the file's directory for a file
+        and at the working directory for an in-memory specification.
+        The base config sets the validation objective in both cases.
     output_directory : str or os.PathLike, optional
         New output directory. ``None`` creates a timestamped directory under
         ``sweeps/``. Existing sweep output is not resumed or overwritten.
