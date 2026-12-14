@@ -10,8 +10,7 @@ from PIL import Image
 
 matplotlib.use("Agg")
 
-from sageflex import load_config, train, evaluate
-from sageflex.evaluation.runs import animate_run
+import sageflex
 
 
 def main():
@@ -22,17 +21,19 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="GIF destination.")
     args = parser.parse_args()
     if args.config:
-        config = load_config(args.config)
-        training_run = train(config, config_path=args.config)
+        config = sageflex.load_config(args.config)
+        training_run = sageflex.train(config, config_path=args.config)
         if training_run.interrupted:
             raise SystemExit("Training was interrupted. Resume the run before exporting the gallery.")
         run = Path(training_run.run_directory)
     else:
         run = args.run
     print(f"Gallery run: {run}", flush=True)
-    evaluate(run, evaluation_seeds=(1001,), max_episodes=3)
-    animate_run(run, save_path=args.output, evaluation_seed=1001,
-                episode_index=0, frame_stride=2, fps=8, show_device_history=True)
+    sageflex.evaluate(run, evaluation_seeds=(1001,), max_episodes=3)
+    sageflex.animate_run(
+        run, save_path=args.output, evaluation_seed=1001,
+        episode_index=0, frame_stride=2, fps=8, show_device_history=True,
+    )
     with Image.open(args.output) as image:
         image.seek(image.n_frames - 1)
         image.convert("RGB").save(args.output.with_suffix(".png"))

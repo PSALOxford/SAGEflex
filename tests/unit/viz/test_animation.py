@@ -12,6 +12,34 @@ from sageflex.viz_tools import AnimationTopology, animate_rollout
 from sageflex.evaluation.rollouts import RolloutTrace
 
 
+def test_static_network_uses_configured_meters_without_data_or_power_flow(monkeypatch):
+    from dataclasses import replace
+
+    import sageflex
+    from sageflex.algorithms.mappo import TrainingConfig
+    from sageflex.envs import DistNetEnv, TransDistNetEnv
+    from sageflex.networks import DistributionNetwork
+    from sageflex.networks.feeder_config import DistributionFeeder
+
+    def unexpected_solve(*args, **kwargs):
+        raise AssertionError("Drawing a network must not require a power flow")
+
+    monkeypatch.setattr(DistributionNetwork, "solve_pf", unexpected_solve)
+    config = TrainingConfig(
+        environment=DistNetEnv, network_name="ieee13", hidden_dims=(32,),
+        agent_configs=[
+            {"agent_name": name, "devices": [{"net_index": index}]}
+            for name, index in (("A", 0), ("B", 33))
+        ],
+    )
+    feeders = (DistributionFeeder("east", ("B",), 10), DistributionFeeder("west", ("A",), 9))
+    coupled = replace(config, environment=TransDistNetEnv, environment_options={"distribution_feeders": feeders})
+    for settings, expected in ((config, {"PCC"}), (coupled, {"Slack", "9", "10"})):
+        ax = sageflex.plot_network(settings)
+        assert {"A: 632", "B: 675"} | expected <= {text.get_text() for text in ax.texts}
+        plt.close(ax.figure)
+
+
 def custom_trace():
     env = SimpleNamespace(agents=("a", "b"), dt=0.25)
     constraints = SimpleNamespace(
