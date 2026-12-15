@@ -21,7 +21,7 @@ Keep both files in your project; no package-source edit is needed.
 | the physics of one appliance | one device block and `DeviceSpec` |
 | state, actions, observations, costs, constraints, or rewards | a small `GridEnv` subclass |
 | the order of a complete step | the subclass's `step_env` method |
-| electrical network physics | a `NetworkBlock`; see {doc}`replace-network` |
+| electrical network physics | a `NetworkBlock`; see {doc}`add-network` |
 
 The normal physical order remains visible:
 
@@ -283,4 +283,4 @@ rather than importing whichever project file happens to exist later.
 ## Next step
 
 Use {doc}`../custom-environment` for method signatures and state requirements,
-or {doc}`replace-network` to replace the electrical model.
+or {doc}`add-network` to replace the electrical model.

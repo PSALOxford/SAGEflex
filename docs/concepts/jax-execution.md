@@ -1,13 +1,24 @@
-# JAX execution model
+# Compiled execution
 
-SAGEflex resolves Python objects once, then executes fixed-shape array programs.
-Changes to that structure can require recompilation or cause tracing errors.
+A simulation advances in time, while independent environments can run in
+parallel. SAGEflex uses `scan` for successive steps and `vmap` for parallel
+environments. It compiles the rollout and learner update with `jit`.
+
+:::{figure} /_static/paper/training-flow.svg
+:width: 100%
+:class: sf-paper
+:alt: Data and configuration enter the experiment. The learner updates a policy, and evaluation replays a saved policy.
+
+The host reads the profiles and saves the run. The compiled program
+works on arrays with fixed shapes.
+:::
 
 ## Compilation versus execution
 
 The first learner call traces Python control flow, lowers JAX programs, and
-compiles them for the selected backend. The printed `JIT compilation` duration
-is separate from the later learner-update duration. A short smoke experiment
+compiles them for the selected backend. The printed `JIT compilation and warm-up`
+duration includes a discarded update. It is separate from the recorded
+training updates. A short smoke experiment
 can therefore spend most of its wall time compiling.
 
 A new Python process normally compiles the program again. A compatible entry
@@ -79,9 +90,9 @@ the algorithm's existing clipping and optimizer operations.
 This does not partition a large network, parameter population or replay pool.
 Those objects must still fit on each selected GPU. Changing mesh size requires
 compilation and changes reduction order, not episode IDs or PRNG splitting.
-Same-model local GPUs are the target; the heterogeneous local GPU pair cannot
-execute one shared mesh executable. Real same-model GPU scaling is not yet
-measured. See {doc}`../training` for configuration and acceptance status.
+Use matching devices for the JAX mesh. The [fleet study](../reproducibility/index.md#fleet-control)
+uses this layout. It demonstrates capacity, not how throughput scales
+with the number of GPUs. See [training](../training.md) for configuration.
 
 ## Host and device boundaries
 
@@ -108,11 +119,9 @@ Fix the shape, dtype, or control-flow rule that caused the error.
 
 ### Converged power flow but non-finite action gradients
 
-The forward power-flow solve and the backward implicit-gradient solve have
-separate convergence conditions. Inspect
-`invalid_environment_gradient_fraction` in GradMA/GradMAP alongside solver
-status; a converged forward step does not guarantee a valid adjoint for every
-loss. Invalid gradients remain visible and are excluded by those learners.
+A converged forward solve does not guarantee a valid adjoint.
+GradMA and GradMAP report corrections to the adjoint and rejected
+rollouts [separately](../reproducibility/power-flow-solvers.md#skipped-environment-gradient-rows).
 
 In a coupled environment, even a transmission-voltage objective backpropagates
 through the distribution solver. Use the default native direct path in the
@@ -153,5 +162,7 @@ GPU variation
 
 ## Installation choice
 
-Use `uv sync --dev` for CPU, `--extra cuda12` for NVIDIA CUDA 12 on Linux, and
-`--extra tpu` for TPU on Linux. See {doc}`../installation` for the exact commands.
+Choose a [JAX backend](../installation.md#choose-a-backend) for CPU,
+AMD GPU, NVIDIA GPU or TPU. The native solver does not need a CUDA library.
+See [hardware and precision](sparse-power-flow.md#hardware-and-precision)
+for the numerical requirements.

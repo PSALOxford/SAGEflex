@@ -2,213 +2,126 @@
 html_theme.sidebar_secondary.remove: true
 ---
 
-<!-- # SAGEflex -->
+# Grid-edge flexibility at scale
 
-```{raw} html
-<section class="sf-hero" aria-labelledby="sf-hero-title">
-  <div class="sf-hero-copy">
-    <div class="sf-hero-brand" role="img" aria-label="SAGEflex">
-      <img class="sf-brand-light" src="_static/brand/sageflex-logo-light.svg" alt="">
-      <img class="sf-brand-dark dark-light" src="_static/brand/sageflex-logo-dark.svg" alt="">
-    </div>
-    <div class="sf-eyebrow"><span></span> JAX-native multi-agent research</div>
-    <a class="sf-maturity" href="api-stability.html">Pre-1.0 · research software</a>
-    <h1 id="sf-hero-title"><span>Control and coordination of</span><br><em>grid-edge flexibility</em></h1>
-    <p class="sf-hero-lead">
-      <strong>SAGEflex: A Platform for at Scale Agent-based Grid-Edge Flexibility</strong>.
-      Built on JAX for multi-agent control and coordination.
-    </p>
-    <div class="sf-actions">
-      <a class="sf-button sf-button-primary" href="quickstart.html">Run the CPU quickstart <span>→</span></a>
-      <a class="sf-button sf-button-secondary" href="tutorials/2_01_training_hems_ippo.html">See a trained GPU run</a>
-    </div>
-    <nav class="sf-hero-links" aria-label="Research documentation">
-      <a href="installation.html">Installation</a>
-      <a href="tutorials/index.html">Tutorials</a>
-      <a href="reference/index.html">Functions</a>
-      <a href="reference/algorithms.html">Algorithms</a>
-      <a href="reference/environments.html">Environments</a>
-    </nav>
-  </div>
+::::{container} sf-intro
+SAGEflex combines multi-agent learning with
+[differentiable sparse AC power flow in native JAX](concepts/sparse-power-flow.md).
+Train controllers for batteries, heat pumps and generators, or solve a
+network on its own.
 
-  <div class="sf-grid-visual">
-    <img
-      class="sf-grid-animation"
-      src="_static/brand/sageflex-grid-animation.svg"
-      alt="SAGEflex simulating and coordinating large populations of grid-edge agents across distribution and transmission networks"
-    >
-  </div>
-</section>
+:::{container} sf-actions
+[Quickstart](quickstart.md)
+[Browse tutorials](tutorials/index.md)
+:::
+::::
+
+:::{figure} /_static/gallery/million_agents_topology.png
+:class: sf-topology
+:alt: 120 IEEE8500 feeders connected to one high-voltage bus, with one feeder enlarged below.
+:width: 100%
+
+[A million agents on a million-node network (120 coupled IEEE8500 feeders)](reproducibility/index.md#fleet-control)
+:::
+
+## JAX-native differentiable sparse AC power flow
+
+::::{container} sf-example
+:::{container} sf-instructions
+The solver uses native JAX for both voltages and gradients.
+It has no dependency on CUDA or cuDSS. You can target CPUs,
+AMD and NVIDIA GPUs, and TPUs through [JAX backends](installation.md#choose-a-backend).
+
+In the paper’s batched forward tests, **native JAX was faster than cuDSS
+on average** for both transmission and distribution networks.
+
+[Solve a network](how-to/solve-power-flow.md) · [Compare solvers](reproducibility/power-flow-solvers.md)
+:::
+
+```python
+from sageflex.networks import DistributionNetwork
+
+grid = DistributionNetwork.create(network_name="ieee13")
+flow = grid.solve_pf()
+print(flow.status.converged)
+print(flow.measurements.bus_voltage_pu)
 ```
+::::
 
-```{raw} html
-<section class="sf-section sf-quickstart" aria-labelledby="sf-quickstart-title">
-  <div class="sf-section-copy">
-    <div class="sf-kicker">Verified real-world data</div>
-    <h2 id="sf-quickstart-title">Train and evaluate with real-world profiles.</h2>
-    <p>
-      Use the <a href="reference/data.html">default dataset with documented sources</a>:
-      20 CLNR residential-demand traces, Oxford solar and temperature series
-      from Renewables.ninja, and Octopus Agile prices.
-      Then verify the data, train, evaluate, and plot dispatch.
-      The sources cover different years. The smoke run checks these operations,
-      not policy convergence.
-    </p>
-    <a class="sf-text-link" href="quickstart.html">Run the CPU quickstart <span>→</span></a>
-    <a class="sf-text-link" href="tutorials/2_01_training_hems_ippo.html">Train on the three sites from Figure 4 <span>→</span></a>
-  </div>
-  <div class="sf-terminal" role="region" aria-label="Quickstart commands">
-    <div class="sf-terminal-bar"><i></i><i></i><i></i><span>terminal</span></div>
-    <pre><code><b>$</b> uv run sageflex init-data --config conf/hems/ippo_smoke_2node.py
-<b>$</b> uv run sageflex verify-data data/hems --config conf/hems/ippo_smoke_2node.py
-<b>$</b> uv run sageflex train conf/hems/ippo_smoke_2node.py</code></pre>
-    <div class="sf-terminal-output"><span>✓</span> versioned run bundle ready for evaluation</div>
-  </div>
-</section>
-```
+## Train your first policy
 
-```{raw} html
-<section class="sf-section sf-rollout" aria-labelledby="sf-rollout-title">
-  <div class="sf-section-copy">
-    <div class="sf-kicker">Trained policy dispatch</div>
-    <h2 id="sf-rollout-title">Policy dispatch across four environments.</h2>
-    <p>
-      GradMAP policies on held-out profiles, rendered with one reusable tool.
-      These saved network runs used cuDSS; new configs default to JAX native direct. HEMS has no power-flow solver.
-    </p>
-    <p class="sf-rollout-note">
-      Single-seed examples, not safety guarantees or algorithm comparisons.
-      Bus colors show voltage; device colors show net power. Each image links to its full-size animation.
-    </p>
-    <a class="sf-text-link" href="reproducibility/policy-gallery.html">Configs, commands, and measured results <span>→</span></a>
-  </div>
-  <div class="sf-policy-gallery">
-    <figure>
-      <a href="_static/gallery/hems.gif"><picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="_static/gallery/hems.png">
-        <img src="_static/gallery/hems.gif" alt="Trained HEMS policy: agent and device exchange, dispatch, and stored energy" loading="lazy" width="1550" height="1180">
-      </picture></a>
-      <figcaption>HEMS · 3 heterogeneous agents</figcaption>
-    </figure>
-    <figure>
-      <a href="_static/gallery/ieee13.gif"><picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="_static/gallery/ieee13.png">
-        <img src="_static/gallery/ieee13.gif" alt="Trained IEEE13 policy: bus voltage, line loading, and device power" loading="lazy" width="1550" height="1180">
-      </picture></a>
-      <figcaption>IEEE13 · 10 battery sites</figcaption>
-    </figure>
-    <figure>
-      <a href="_static/gallery/ieee123.gif"><picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="_static/gallery/ieee123.png">
-        <img src="_static/gallery/ieee123.gif" alt="Trained IEEE123 policy: 60 agents on the complete feeder topology" loading="lazy" width="1550" height="1180">
-      </picture></a>
-      <figcaption>IEEE123 · 60 heterogeneous agents</figcaption>
-    </figure>
-    <figure>
-      <a href="_static/gallery/transdistnet.gif"><picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="_static/gallery/transdistnet.png">
-        <img src="_static/gallery/transdistnet.gif" alt="Trained coupled policy: case30 transmission mesh and three IEEE13 feeders" loading="lazy" width="1550" height="1180">
-      </picture></a>
-      <figcaption>Case30 + 3 IEEE13 feeders · 9 agents</figcaption>
-    </figure>
-  </div>
-</section>
-```
+::::{container} sf-example
+:::{container} sf-instructions
+[Install SAGEflex](installation.md) and [prepare the data](quickstart.md#2-initialise-and-verify-the-profiles).
+Then run this example from the repository root.
 
-```{raw} html
-<section class="sf-section sf-surface" aria-labelledby="sf-surface-title">
-  <div class="sf-section-heading">
-    <div class="sf-kicker">Key features</div>
-    <h2 id="sf-surface-title">Try the features in a notebook.</h2>
-  </div>
-  <div class="sf-surface-grid">
-    <article>
-      <span class="sf-number">01</span>
-      <h3>Heterogeneous agents</h3>
-      <p>Batch agents with different observation/action sizes. Choose independent or shared parameters.</p>
-      <a href="tutorials/2_09_training_distnet_mappo_heterogeneous.html">Compare MAPPO weight sharing →</a>
-    </article>
-    <article>
-      <span class="sf-number">02</span>
-      <h3>Differentiable power flow</h3>
-      <p>Solve three-phase distribution and balanced transmission models on CPU or GPU.</p>
-      <a href="tutorials/5_standalone_power_flow.html">Solve and differentiate a case →</a>
-    </article>
-    <article>
-      <span class="sf-number">03</span>
-      <h3>Reusable profile data</h3>
-      <p>Use the real-world defaults or import your own profiles, then reuse them across experiment sizes.</p>
-      <a href="tutorials/1_dataset.html">Prepare a dataset →</a>
-    </article>
-  </div>
-</section>
-```
+It runs one IPPO update in a home energy management system (HEMS).
+Use the saved run directory to evaluate the policy on held-out data.
 
-```{raw} html
-<section class="sf-section sf-paths" aria-labelledby="sf-paths-title">
-  <div class="sf-section-heading">
-    <div class="sf-kicker">Documentation</div>
-    <h2 id="sf-paths-title">Choose a starting point.</h2>
-  </div>
-  <div class="sf-path-grid">
-    <a class="sf-path-card" href="tutorials/1_dataset.html">
-      <span>Data</span>
-      <h3>Prepare and verify profiles</h3>
-      <p>Plot the default data and convert profiles from HEDGE. Check the units and the time axis.</p>
-      <strong>Open the dataset notebook →</strong>
-    </a>
-    <a class="sf-path-card sf-path-featured" href="tutorials/index.html">
-      <span>Ready to train</span>
-      <h3>Train, validate, evaluate, and plot dispatch</h3>
-      <p>Train and evaluate a policy. Keep test data separate from training and model selection.</p>
-      <strong>Choose an environment and a learner →</strong>
-    </a>
-    <a class="sf-path-card" href="tutorials/4_customisation.html">
-      <span>Building new methods</span>
-      <h3>Build a charging project</h3>
-      <p>Add an EV charger and tune your own MADDPG learner. See how a shared import limit changes charging times.</p>
-      <strong>Open the project notebook →</strong>
-    </a>
-  </div>
-</section>
+[sageflex.train](reference/train.rst) · [Algorithms](reference/algorithms.md) · [API reference](reference/index.md)
+:::
+
+```python
+import sageflex
+
+config = sageflex.load_config("conf/hems/ippo_smoke_2node.py")
+training = sageflex.train(config)
+sageflex.evaluate(training.run_directory)
 ```
+::::
+
+## Three scales of grid control
+
+::::{container} sf-scales
+:::{figure} /_static/paper/grid-scales.svg
+:alt: A site with four devices, a distribution feeder with three sites, and a shared transmission grid.
+:width: 100%
+:::
+
+:::{container} sf-choices
+[TransDistNetEnv](concepts/representative-environments.md#transdistnetenv)\
+Charging on one feeder and discharging on another can relieve the same transmission line.
+
+[DistNetEnv](concepts/representative-environments.md#distnetenv)\
+A battery near the end of a feeder can have a larger effect on voltage than one upstream.
+
+[HEMS](concepts/representative-environments.md#hems)\
+Devices behind a shared connection have a common import and export limit.
+
+[Compare dispatch](concepts/representative-environments.md#battery-dispatch) · [Policy animations](reproducibility/policy-gallery.md#hems)
+:::
+::::
+
+## Watch a policy in operation
+
+::::{container} sf-study
+:::{container} sf-findings
+Follow a GradMAP policy through a test day on IEEE13.
+The bus colours show the worst phase voltage. The lines show how
+much current each branch carries relative to its rating.
+
+Compare the device power with the voltage pattern as solar output
+rises and falls.
+
+[Replay a saved policy](evaluation.md#animate-a-saved-policy) ·
+[More animations](reproducibility/policy-gallery.md)
+:::
+
+:::{figure} /_static/gallery/ieee13.gif
+:alt: Animated IEEE13 feeder showing battery dispatch, bus voltages and line loading during a held-out day.
+:width: 100%
+
+[IEEE13 with battery storage, demand and solar](reproducibility/policy-gallery.md#ieee13)
+:::
+::::
 
 ```{toctree}
-:maxdepth: 2
-:caption: Installation
 :hidden:
-
-installation
-```
-
-```{toctree}
 :maxdepth: 2
-:caption: Tutorials
-:hidden:
 
-tutorials/index
-```
-
-```{toctree}
-:maxdepth: 2
-:caption: Functions
-:hidden:
-
-reference/index
-```
-
-```{toctree}
-:maxdepth: 2
-:caption: Algorithms
-:hidden:
-
-reference/algorithms
-```
-
-```{toctree}
-:maxdepth: 2
-:caption: Environments
-:hidden:
-
-reference/environments
+Get started <installation>
+Fundamentals <concepts/representative-environments>
+Tutorials <tutorials/index>
+API reference <reference/index>
+Benchmarks <reproducibility/index>
 ```

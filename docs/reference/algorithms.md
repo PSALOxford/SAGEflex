@@ -1,10 +1,14 @@
 # Algorithms
 
-Each imported algorithm definition selects its own learning loop, learner and
-artifact decoder. Algorithms share the chronological profile splits,
-environment interface, policy artifact, evaluator, and dispatch path.
-The implementations and configuration
-dataclasses remain **provisional research interfaces** before SAGEflex 1.0.
+Choose the learner by the actions it accepts and the information it uses
+during training. IPPO trains local critics. MAPPO gives the critic joint
+observations or the environment’s global observation, alongside local
+observations. QMIX combines discrete action values. GradMA and
+GradMAP use derivatives of the environment with respect to device actions.
+
+All use the same [training entry point](train.rst) and [evaluation
+protocol](../evaluation.md). The configuration classes and algorithm
+implementations are provisional.
 
 ## Select an algorithm
 
@@ -93,8 +97,8 @@ parameter sharing: feature positions and action meanings also matter.
 In IPPO, a label shares the full actor-critic parameter set. GradMA and GradMAP
 currently use independent parameters only. Profile assignment such as
 `profile_assignments` with `shared` data is separate from neural parameter
-sharing. See {doc}`../how-to/heterogeneous-agents` for a complete example
-with actual shapes, stored parameters, training, and evaluation.
+sharing. See [the MAPPO example](../tutorials/2_09_training_distnet_mappo_heterogeneous.ipynb)
+to compare independent and shared parameters on the same feeder.
 
 ## Short rollouts
 
@@ -132,7 +136,7 @@ For agent $i$, let $\rho_{i,t}$ be the new-to-rollout action probability ratio
 and $\widehat A_{i,t}$ the standardized advantage. The actor loss is
 
 $$
-L_i^{actor}=-\mathbb E_t\left[
+L_i^{actor}=-\mathrm{E}_t\left[
 \min\left(\rho_{i,t}\widehat A_{i,t},
 \operatorname{clip}(\rho_{i,t},1-\epsilon,1+\epsilon)\widehat A_{i,t}\right)
 \right].
@@ -209,7 +213,7 @@ It uses independent, exact-shape Gaussian policies. For agent {math}`i`,
 
 ```{math}
 a_i = \operatorname{clip}(\mu_i(o_i) + \sigma_i\epsilon_i, -1, 1),
-\qquad \epsilon_i \sim \mathcal N(0,I).
+\qquad \epsilon_i \sim \mathrm{N}(0,I).
 ```
 
 Every learner update resets a batch of complete episodes, differentiates the
@@ -246,7 +250,7 @@ g_\mu^\top(\mu-\mu_0)
 +\frac{\beta}{2}
 \left(\lVert\mu-\mu_0\rVert^2+
 \lVert\sigma-\sigma_0\rVert^2\right)
--\alpha_H\,\mathcal H(\pi).
+-\alpha_H\,H(\pi).
 ```
 
 The reported `trust_region_rms` is derived from the mean output displacement
@@ -454,7 +458,7 @@ arXiv:2604.24549v2. Section III defines GradMA; Section IV defines GradMAP.
 :maxdepth: 1
 :hidden:
 
-../training
 ../custom-algorithm
-../reproducibility/index
+../how-to/add-algorithm
+../how-to/maddpg
 ```

@@ -1,25 +1,46 @@
 # Power-flow solver performance
 
-## Default: JAX native direct
+In the paper’s batched forward tests, **native JAX outperformed cuDSS
+on average** for both distribution and transmission networks. Some
+individual cases were faster with cuDSS.
 
-SAGEflex defaults to `native_lu` for forward power flow and implicit gradients
-on CPU and GPU backends with FP64 support. Distribution uses sparse Y
-(`implicit_zbus`), and transmission uses direct Newton and adjoint solves.
-The selected backend is recorded in run provenance; hardware does not change it.
+## Batched forward solves
 
-SpineAX/cuDSS (`spineax_cudss`) is an optional CUDA 13 direct backend.
-sparsax KLU (`sparsax_klu`) is an included CPU direct backend.
-See {doc}`../how-to/solve-power-flow` for examples of all three.
+Each batch uses the same topology with different load multipliers. Both
+GPU backends solve the same scenarios. Timing starts after warmup and
+ends when the outputs are ready on the device. The comparison uses the
+geometric mean of the per-network speedups for converged cases.
+
+:::{figure} /_static/paper/sparse-ac-power-flow.png
+:width: 100%
+:class: sf-paper
+:alt: Per-instance solution times by network size for distribution and transmission grids, with single and batched inputs.
+
+The lower panels compare batches. The upper panels show individual
+solves. The CPU references are OpenDSS for distribution and pandapower
+for transmission. Lines connect fully converged cases.
+:::
+
+The paper measured the GPU runs on NVIDIA hardware. The comparison
+does not predict timings on other JAX backends or the cost of an
+implicit gradient. The [experiment code](https://github.com/PSALOxford/SAGEflex/tree/main/benchmarks/case_study_2)
+measures forward solves, gradients and gradient accuracy separately.
+
+## Direct solvers
+
+The default `native_lu` uses [native JAX](../concepts/sparse-power-flow.md)
+for both the forward solve and the adjoint. It needs no CUDA-specific
+solver library. `spineax_cudss` calls cuDSS on NVIDIA hardware.
+`sparsax_klu` uses KLU on CPU. [Choose the backend explicitly](../how-to/solve-power-flow.md);
+the hardware does not change the solver setting.
 
 ## Indirect solvers: prototype limitations
 
 `native_gmres` and `native_bicgstab` are optional Krylov prototypes.
 They offer iterative linear solves, but the current implementation is not
 a fast alternative to native direct. In the paper's forward transmission
-table, GMRES is slower in all 39 network/batch pairs where both native GPU
-methods fully converge. Native direct is 2.28–146.79 times faster on those
-measured workloads. The paper's joint forward/reverse table does not include
-Krylov timings, so these ratios do not establish backward speedups.
+table, GMRES was slower in every comparison where both native methods
+converged on all inputs. That table does not compare backward passes.
 
 Better preconditioning is needed before recommending the indirect path for
 performance. This is a development direction, not a measured improvement
@@ -30,9 +51,6 @@ the explicit-Z distribution forward path applies a stored dense inverse.
 Native Krylov adjoints default to a relative tolerance of `1e-2` and
 diagonal regularization of `1e-5`. These approximate gradients need their
 own accuracy checks. The defaults do not regularize native direct adjoints.
-
-The retained measurements below predate the current native direct backend.
-They compare cuDSS with earlier native paths, not with today's defaults.
 
 ## Skipped environment-gradient rows
 
@@ -84,36 +102,18 @@ unchanged; its old `retains_dense_z` flag did not inspect host Znet.
 
 ## Historical measurements
 
-The tables use the benchmark record beside the raw JSON as their source.
-
-```{include} ../../benchmarks/numerics/spineax/README.md
-:start-after: "## Distribution Z-bus, 300 parallel solves"
-:end-before: "## Reproduce"
-```
+The [archived comparison](https://github.com/PSALOxford/SAGEflex/tree/main/benchmarks/numerics/spineax)
+predates `native_lu`. It includes the original tables, inputs and
+reproduction commands for cuDSS and earlier native solvers.
 
 ## Interpretation and reproduction
 
-These are steady-state production power-flow measurements after compilation,
-not isolated sparse-matrix kernels or end-to-end training times. The retained
-campaign used an NVIDIA RTX PRO 5000 Blackwell, CUDA 13, JAX/JAXLIB 0.11.0,
-SpineAX 0.0.5, JAX x64, three warm-up calls, and the median of five timed
-repetitions. Every forward residual was below the configured `1e-5`
-tolerance **for the transmission cases**. The case300 transmission residual
-was approximately `4.04e-6`; all other measured transmission cases were below
-`5.6e-8`. Distribution reports use the separately recorded current-residual
-tolerance in amperes (`1e-3 A` in this campaign), rather than the
-transmission per-unit mismatch tolerance.
-
-The complete protocol, reproduction command, and 26 machine-readable records
-are maintained in
-[`benchmarks/numerics/spineax`](https://github.com/PSALOxford/SAGEflex/tree/main/benchmarks/numerics/spineax).
-Treat the results as solver-selection evidence for similar hardware and
-shapes, not as a universal convergence or speed guarantee.
-
-The archived case118 benchmark loader used `bus.VM` for fixed PV voltages.
-The runtime loader now uses generator `VG`, matching standard PYPOWER case
-semantics; five case118 PV setpoints differ. The historical timings above are
-not new measurements of that corrected operating point.
+The archived measurements exclude compilation. The transmission tests
+use a per-unit mismatch; the distribution tests use a current residual
+in amperes. The archived case118 loader used bus voltage magnitudes
+instead of generator setpoints for fixed PV voltages. The current loader
+uses the generator setpoints. The old timings do not describe the corrected
+operating point.
 
 See {doc}`../reference/networks` for solver applicability and
 {doc}`methodology` for the general benchmark contract.

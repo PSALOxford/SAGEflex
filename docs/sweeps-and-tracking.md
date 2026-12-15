@@ -101,9 +101,8 @@ custom child callbacks. Each candidate retains its own selection record.
 Multi-GPU workers never write concurrently to the same run directory.
 The compilation report counts each distinct run only once.
 
-The executable tutorial is
-`conf/sweeps/hems/ippo_validation_tutorial.py`; {doc}`how-to/ippo-validation-sweep`
-walks through every resulting artifact. Its full GPU mode compares three
+[Tutorial 3](tutorials/3_tuning_distnet_mappo.ipynb) shows a MAPPO sweep.
+The separate HEMS example below tunes IPPO. Its full GPU mode compares three
 learning rates across three training seeds, with 1000 updates per run. It then
 refits the selected configuration. `SAGEFLEX_TUTORIAL_MODE=ci` reduces this to
 two candidates and one update to check execution only. Run it with:

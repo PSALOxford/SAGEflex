@@ -1,9 +1,15 @@
 # Networks and power-flow functions
 
-Use {doc}`../how-to/solve-power-flow` for an executable standalone example.
-The same physical models and `solve_pf` methods run inside environments.
-Concrete network models are provisional; the small `NetworkBlock` contract
-is the environment extension boundary.
+Call `solve_pf` on a network directly or use the same model in an
+environment. For AC networks the default `native_lu` solver uses native
+JAX for both the forward solve and the implicit gradient.
+
+[Standalone example](../how-to/solve-power-flow.md) ·
+[Sparse equations and derivatives](../concepts/sparse-power-flow.md) ·
+[Solver comparison](../reproducibility/power-flow-solvers.md)
+
+Concrete network models are provisional. Implement `NetworkBlock` to
+supply a new model to an environment.
 
 ## Solver inputs
 
@@ -312,7 +318,7 @@ absent, the run artifact records the solver precision as undeclared instead of
 guessing it.
 
 The default is `native_lu` for forward power flow and implicit adjoints,
-on JAX CPU and GPU backends with FP64 support. Distribution defaults to
+using the [precision of the selected JAX backend](../concepts/sparse-power-flow.md#hardware-and-precision). Distribution defaults to
 `implicit_zbus`; transmission uses direct Newton solves. cuDSS and CPU KLU
 remain explicit alternatives. Krylov methods are optional prototypes,
 not the recommended performance path. The current paper's GMRES forward
@@ -391,8 +397,8 @@ At the converged voltage,
 AD of the forward current equation gives local wye/delta derivative blocks:
 
 ```{math}
-J_{\mathrm{KCL}}=Y_{\mathbb R}-C,\qquad
-J_{\mathrm{KCL}}^{\mathsf T}\mu=g,
+J_{\mathrm{KCL}}=Y_{\mathrm{R}}-C,\qquad
+J_{\mathrm{KCL}}^\top\mu=g,
 ```
 
 where `C` is the real load-current Jacobian and `g` is the voltage cotangent.
@@ -551,23 +557,10 @@ installation. Every solver follows the same residual-controlled
 `jax.lax.while_loop`, stopping at convergence or
 `transmission_max_iterations` (default 100), and exposes only the checked converged-root
 implicit derivative. Solver status reports the actual Newton-update count.
-The measured recommendation and its memory trade-off are documented in the
-{doc}`../reproducibility/power-flow-solvers`.
-
-On an RTX PRO 5000 Blackwell, the retained B=300 campaign measured sparse-Y
-cuDSS forward/gradient speed-ups of 1.54x/1.45x on EULV and 1.39x/1.41x on
-IEEE123, while IEEE13 remained faster with the then-default dense-Z path. Sparse Y reduced
-the stored solve matrix by 34x and 56x on EULV and IEEE123, but total process
-GPU memory was higher because cuDSS and its factors are additional runtime
-state. For transmission, state-carrying cuDSS was faster for every measured
-forward solve and every comparison with two valid gradients: case14 at B=300
-took 1.42 ms per forward solve versus 8.51 ms with native GMRES, while the
-largest case300 B=300 forward measurement took 9.01 ms versus 54.11 ms. The
-case300 native GMRES forward solve converged but its implicit adjoint failed
-the historical residual gate, so no gradient speed-up is claimed there; cuDSS produced a finite
-adjoint for the measured points. These are conditional measurements, not
-universal solver guarantees; use the linked raw results for the factor-state
-protocol, exact batch memory cost, and complete timings.
+For timing and memory trade-offs, see the
+[power flow benchmarks](../reproducibility/power-flow-solvers.md).
+The older comparisons against dense Z and GMRES do not measure
+the current native direct solver.
 
 ## Model provenance and validation
 

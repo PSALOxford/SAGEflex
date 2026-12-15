@@ -4,6 +4,150 @@ orphan: true
 
 # Evaluation
 
+Use {py:func}`sageflex.evaluate` to measure the selected policy on
+held-out episodes. Use {py:func}`sageflex.animate_run` to see when and
+where that policy changes power.
+
+## Evaluate a saved policy
+
+Pass the run directory from [training](reference/train.rst) to
+`sageflex.evaluate(training.run_directory)`, or use the command line:
+
+```bash
+sageflex evaluate runs/<run>
+```
+
+SAGEflex opens and validates the run bundle. It loads the copied config using
+compatible source code, rebuilds the dataset with the recorded content identity,
+and loads the inference policy named by `selection.json`. Algorithm,
+environment, layout/shape, source, dataset, normalization, and config
+fingerprints are checked before policy parameters are decoded or applied.
+
+## Independent held-out evaluation
+
+The default protocol resets environment physical state for every held-out
+episode:
+
+```bash
+sageflex evaluate runs/<run> --mode independent
+```
+
+Use this mode when each test episode starts from reset state. Split membership
+is chronological, not randomly sampled. Policy state follows the `Policy` protocol: it is
+prepared and reset at every episode boundary, then carried only through active
+steps within that episode. Fixed-horizon filler after an early termination is
+excluded from cost, constraint, and solver denominators.
+
+`evaluation_batch_size` groups independent episodes into one compiled call
+(default: see {doc}`reference/configuration`). This reduces host dispatch, not
+the evaluated population. Episodes remain sequential inside a JAX `scan`:
+the next random keys and any policy state depend on the previous episode's
+actual active steps. The final batch is smaller, never padded or repeated.
+Use `1` for single-episode execution. Chronological carry and Python calls with
+explicit `initial_state_arrays` retain the single-episode, host-validated reset
+boundary regardless of this batch size.
+
+With batches larger than one, `policy.prepare_episode` and `policy.reset` also
+run inside that compiled scan. They must use JAX-compatible array operations;
+choose `evaluation_batch_size=1` for a custom policy with host-only episode
+preparation. This does not relax the JAX requirements on `policy.act_arrays`.
+
+The current evaluator gives the controller only the current observation.
+It does not automatically expose future profiles.
+
+## Multi-seed and stochastic evaluation
+
+Evaluate the same test episodes with several independent action/environment RNG
+streams:
+
+```bash
+sageflex evaluate runs/<run> --seeds 101 202 303
+```
+
+If `--seeds` is omitted, evaluation uses the `evaluation_seed` recorded in the
+run config. Seeds must be unique non-negative integers. Deterministic policy
+actions are the default; opt into policy sampling explicitly:
+
+```bash
+sageflex evaluate runs/<run> --seeds 101 202 303 --stochastic
+```
+
+The `protocol_id` identifies the selected policy, mode, deterministic/stochastic
+choice, requested episode limit, seeds, and exact per-seed episode timeline.
+Each version 1.1 report also has a content-addressed `evaluation_id` binding
+that protocol, run identity, actual results, and the **evaluation** runtime
+(Python/JAX versions, backend, devices, precision, and numerical settings).
+Elapsed times are excluded from the hash. Its authoritative report lives at
+`evaluations/<evaluation_id>.json`; `evaluation.json` is a convenient copy of
+the latest report. Reports contain each episode, each seed aggregate, and the
+aggregate over all seed/episode pairs. They preserve source block ID, real
+timeline start and end, manifest step, active step count, economic cost,
+boundary flags, physical-unit constraint KPIs, applicability-aware denominators,
+solver failure/residual KPIs, and actual per-seed wall time.
+
+### Constraint magnitudes
+
+Each agent/global constraint reports `normalized_cumulative_magnitude` per
+episode and `mean_episode_normalized_magnitude` in seed/full aggregates. These
+normalized magnitudes use the environment's **learning signal**, including
+its physical scales and horizon normalization. Local signals are divided by
+the number of devices that define the constraint, with a minimum
+denominator of one. Global signals are counted once. Only active transitions contribute. Aggregate means include all evaluated
+episodes, with zero contribution when a constraint does not apply. Components
+sum to `normalized_constraint_violation_mean` up to floating-point rounding.
+
+For transmission current, an entire episode contributes
+$\frac{1}{T}\sum_t \max_{b,e}(I_{t,b,e}/I^{\max}_{b,e}-1)_+$:
+the time-averaged worst relative overcurrent across branches and their two ends.
+A value of 0.01 is a 1% mean relative excess, not 1% of steps violating.
+Early termination retains the configured horizon $T$; it does not rescale the
+partial episode to make it appear complete.
+
+`cumulative_magnitude` / `mean_episode_magnitude` retain raw physical units.
+`frequency` is the fraction of applicable events that violate the limit.
+Fewer violations can still cause a **larger** normalised excess. Normalized magnitude metrics
+also appear in `metrics.jsonl` and optional tracking as
+`global/transmission_current/mean_episode_normalized_magnitude`, for example.
+Older reports without these new fields remain readable; their component
+magnitudes cannot in general be recovered from raw maxima or event counts.
+
+The same scalar summaries are published to `metrics.jsonl` with
+`kind="evaluation"`, `split="test"`, and the evaluation ID. Repeating the same
+results on the same runtime reuses its immutable report and atomically replaces
+the corresponding metric row. Different numerical results or runtimes create
+separate reports, even with the same protocol: GPU/CPU floating-point variation
+is retained as evidence rather than treated as a report conflict. A full deterministic report, a
+two-episode smoke report, a stochastic report, and a chronological report have
+different IDs and therefore coexist instead of silently overwriting one
+another. Optional tracking mirrors every seed under a distinct namespace and
+also records the cross-seed aggregate.
+
+For a quick smoke check, limit the number of test episodes per seed:
+
+```bash
+sageflex evaluate runs/<run> --max-episodes 2
+```
+
+In both modes this is an upper limit: a shorter test split is evaluated once,
+in chronological order, without repeating episodes to reach the requested count.
+
+This changes the report population and its `evaluation_id`; it is not a
+substitute for the declared full evaluation protocol in a published result.
+
+The Python API is equivalent:
+
+```python
+import sageflex
+
+result = sageflex.evaluate(
+    "runs/<run>",
+    evaluation_seeds=(101, 202, 303),
+    mode="independent",
+    deterministic=True,
+)
+print(result.aggregate.economic_cost_mean)
+```
+
 ## Custom baselines from a saved run
 
 Open the saved configuration and dataset through the same path used by
@@ -35,7 +179,9 @@ with open_evaluation_runtime(bundle) as runtime:
 
 This example uses zero **continuous policy commands**, not zero device power.
 For categorical actions, pass int32 indices. To replay a trained policy,
-use `load_selected_policy(bundle, runtime)` in the context instead.
+import `load_selected_policy` from `sageflex.evaluation.runs` and replace
+the `FixedPolicy` assignment with
+`policy, _, _ = load_selected_policy(bundle, runtime)`.
 The runtime closes its profile provider when the context exits.
 
 ## Nominal resets and compact records
@@ -71,6 +217,16 @@ CS4's `paired_training.py` reads these keys and episode IDs from a native run's
 training metric is not a per-update cost and must not be paired with one day.
 
 ## Animate a saved policy
+
+:::{figure} /_static/gallery/transdistnet.gif
+:class: sf-paper
+:width: 100%
+:alt: Animation of feeder exchanges on case30 with three IEEE13 feeders, including device histories.
+
+A GradMAP policy on coupled feeders. The device traces show actual
+power before the transmission model scales each feeder’s exchange.
+[Run details](reproducibility/policy-gallery.md#transmissiondistribution)
+:::
 
 ```python
 import sageflex
@@ -139,145 +295,6 @@ Use `frame_stride=2` to display alternate frames without discarding recorded
 samples. GIF needs no external encoder; MP4 needs FFmpeg. In a notebook, retain
 the returned animation and display `HTML(animation.to_jshtml())`. These are
 host-side visualization functions, not JAX-transformed runtime functions.
-
-## Evaluate a saved policy
-
-Evaluate the policy selected by a saved run:
-
-```bash
-sageflex evaluate runs/<run>
-```
-
-SAGEflex opens and validates the run bundle. It loads the copied config using
-compatible source code, rebuilds the dataset with the recorded content identity,
-and loads the inference policy named by `selection.json`. Algorithm,
-environment, layout/shape, source, dataset, normalization, and config
-fingerprints are checked before policy parameters are decoded or applied.
-
-## Independent held-out evaluation
-
-The default protocol resets environment physical state for every held-out
-episode:
-
-```bash
-sageflex evaluate runs/<run> --mode independent
-```
-
-Use this mode when each test episode starts from reset state. Split membership
-is chronological, not randomly sampled. Policy state follows the `Policy` protocol: it is
-prepared and reset at every episode boundary, then carried only through active
-steps within that episode. Fixed-horizon filler after an early termination is
-excluded from cost, constraint, and solver denominators.
-
-`evaluation_batch_size` groups independent episodes into one compiled call
-(default: see {doc}`reference/configuration`). This reduces host dispatch, not
-the evaluated population. Episodes remain sequential inside a JAX `scan`:
-the next random keys and any policy state depend on the previous episode's
-actual active steps. The final batch is smaller, never padded or repeated.
-Use `1` for single-episode execution. Chronological carry and Python calls with
-explicit `initial_state_arrays` retain the single-episode, host-validated reset
-boundary regardless of this batch size.
-
-With batches larger than one, `policy.prepare_episode` and `policy.reset` also
-run inside that compiled scan. They must use JAX-compatible array operations;
-choose `evaluation_batch_size=1` for a custom policy with host-only episode
-preparation. This does not relax the JAX requirements on `policy.act`.
-
-The current evaluator gives the controller only the current observation.
-It does not automatically expose future profiles.
-
-## Multi-seed and stochastic evaluation
-
-Evaluate the same test episodes with several independent action/environment RNG
-streams:
-
-```bash
-sageflex evaluate runs/<run> --seeds 101 202 303
-```
-
-If `--seeds` is omitted, evaluation uses the `evaluation_seed` recorded in the
-run config. Seeds must be unique non-negative integers. Deterministic policy
-actions are the default; opt into policy sampling explicitly:
-
-```bash
-sageflex evaluate runs/<run> --seeds 101 202 303 --stochastic
-```
-
-The `protocol_id` identifies the selected policy, mode, deterministic/stochastic
-choice, requested episode limit, seeds, and exact per-seed episode timeline.
-Each version 1.1 report also has a content-addressed `evaluation_id` binding
-that protocol, run identity, actual results, and the **evaluation** runtime
-(Python/JAX versions, backend, devices, precision, and numerical settings).
-Elapsed times are excluded from the hash. Its authoritative report lives at
-`evaluations/<evaluation_id>.json`; `evaluation.json` is a convenient copy of
-the latest report. Reports contain each episode, each seed aggregate, and the
-aggregate over all seed/episode pairs. They preserve source block ID, real
-timeline start and end, manifest step, active step count, economic cost,
-boundary flags, physical-unit constraint KPIs, applicability-aware denominators,
-solver failure/residual KPIs, and actual per-seed wall time.
-
-### Constraint magnitudes
-
-Each agent/global constraint reports `normalized_cumulative_magnitude` per
-episode and `mean_episode_normalized_magnitude` in seed/full aggregates. These
-normalized magnitudes use the environment's **learning signal**, including
-its physical scales and horizon normalization. Local signals are divided by
-the environment's applicable-agent denominator; global signals are counted
-once. Only active transitions contribute. Aggregate means include all evaluated
-episodes, with zero contribution when a constraint does not apply. Components
-sum to `normalized_constraint_violation_mean` up to floating-point rounding.
-
-For transmission current, an entire episode contributes
-$\frac{1}{T}\sum_t \max_{\ell,e}(I_{t,\ell,e}/I^{\max}_{\ell,e}-1)_+$:
-the time-averaged worst relative overcurrent across branches and their two ends.
-A value of 0.01 is a 1% mean relative excess, not 1% of steps violating.
-Early termination retains the configured horizon $T$; it does not rescale the
-partial episode to make it appear complete.
-
-`cumulative_magnitude` / `mean_episode_magnitude` retain raw physical units.
-`frequency` counts applicable violating events and is supplemental: fewer
-events can still have **larger** normalized excess. Normalized magnitude metrics
-also appear in `metrics.jsonl` and optional tracking as
-`global/transmission_current/mean_episode_normalized_magnitude`, for example.
-Older reports without these new fields remain readable; their component
-magnitudes cannot in general be recovered from raw maxima or event counts.
-
-The same scalar summaries are published to `metrics.jsonl` with
-`kind="evaluation"`, `split="test"`, and the evaluation ID. Repeating the same
-results on the same runtime reuses its immutable report and atomically replaces
-the corresponding metric row. Different numerical results or runtimes create
-separate reports, even with the same protocol: GPU/CPU floating-point variation
-is retained as evidence rather than treated as a report conflict. A full deterministic report, a
-two-episode smoke report, a stochastic report, and a chronological report have
-different IDs and therefore coexist instead of silently overwriting one
-another. Optional tracking mirrors every seed under a distinct namespace and
-also records the cross-seed aggregate.
-
-For a quick smoke check, limit the number of test episodes per seed:
-
-```bash
-sageflex evaluate runs/<run> --max-episodes 2
-```
-
-In both modes this is an upper limit: a shorter test split is evaluated once,
-in chronological order, without repeating episodes to reach the requested count.
-
-This changes the report population and its `evaluation_id`; it is not a
-substitute for the declared full evaluation protocol in a published result.
-
-The Python API is equivalent:
-
-```python
-import sageflex
-
-result = sageflex.evaluate(
-    "runs/<run>",
-    evaluation_seeds=(101, 202, 303),
-    mode="independent",
-    deterministic=True,
-)
-print(result.aggregate.economic_cost_mean)
-```
 
 ## Plot training and validation evidence
 

@@ -15,6 +15,8 @@ extensions = [
 
 exclude_patterns = [
     "_build", "**.ipynb_checkpoints", "_static/**/*.md",
+    # Publish only the numbered notebook series under tutorials/.
+    "how-to/*.ipynb",
     # Keep maintenance history in Git, outside the public documentation site.
     "architecture-roadmap.md", "architecture/adr/**",
 ]
@@ -24,9 +26,14 @@ html_static_path = ["_static"]
 html_css_files = ["sageflex.css"]
 html_favicon = "_static/brand/sageflex-favicon.png"
 
+html_sidebars = {"**": ["sidebar-nav-bs"]}
+
 html_theme_options = {
     "github_url": "https://github.com/PSALOxford/SAGEflex",
+    "secondary_sidebar_items": ["page-toc"],
+    "show_nav_level": 1,
     "navigation_with_keys": False,
+    "navbar_persistent": ["search-button-field"],
     "logo": {
         "image_light": "_static/brand/sageflex-logo-light.svg",
         "image_dark": "_static/brand/sageflex-logo-dark.svg",
@@ -37,7 +44,7 @@ html_theme_options = {
 # The website renders only the notebook outputs saved in the repository.
 nb_execution_mode = "off"
 
-myst_enable_extensions = ["colon_fence", "dollarmath", "amsmath"]
+myst_enable_extensions = ["colon_fence", "deflist", "dollarmath", "amsmath"]
 myst_heading_anchors = 3
 autodoc_typehints = "description"
 napoleon_numpy_docstring = True

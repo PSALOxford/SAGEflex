@@ -224,3 +224,11 @@ finding extrema. It prepares the mapping once for the split, not once per day.
 Use the training split for observation normalization; never copy another
 feeder's extrema when its device capacities differ. This is a host-side
 operation, not a function to call inside `jit`.
+
+```{toctree}
+:hidden:
+:maxdepth: 1
+
+../how-to/manage-data
+../how-to/dataset-authoring
+```

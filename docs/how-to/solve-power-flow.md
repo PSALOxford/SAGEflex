@@ -1,12 +1,13 @@
 # Solve power flow without an environment
 
-Use `sageflex.networks` directly. You do not need agents, devices, a dataset,
-an episode provider, or a training configuration.
+Create a network and call `solve_pf`. You can compute voltages, line
+flows and their sensitivities without agents, a dataset or a training run.
 
 The default is `native_lu` for both forward solves and implicit gradients.
-Distribution uses sparse Y (`implicit_zbus`); transmission uses Newton--Raphson
-with direct linear solves. These defaults run on JAX CPU and GPU backends
-with FP64 support. Krylov methods remain optional prototypes; see
+This [native JAX solver](../concepts/sparse-power-flow.md) does not
+depend on CUDA. Distribution uses sparse Y (`implicit_zbus`);
+transmission uses Newton–Raphson with direct linear solves.
+Krylov methods remain optional prototypes; see
 {doc}`../reproducibility/power-flow-solvers` for their performance limitations.
 
 The {doc}`power flow tutorial <../tutorials/5_standalone_power_flow>` shows how to

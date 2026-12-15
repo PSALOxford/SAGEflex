@@ -62,3 +62,11 @@ tables are generated views; JSON is the source of truth.
 
 Do not overwrite historical records to make them look current. Regenerate a
 new record after semantic, source, dependency, hardware, or protocol changes.
+
+```{toctree}
+:hidden:
+:maxdepth: 1
+
+../how-to/validate-extension
+../how-to/add-benchmark
+```
