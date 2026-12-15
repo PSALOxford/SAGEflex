@@ -38,12 +38,27 @@ _SPARSE_Y_RELATIVE_TOLERANCE = 1.0e-10
 _SPARSE_Y_ABSOLUTE_TOLERANCE = 1.0e-12
 _SPARSE_Y_MAX_ITERATIONS = 500
 
+
+@jax.custom_jvp
 def _safe_div(num, den):
-    mask = jnp.abs(den) > 1e-6
-    safe_den = jnp.where(mask, den, 1.0 + 0j)
-    div_result = num / safe_den
-    # Return zero with zero gradient where the denominator is too small.
-    return jnp.where(mask, div_result, jax.lax.stop_gradient(jnp.zeros_like(div_result)))
+    """Divide complex power by voltage. Both arrays have the same shape.
+
+    Use the unit phasor and reciprocal magnitude to avoid squaring voltage.
+    Inactive phases contribute zero current and zero differential.
+    """
+    magnitude = jnp.abs(den)
+    active = magnitude > 1e-6
+    scale = jnp.where(active, 1.0 / jnp.where(active, magnitude, 1.0), 0.0)
+    return num * ((jnp.conj(den) * scale) * scale)
+
+
+@_safe_div.defjvp
+def _power_quotient_jvp(primals, tangents):
+    """Differentiate S = V q for elementwise complex arrays of any shape."""
+    power, voltage = primals
+    d_power, d_voltage = tangents
+    quotient = _safe_div(power, voltage)
+    return quotient, _safe_div(d_power - quotient * d_voltage, voltage)
 
 
 def _calc_current_injections(v_curr, S_PQ_wye, S_PQ_del):
@@ -507,8 +522,16 @@ def _implicit_y_fixed_point_core(
     tol_i,
     S_PQ_wye,
     S_PQ_del,
+    *,
+    voltage_response=None,
 ):
-    """Z-bus fixed point evaluated by sparse solves with ``Y``."""
+    """Solve Z-bus for wye and delta powers of shape (n,) on n phase slots.
+
+    The current and voltage vectors exclude the three source phases.
+    A compact voltage response supplies an estimate and a scalar row check.
+    Return the full (n+3,) voltage, voltage change, current residual,
+    line and source measurements, and the number of accepted iterations.
+    """
     n_buses_ns = S_PQ_wye.shape[0] // 3
     initial_voltage = jnp.tile(vs_pattern, n_buses_ns)
     initial_current = _calc_current_injections(
@@ -525,9 +548,8 @@ def _implicit_y_fixed_point_core(
         )
         return (iteration < N_iter) & has_not_converged
 
-    def iteration_step(carry):
+    def advance(carry, voltage):
         iteration, previous_voltage, previous_current, _, _ = carry
-        voltage = solve_y(previous_current - slack_current)
         current = _calc_current_injections(
             voltage,
             S_PQ_wye,
@@ -543,16 +565,31 @@ def _implicit_y_fixed_point_core(
             current_change,
         )
 
+    initial = (jnp.int32(0), initial_voltage, initial_current,
+               jnp.sum(jnp.abs(initial_voltage)), jnp.sum(jnp.abs(initial_current)))
+    state = initial
+    if voltage_response is not None:
+        # Two matrix products share one loop condition. Check each update
+        # before accepting it. A stopped system keeps its own step count.
+        def step(pair):
+            previous, active = pair
+            rhs = jnp.where(active, previous[2], initial_current) - slack_current
+            voltage, certified = voltage_response(rhs)
+            candidate = advance(previous, voltage)
+            accept = active & certified
+            state = jax.tree.map(partial(jnp.where, accept), candidate, previous)
+            return state, accept & should_continue(candidate)
+
+        state, _ = jax.lax.while_loop(
+            lambda pair: pair[1], lambda pair: step(step(pair)), (initial, should_continue(initial)))
+
+    # Resume any rejected step at its last accepted state. The full solve
+    # checks the exact residual and can refine or change the row pivots.
+    def iteration_step(carry):
+        return advance(carry, solve_y(carry[2] - slack_current))
+
     iteration, voltage, current, voltage_change, current_change = jax.lax.while_loop(
-        should_continue,
-        iteration_step,
-        (
-            jnp.asarray(0, dtype=jnp.int32),
-            initial_voltage,
-            initial_current,
-            jnp.sum(jnp.abs(initial_voltage)),
-            jnp.sum(jnp.abs(initial_current)),
-        ),
+        should_continue, iteration_step, state,
     )
     outputs = _finalize_pf_outputs(
         voltage,
@@ -597,6 +634,7 @@ def _implicit_y_vjp_core(
     S_PQ_del,
     *,
     adjoint_factor_cache,
+    voltage_response=None,
     adjoint_diagnostic=None,
 ):
     """Sparse-Y forward solve with the selected backend's implicit VJP."""
@@ -626,6 +664,7 @@ def _implicit_y_vjp_core(
         tol_i,
         detached_wye,
         detached_delta,
+        voltage_response=voltage_response,
     )
     solved_voltage = full_voltage[3:]
     forward_is_converged = (
@@ -770,10 +809,11 @@ class Network_3ph_jax(Network_3ph):
                 ),
                 self.Y_sparse_jax.data,
             )
+        self.voltage_response = None
         if power_flow == "implicit_zbus" and linear_solver == "sparsax_klu":
             self.solve_fixed_y = make_sparsax_solve(y_csr)
         elif power_flow == "implicit_zbus" and linear_solver == "native_lu":
-            self.solve_fixed_y = factor_admittance(y_csr)
+            self.solve_fixed_y, self.voltage_response = factor_admittance(y_csr, for_iteration=True)
 
         aaa = np.exp(1j*np.pi*2/3)
         self.vs_pattern_jax = jax.device_put(
@@ -908,6 +948,7 @@ class Network_3ph_jax(Network_3ph):
                     self.tol_v,
                     self.tol_i,
                     adjoint_factor_cache=adjoint_factor_cache,
+                    voltage_response=self.voltage_response,
                 )
             )
             self.fast_pf_anderson = None

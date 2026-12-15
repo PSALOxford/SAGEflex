@@ -343,8 +343,10 @@ current reference still does not activate a built-in current constraint.
 
 Distribution experiments use one Z-bus equation with two representations:
 `explicit_zbus` stores the dense inverse, while `implicit_zbus` retains sparse
-Y and performs a linear solve at each fixed-point step. The latter does not
-retain dense Z after construction. `distribution_linear_solver` selects
+Y and solves for voltage at each step. For a stable final block of at most
+96 unknowns, `native_lu` can cache its dense inverse and LU factors. If the
+whole system fits in this block, the inverse is the full Z matrix.
+`distribution_linear_solver` selects
 `native_lu` (default, standard JAX), optional
 `spineax_cudss` (NVIDIA CUDA 13), or `sparsax_klu` (CPU, installed with
 SAGEflex), or the Krylov prototypes `native_gmres` and `native_bicgstab`.
@@ -386,10 +388,11 @@ inverse and transfer factors times the mapped batch width is at most
 operation uses the same complex factors and the same physical row check.
 The crossover in elapsed time can vary with the device and factor shapes.
 
-The forward and ordinary transpose solves check reconstructed voltages against
-each original complex equation. A failed check triggers one residual correction
-and a second check for that right-hand side. A member that still fails uses
-row pivoting on the full physical matrix. Python and SciPy prepare the sparse
+For restricted pivots or a cached inverse, the solver first bounds the error
+in each complex equation. If the bound is inconclusive, it checks the
+residual directly. A failed check triggers one correction and a second check
+for that right-hand side. A member that still fails uses row pivoting on
+the full physical matrix. Python and SciPy prepare the sparse
 indices and orderings. Numerical factorization and substitution use JAX.
 
 All three direct backends solve the **complete distribution adjoint matrix**.
@@ -536,11 +539,22 @@ The coupled case14 path has separate evidence at
 
 Transmission Newton--Raphson defaults to `transmission_linear_solver="native_lu"`.
 This sparse direct solver uses the same standard JAX operations on CPU and
-accelerators with FP64 support. It groups the free coordinates of each bus and
-precomputes a low-degree elimination schedule from the case connectivity.
-Each Newton update assembles its own numerical Jacobian. Independent bus
-blocks form a Schur complement, followed by a pivoted dense solve. A
-componentwise backward-error check after bus elimination detects members
+accelerators with FP64 support. It groups the free coordinates of each bus
+and first tries to eliminate independent buses with few neighbours. If a
+level eliminates few unknowns after many updates, the planner can use
+METIS to reorder the original graph. PyMetis is installed by default on
+Linux x86-64 and macOS. Other platforms can use the `metis` extra.
+Without PyMetis the planner keeps the greedy ordering.
+
+The greedy order supports global updates or multifrontal assembly. METIS
+uses multifrontal assembly. The batch size can affect how many levels to
+eliminate and how to group the blocks. At the default start, the first
+Jacobian is independent of the injections. With a positive iteration limit
+the solver can reuse its factors or the response to a new mismatch.
+Supplying either initial voltage magnitude or angle bypasses this reuse.
+Later steps use the Jacobian at the current voltage.
+
+A componentwise backward-error check after sparse elimination detects members
 that need a pivot outside the local block. Sparse LU solves that member's
 linear system with wider row pivots at the same voltage. The shared Newton
 loop then applies damping and counts one update. The transpose solve uses the

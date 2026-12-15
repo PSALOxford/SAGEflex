@@ -71,7 +71,9 @@ environment_parameters = EnvironmentParameters(
 `feeder_base_load_scale` is a finite non-negative multiplier on the feeder
 case's fixed base injections. It does not scale agent devices; the separate
 `capacity_scale` does that. `distribution_power_flow` is `"explicit_zbus"`
-or `"implicit_zbus"`; the latter stores sparse Y rather than dense Z.
+or `"implicit_zbus"`. The latter retains sparse Y. For small systems,
+`native_lu` can also cache the inverse as described in the
+[network reference](reference/networks.md).
 `distribution_linear_solver` defaults to `"native_lu"`. Alternatives are CPU
 `"sparsax_klu"`, optional `"spineax_cudss"`, and the slower Krylov prototypes
 `"native_gmres"` and `"native_bicgstab"`. See
