@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <strong>SAGEflex: A Platform for at Scale Agent-based Grid-Edge Flexibility</strong>
+  <strong>SAGEflex: A Platform for Scalable Agent-based Grid-Edge Flexibility</strong>
 </p>
 
 <p align="center">
