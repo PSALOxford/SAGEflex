@@ -15,230 +15,165 @@
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="Windows, macOS, and Linux">
 </p>
 
-SAGEflex uses JAX for multi-agent control of flexible devices connected to
-electricity networks, with verified time-series data. Its built-in environments
-support home energy management, distribution networks, and coupled
-transmission-distribution studies.
+<p align="center">
+  <a href="docs/index.md">Documentation</a> ·
+  <a href="docs/installation.md">Installation</a> ·
+  <a href="docs/tutorials/index.md">Tutorials</a> ·
+  <a href="docs/reference/index.md">API reference</a> ·
+  <a href="benchmarks/PAPER.md">Paper experiments</a>
+</p>
 
-## Train a million agents on a million-node network
+SAGEflex combines multi-agent learning with **differentiable sparse AC power
+flow in native JAX**. Train controllers for batteries, heat pumps and generators,
+or [use the solver on its own](#quickstart).
 
-**1,020,000 agents without parameter sharing · 1,024,206-node network with exact AC power flow · 4 GH200 GPUs · 2.26 hours**
+[IPPO, MAPPO and QMIX](docs/reference/algorithms.md) learn from sampled
+transitions. GradMA and GradMAP also use gradients of the environment
+with respect to device actions.
 
-SAGEflex trained GradMAP across **120 connected IEEE8500 distribution networks**,
-with a separate policy for every battery, heat pump and generator: **0.17 B
-trainable parameters**. The run completed **400 fresh updates and 6,400
-episodes (614,400 environment steps)** on four NVIDIA GH200 GPUs.
+## Key features
 
-Sixteen complete environments run in parallel, with 16 episodes per update.
-Each environment retains all agents and the
-full network. GPUs partition environments, not agents or network nodes.
+### Grid control at three scales
 
-![120 IEEE8500 distribution networks connected to a shared high-voltage bus, with a zoomed view of one network and its device placements](docs/_static/gallery/million_agents_topology.png)
+Three batteries see the same electricity price. Should they charge at the same time?
 
-*CS4 network topology. The distribution networks share one high-voltage bus. Rings are a drawing
-layout, not electrical connections. Network geometry repeats; device capacities,
-battery curves and placements are sampled independently for each distribution network.*
+<p align="center">
+  <img src="docs/_static/paper/grid-scales.svg" width="540" alt="From bottom to top: devices share a site connection, sites share a feeder, and feeders share a transmission grid. Red circles mark voltage limits and red lines mark flow limits.">
+</p>
 
-![Million-agent GradMAP training: GradMAP minus naive cost, voltage violations and terminal-state violations against environment steps and wall time](docs/_static/gallery/million_agents_training.png)
-
-*CS4 training. Raw batches, without smoothing. Negative cost
-differences favor GradMAP over the matched naive controller. The time axis
-sums recorded update intervals (2.23 hours), including data reads and learner
-updates. The full training loop takes 2.26 hours. Both exclude setup and
-343.75 seconds of compilation/warmup; the plotted intervals also exclude checkpoint writes.*
-
-Across all 31 held-out days, mean daily cost was **12.63% lower** and aggregate
-normalized constraint violation **87.68% lower** than the naive controller.
-This is one training seed on repeated network geometry; some network,
-device and terminal violations remain.
-[Measurement details and figure sources](docs/_static/gallery/million_agents.json)
-· [Reproduce the experiment](benchmarks/PAPER.md#cs4-local-and-remote).
-
-## GIF Illustration
-
-| HEMS · 3 agents | IEEE13 · 10 agents |
+| Environment | What changes the dispatch? |
 | --- | --- |
-| ![Trained HEMS dispatch](docs/_static/gallery/hems.gif) | ![Trained IEEE13 dispatch](docs/_static/gallery/ieee13.gif) |
-| **IEEE123 · 60 agents** | **Case30 + 3 IEEE13 distribution networks · 9 agents** |
-| ![Trained IEEE123 dispatch](docs/_static/gallery/ieee123.gif) | ![Trained transmission-distribution dispatch](docs/_static/gallery/transdistnet.gif) |
+| `HEMS` | Charging together can keep solar exports below a shared connection limit. |
+| `DistNetEnv` | Charging near the end of a feeder can affect voltage more than charging upstream. |
+| `TransDistNetEnv` | Charging on one feeder and discharging on another can relieve the same congested transmission line. |
 
-## Prerequisites
+[Compare the three batteries with and without grid penalties](docs/concepts/representative-environments.md#battery-dispatch).
 
-- Python 3.12+
-- [uv](https://docs.astral.sh/uv/)
+### End-to-end JIT compilation
 
-## Installation
+JAX [compiles the rollout and learner update](docs/concepts/jax-execution.md).
+No data transfer to the host is needed at each simulation step.
+Multiple GPUs split the batch by environment, keeping all agents and the
+full grid together.
 
-Install uv if it is not already available.
+### JAX-native differentiable sparse AC power flow
 
-**Linux or macOS:**
+The default sparse direct solver computes power flows and implicit
+gradients for balanced transmission grids and unbalanced three-phase feeders.
 
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
+The solver has no CUDA or cuDSS dependency. It targets CPUs, AMD and NVIDIA
+GPUs, and TPUs through [JAX backends](docs/installation.md#choose-a-backend).
+[Double precision support](docs/concepts/sparse-power-flow.md#hardware-and-precision) varies by backend.
 
-**Windows (PowerShell):**
+In the paper’s [batched forward tests](docs/reproducibility/power-flow-solvers.md),
+**native JAX was faster than cuDSS on average** for both network families,
+though cuDSS was faster on some networks.
 
-```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-```
+## Training a million agents on a million-node network
 
-Clone the repository:
+GradMAP trained **1,020,000 agents** without parameter sharing on a
+**1,024,206-node network**. Training took **2.26 hours** on four NVIDIA
+GH200 GPUs, excluding setup, compilation and warm-up.
 
-```bash
-git clone https://github.com/PSALOxford/SAGEflex
-cd SAGEflex
-```
+<p align="center">
+  <img src="docs/_static/gallery/million_agents_topology.png" width="610" alt="120 IEEE8500 feeders connected to one high-voltage bus, with one feeder enlarged below.">
+</p>
 
-**CPU (Windows / macOS / Linux):**
+*All 120 IEEE8500 feeders share one high-voltage bus. The rings show the
+layout, not electrical connections.*
 
-```bash
-uv sync --dev
-```
+![GradMAP cost relative to the naive controller, voltage violations and terminal state violations by environment steps and elapsed update time](docs/_static/gallery/million_agents_training.png)
 
-**GPU with CUDA 12 (Linux only):**
+*Each point represents one batch. Negative cost differences favour GradMAP.
+The time axis sums update intervals and excludes checkpoint writes.*
 
-```bash
-uv sync --dev --extra cuda12
-```
+Across 31 held-out days, GradMAP reduced mean daily cost by **12.63%** and
+the sum of normalised constraint violations by **87.68%** relative to the
+naive controller. This run used one training seed. Some violations remained.
 
-**NVIDIA GPU with CUDA 13 and optional SpineAX/cuDSS (Linux only):**
+[Experiment setup](benchmarks/PAPER.md#cs4-local-and-remote) ·
+[Measurements and figure sources](docs/_static/gallery/million_agents.json)
+
+## Quickstart
+
+Use Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
+For CPU, run:
 
 ```shell
-uv sync --dev --extra cuda13-spineax
+git clone https://github.com/PSALOxford/SAGEflex
+cd SAGEflex
+uv sync --dev
+uv run python
 ```
 
-SpineAX requires a Turing-or-newer NVIDIA GPU. SAGEflex loads it only when you
-select `spineax_cudss`. The default is JAX-native sparse direct `native_lu`
-for both forward power flow and implicit gradients. This does not requires other dependencies, and, because it is JAX-native, it is more hardware-agnostic as JAX. Our JAX-native sparse direct solve has performance comparable to cuDSS.
-See the measured cases in [power-flow benchmarks](docs/reproducibility/power-flow-solvers.md).
-If the hardware is unsupported or the optional package is missing, network
-construction stops with an error message.
+For GPU or TPU, follow the [installation guide](docs/installation.md).
 
-**TPU (Linux only):**
+### Solve IEEE13 and differentiate substation imports
 
-```bash
-uv sync --dev --extra tpu
+Scale all wye and delta loads together. The derivative gives the change
+in substation import, in kW, per unit change in the load multiplier.
+
+```python
+import jax
+from sageflex.networks import DistributionNetwork
+
+grid = DistributionNetwork.create(network_name="ieee13")
+wye_kVA = grid.feeder.base_sw / 1000
+delta_kVA = grid.feeder.base_sd / 1000
+
+def feeder_import(scale):
+    flow = grid.solve_pf(
+        wye_load_kVA=wye_kVA * scale,
+        delta_load_kVA=delta_kVA * scale,
+    )
+    return flow.substation_p_kW
+
+power_kW, sensitivity = jax.value_and_grad(feeder_import)(1.0)
+print(power_kW, sensitivity)
 ```
 
-> [!NOTE]
-> JAX on Windows is experimental. GPU and TPU acceleration are available only
-> on Linux.
+### Train and evaluate a policy
 
-See the [installation guide](docs/installation.md) for optional tracking and
-verification commands, or use the verified
-[one-update CPU smoke quickstart](docs/quickstart.md).
+This small HEMS example runs one IPPO update. On first use, enter `24` hours,
+`15` minutes, `8` days and `no` for custom data. If you already verified
+`data/hems`, skip the two data preparation calls.
 
-## CPU smoke quickstart
+```python
+import sageflex
 
-Every experiment uses an initialized and verified data package. This first run
-checks installation, saved files, evaluation, and plotting on a supported CPU.
-It performs one learner update. Do not use this run to assess policy quality.
+config = sageflex.load_config("conf/hems/ippo_smoke_2node.py")
+profiles = sageflex.init_data(config=config)
+report = sageflex.verify_data(profiles, config=config)
 
-For Python, follow the [quickstart](docs/quickstart.md#python-workflow).
-Use `sageflex.init_data` to create the package and `sageflex.verify_data` to
-check it. For the shell, use the commands below.
-
-```bash
-uv run sageflex init-data --config conf/hems/ippo_smoke_2node.py
-uv run sageflex verify-data data/hems --config conf/hems/ippo_smoke_2node.py
-JAX_PLATFORMS=cpu uv run sageflex train conf/hems/ippo_smoke_2node.py
-# Training prints: Run bundle: runs/<run-id>
-JAX_PLATFORMS=cpu uv run sageflex evaluate runs/<run-id> --seeds 1001 --max-episodes 1
-JAX_PLATFORMS=cpu uv run sageflex plot-dispatch runs/<run-id> --seed 1001 --episode 0
+training = sageflex.train(config)
+sageflex.evaluate(training.run_directory)
 ```
 
-For `init-data`, answer `24` hours, `15` minutes, `8` chronological episodes,
-and `no` custom data. The interactive UI explains each answer before writing
-anything. The smoke config requests agent, demand, solar, and heat-pump
-profiles. The three-home GPU example reuses only the groups it needs.
+The [quickstart guide](docs/quickstart.md) shows where to find the saved
+policy, evaluation metrics and dispatch plots.
 
-Use the run directory as the experiment record. It contains the resolved
-configuration, dataset and source identity, resumable checkpoints,
-inference-only policies, metrics, and figures.
+## Policy visualisation
 
-## Train an interpretable policy on GPU
+Watch a trained GradMAP policy control ten battery sites on IEEE13.
+Bus colours show the worst phase voltage. Line colours show current loading.
 
-Choose a notebook in the [training matrix](docs/tutorials/index.md).
-The [HEMS example](docs/tutorials/2_01_training_hems_ippo.ipynb) trains IPPO
-on the three sites from Figure 4. It prepares its own profiles, selects a
-policy on validation days and replays a test day.
+![IEEE13 battery dispatch and feeder voltages over the first test day](docs/_static/gallery/ieee13.gif)
 
-For a smaller run, the [Python quickstart](docs/quickstart.py) uses
-`conf/hems/ippo_quickstart.py` and the verified `data/hems` package:
+[More policy animations](docs/reproducibility/policy-gallery.md)
 
-```bash
-uv sync --dev --extra cuda12
-uv run --locked --no-dev python docs/quickstart.py
-```
+## Tutorials
 
-Or run training, evaluation, and dispatch plotting separately:
+1. [Plot and verify the default dataset and HEDGE profiles](docs/tutorials/1_dataset.ipynb).
+2. [Train IPPO, MAPPO, QMIX or GradMAP](docs/tutorials/index.md#2-train-a-policy) and [compare parameter sharing strategies](docs/tutorials/2_09_training_distnet_mappo_heterogeneous.ipynb).
+3. [Tune MAPPO learning rates and batch sizes](docs/tutorials/3_tuning_distnet_mappo.ipynb).
+4. [Build an EV charging experiment with MADDPG](docs/tutorials/4_customisation.ipynb) in [project_demo](project_demo).
+5. [Batch power flows and gradients for distribution and transmission grids](docs/tutorials/5_standalone_power_flow.ipynb).
 
-```bash
-uv run sageflex train conf/hems/ippo_quickstart.py
-# Training prints: Run bundle: runs/<run-id>
-uv run sageflex evaluate runs/<run-id> --seeds 101
-uv run sageflex plot-dispatch runs/<run-id> --seed 101 --episode 0
-```
+## Citation
 
-This maintained example is a tutorial, not a benchmark or safety guarantee.
-Soft constraint penalties influence learning, but they do not enforce hard
-feasibility.
+If you use SAGEflex in your research, cite the software using [CITATION.cff](CITATION.cff).
 
-## Documentation
+## Contributing
 
-| Topic | Use it to | Documentation |
-| --- | --- | --- |
-| Tutorials | Run training, heterogeneity, gradients and extension examples | [Tutorials and key features](docs/tutorials/index.md) |
-| Functions | Look up parameters, shapes, units and return values | [Function reference](docs/reference/index.md) |
-| Algorithms | Understand objectives, updates and hyperparameters | [Algorithms](docs/reference/algorithms.md) |
-| Environments | Define agents, devices, observations and constraints | [Environments](docs/reference/environments.md) |
-| Data | Prepare and reuse profiles | [Data reference](docs/reference/data.md) |
-
-## Built-in learners
-
-SAGEflex includes IPPO, MAPPO, QMIX, and their primal-dual variants:
-`prdl-ippo`, `prdl-mappo`, and `prdl-qmix`. Maintained HEMS examples use
-500 updates for IPPO/MAPPO and 1000 for QMIX:
-
-```bash
-uv run sageflex train conf/hems/ippo_500.py
-uv run sageflex train conf/hems/mappo_500.py
-uv run sageflex train conf/hems/qmix.py
-```
-
-Use the corresponding `prdl_*` configs for constrained training, or
-`conf/hems/ippo_smoke_2node.py` for a one-update cross-platform smoke check.
-The [config guide](conf/README.md) lists the maintained environment and
-algorithm combinations. Experimental GradMA and GradMAP, with their
-`prdl-gradma` and `prdl-gradmap` variants, differentiate through environment
-physics. See the [algorithm reference](docs/reference/algorithms.md) for their
-gradient requirements.
-
-## Extend an experiment
-
-- [Plot and verify the default data and HEDGE profiles](docs/tutorials/1_dataset.ipynb).
-- [Train a feeder policy and replay its dispatch](docs/tutorials/2_08_training_distnet_gradmap.ipynb).
-- [Tune MAPPO learning rates and minibatch sizes](docs/tutorials/3_tuning_distnet_mappo.ipynb).
-- [Add a device, reward, constraint and learner](docs/tutorials/4_customisation.ipynb) in [project_demo](project_demo).
-- [Solve and differentiate power flow](docs/tutorials/5_standalone_power_flow.ipynb) without training.
-
-## Reproducibility note
-
-> [!WARNING]
-> Identical source, data, and seeds do not guarantee identical GPU training
-> curves. XLA GPU autotuning and parallel reductions can change float32
-> accumulation order. For a lower-variance diagnostic reference, reproduce on CPU with
-> `JAX_PLATFORMS=cpu uv run ...`. Enabling x64 alone is not a determinism
-> switch, and CPU execution is not a cross-platform bitwise guarantee. See
-> [OpenXLA GPU determinism](https://openxla.org/xla/determinism).
-
-SAGEflex keeps training-data order, validation selection, and held-out test
-evaluation separate. Evaluation also checks the recorded source and portable
-dataset identity before running.
-
-## Development
-
-See the [developer guide](docs/contributing.md) for focused tests, documentation
-builds, and contribution boundaries. Optional long-running checks are listed
-in [tests/manual/README.md](tests/manual/README.md).
+See the [developer guide](docs/contributing.md) for tests, documentation
+builds and contribution guidelines. SAGEflex uses the [Apache 2.0 licence](LICENSE).
