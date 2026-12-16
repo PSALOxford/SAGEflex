@@ -20,78 +20,14 @@ import jax.scipy.linalg as jsl
 from jax.experimental.sparse import BCSR
 import numpy as np
 from scipy import sparse
-from scipy.sparse import csgraph
 
+
+from .elimination import EliminationPlan
+from .separators import _equal_components, _partition, _symmetric_graph
 from sageflex.networks.admittance_pivots import physical_pivots
-from sageflex.networks.native_lu import SparseLU, _eliminate_columns, _pivot_panels, apply_row_pivots
-
-
-def _breadth_levels(graph):
-    first = csgraph.dijkstra(graph, directed=False, indices=[0], unweighted=True)[0]
-    return csgraph.dijkstra(graph, directed=False, indices=[int(first.argmax())], unweighted=True)[0].astype(np.int32)
-
-
-def _separate_conductors(graph, domain_size):
-    """Separate the conductor graph at junctions or breadth-first levels."""
-    domains = []
-    separators = []
-
-    def visit(nodes, subgraph):
-        if len(nodes) <= domain_size:
-            domains.append(nodes)
-            return
-        def visit_subset(indices):
-            if len(indices) <= domain_size:
-                domains.append(nodes[indices])
-            else:
-                visit(nodes[indices], subgraph[indices][:, indices])
-
-        count, labels = csgraph.connected_components(subgraph, directed=False)
-        if count > 1:
-            order = np.argsort(labels, kind="stable")
-            for component in np.split(order, np.cumsum(np.bincount(labels))[:-1]):
-                visit_subset(component)
-            return
-        # High-degree junctions can separate large, electrically distinct circuits.
-        # Keep them only when removing them actually disconnects this component.
-        lengths = np.diff(subgraph.indptr)
-        if lengths.max() > domain_size:
-            degree = lengths - (subgraph.diagonal() != 0)
-            hubs = np.flatnonzero(degree > domain_size)
-            if 0 < hubs.size <= domain_size:
-                interior = np.flatnonzero(degree <= domain_size)
-                interior_graph = subgraph[interior][:, interior]
-                count, labels = csgraph.connected_components(interior_graph, directed=False)
-                if count > 1:
-                    separators.append(nodes[hubs])
-                    order = np.argsort(labels, kind="stable")
-                    for component in np.split(order, np.cumsum(np.bincount(labels))[:-1]):
-                        visit_subset(interior[component])
-                    return
-        depth = _breadth_levels(subgraph)
-        width = np.bincount(depth)
-        if len(width) <= 2:
-            domains.append(nodes[:domain_size])
-            separators.append(nodes[domain_size:])
-            return
-        # A BFS level separates all lower levels from all higher levels.
-        left = np.cumsum(width) - width
-        right = len(nodes) - left - width
-        score = width[1:-1] / np.sqrt(left[1:-1] * right[1:-1])
-        cut = 1 + score.argmin()
-        separators.append(nodes[depth == cut])
-        visit_subset(np.flatnonzero(depth < cut))
-        visit_subset(np.flatnonzero(depth > cut))
-
-    visit(np.arange(graph.shape[0], dtype=np.int32), graph)
-    separator = np.sort(np.concatenate(separators)) if separators else np.empty(0, dtype=np.int32)
-    return domains, separator
-
-
-def _symmetric_graph(matrix):
-    graph = matrix.copy()
-    graph.data = np.ones(matrix.nnz, dtype=bool)
-    return graph.maximum(graph.T).tocsr()
+from sageflex.networks.native_lu import (
+    SparseLU, _eliminate_columns, _pivot_panels, apply_row_pivots, equation_widths,
+)
 
 
 def _coordinates(matrix):
@@ -105,17 +41,6 @@ def _entry_slots(keys, rows, columns, dimension):
     valid = (rows < dimension) & (columns < dimension)
     present = keys[np.minimum(entries, len(keys) - 1)] == coordinates
     return np.where(valid & present, entries, len(keys)).astype(np.int32)
-
-
-def _partition(graph, domain_size):
-    domains, separator = _separate_conductors(graph, domain_size)
-    is_separator = np.zeros(graph.shape[0], dtype=bool)
-    is_separator[separator] = True
-    boundaries = []
-    for nodes in domains:
-        neighbors = graph[nodes].indices
-        boundaries.append(np.unique(neighbors[is_separator[neighbors]]))
-    return domains, separator, boundaries
 
 
 class _DomainFactors(NamedTuple):
@@ -167,7 +92,12 @@ def _packed_positions(groups, dimension):
 
 
 def _boundary_rows(domains, size):
-    """Gather all domain contributions to each separator equation."""
+    """Group the current contributions for each separator equation.
+
+    Each group gives boundary indices with shape (domains, boundary width).
+    Return index arrays (rows, width) and a permutation (size,) that restores
+    the original order of the separator equations after the sums.
+    """
     boundary = np.concatenate([domain.boundary.ravel() for domain in domains])
     present = np.flatnonzero(boundary < size)
     ordered = present[np.argsort(boundary[present], kind="stable")]
@@ -175,6 +105,10 @@ def _boundary_rows(domains, size):
     starts = np.cumsum(lengths) - lengths
     ordered = np.append(ordered, len(boundary)).astype(np.int32)
     widths = np.asarray([1 << (max(1, int(n)) - 1).bit_length() for n in lengths])
+    # One reduction suffices when padding uses at most three times the
+    # number of current contributions. Keep high-degree junctions separate.
+    if size and size * lengths.max() <= 3 * len(present):
+        widths.fill(lengths.max())
     groups, equations = [], []
     for width in np.unique(widths):
         rows = np.flatnonzero(widths == width)
@@ -194,28 +128,37 @@ class _AdmittanceStage(NamedTuple):
     voltage_slots: np.ndarray
     product: Callable[[jax.Array, jax.Array], jax.Array]
 
-    def reduce(self, rhs, transpose):
+    transpose: bool = False
+
+    def eliminate(self, rhs):
+        """Reduce currents (n,) for Y or Y.T to the separator (s,) and local voltages.
+
+        A group with g domains of width p and q boundary nodes applies one
+        (g, p + q, p) map to its currents (g, p). The first p rows give
+        the local voltages. The last q rows give the separator currents.
+        """
         # Padded nodes and boundary entries refer to the trailing zero.
         padded = jnp.pad(rhs, (0, 1))
         boundary_rhs = rhs[self.separator]
         local, contributions = [], []
         for domain in self.domains:
             load = padded[domain.nodes]
-            inverse = domain.inverse.swapaxes(-1, -2) if transpose else domain.inverse
-            outgoing = domain.right.swapaxes(-1, -2) if transpose else domain.left
-            local.append(self.product(inverse, load))
-            contributions.append(self.product(outgoing, load).ravel())
+            inverse = domain.inverse.swapaxes(-1, -2) if self.transpose else domain.inverse
+            outgoing = domain.right.swapaxes(-1, -2) if self.transpose else domain.left
+            eliminated = self.product(jnp.concatenate((inverse, outgoing), axis=1), load)
+            local.append(eliminated[:, :load.shape[1]])
+            contributions.append(eliminated[:, load.shape[1]:].ravel())
         if self.boundary_groups:
             terms = jnp.pad(jnp.concatenate(contributions), (0, 1))
             sums = jnp.concatenate([jnp.sum(terms[rows], axis=1) for rows in self.boundary_groups])
             boundary_rhs = boundary_rhs - sums[self.boundary_order]
         return boundary_rhs, local
 
-    def recover(self, boundary_voltage, local, transpose):
+    def recover(self, boundary_voltage, local):
         voltage = [boundary_voltage]
         padded = jnp.pad(boundary_voltage, (0, 1))
         for domain, interior in zip(self.domains, local, strict=True):
-            incoming = domain.left.swapaxes(-1, -2) if transpose else domain.right
+            incoming = domain.left.swapaxes(-1, -2) if self.transpose else domain.right
             inside = interior - self.product(incoming, padded[domain.boundary])
             voltage.append(inside.ravel())
         return jnp.concatenate(voltage)[self.voltage_slots]
@@ -266,12 +209,14 @@ def _factor_entries(coefficients, diagonal, right, left, panel_width):
     return tuple(np.concatenate(parts) for parts in zip(*factors, strict=True))
 
 
-def _stage(pattern, values, domains, separator, boundaries):
-    """Factor stable interior domains and assemble their Schur contributions."""
-    n = pattern.shape[0]
-    keys = _coordinates(pattern)
-    padded = np.concatenate((np.asarray(values), np.array([0, 1], values.dtype)))
-    panel_width = max(32, 1 << (max(map(len, domains)) - 1).bit_length())
+def _domain_groups(domains, boundaries):
+    """Group the node lists and boundary lists for one elimination stage.
+
+    Return (p, q, indices) for each product with p internal and q boundary
+    slots per domain. One unused boundary slot costs 2p extra coefficients
+    in the two transfer maps. Allow at most one such slot per domain on
+    average when we merge groups with the same internal width.
+    """
     groups = {}
     for index, nodes in enumerate(domains):
         width = 1 << (len(nodes) - 1).bit_length()
@@ -287,11 +232,36 @@ def _stage(pattern, values, domains, separator, boundaries):
             width, border_width = max(8, width), max(16, border_width)
         packed_groups.setdefault((width, border_width), []).extend(group)
 
+    tiles = [(width, max(1, max(len(boundaries[i]) for i in group)), group)
+             for (width, _), group in packed_groups.items()]
+    remaining = sorted(tiles, key=lambda tile: tile[:2])
+    merged = []
+    while remaining:
+        width, border, group = remaining.pop()
+        padding = 0
+        while remaining and remaining[-1][0] == width:
+            _, other_border, other = remaining[-1]
+            extra = len(other) * (border - other_border)
+            if padding + extra > len(group) + len(other):
+                break
+            padding += extra
+            group.extend(other)
+            remaining.pop()
+        merged.append((width, border, group))
+    return tiles if len(merged) == len(tiles) else merged
+
+
+def _stage(pattern, values, blocks, separator):
+    """Factor stable interior domains and assemble their Schur contributions."""
+    domains, boundaries = blocks
+    n = pattern.shape[0]
+    keys = _coordinates(pattern)
+    padded = np.concatenate((np.asarray(values), np.array([0, 1], values.dtype)))
+    panel_width = max(32, 1 << (max(map(len, domains)) - 1).bit_length())
     delayed = []
     factors = []
     corrections = []
-    for (width, _), group in packed_groups.items():
-        border = max(1, max(len(boundaries[i]) for i in group))
+    for width, border, group in _domain_groups(domains, boundaries):
         interior = np.full((len(group), width), n, dtype=np.int32)
         interface = np.full((len(group), border), n, dtype=np.int32)
         for slot, i in enumerate(group):
@@ -415,87 +385,41 @@ def _factor_wide_core(pattern, values):
     return substitute, lambda rhs: transpose(rhs)[0]
 
 
-def _junction_domains(matrix, domain_size, phases=1, *, symbolic=False):
-    """Group physical domains by directed D, B and C, keeping load blocks intact."""
-    graph = _symmetric_graph(matrix)
-    degree = np.diff(graph.indptr) - (graph.diagonal() != 0)
-    junction = np.flatnonzero(degree > domain_size).astype(np.int32)
-    if phases > 1:
-        block = np.arange(matrix.shape[0], dtype=np.int32).reshape(-1, phases)
-        same_bus = sparse.csr_matrix((np.ones(block.size * phases, bool),
-            (np.repeat(block, phases, axis=1).ravel(), np.tile(block, (1, phases)).ravel())), shape=graph.shape)
-        graph = graph.maximum(same_bus)
-    if symbolic and not len(junction) and matrix.shape[0] > 4 * domain_size:
-        components, _ = csgraph.connected_components(graph, directed=False)
-        if components > 1:
-            junction = np.asarray([degree.argmax()], np.int32)
-        else:
-            # A narrow BFS level is also a separator in a low-degree network.
-            depth = _breadth_levels(graph)
-            width = np.bincount(depth)
-            left, right = np.cumsum(width) - width, matrix.shape[0] - np.cumsum(width)
-            balanced = np.flatnonzero(np.minimum(left, right) >= matrix.shape[0] // 4)
-            if balanced.size:
-                level = balanced[np.argmin(width[balanced] / np.sqrt(left[balanced] * right[balanced]))]
-                junction = np.flatnonzero(depth == level).astype(np.int32)
-    if phases > 1:
-        junction = (np.unique(junction // phases)[:, None] * phases + np.arange(phases)).ravel().astype(np.int32)
-    if not 0 < len(junction) <= domain_size:
-        return None
-    interior = np.flatnonzero(~np.isin(np.arange(matrix.shape[0]), junction)).astype(np.int32)
-    count, labels = csgraph.connected_components(graph[interior][:, interior], directed=False)
-    if count < 2:
-        return None
-    order = np.argsort(labels, kind="stable")
-    packed = interior[order]
-    sizes = np.bincount(labels)
-    if not symbolic and len(np.unique(sizes)) == count:
-        return None
-    starts = np.r_[0, np.cumsum(sizes)]
-    local = np.empty(matrix.shape[0], np.int32)
-    local[packed] = np.arange(len(packed), dtype=np.int32) - np.repeat(starts[:-1], sizes)
-    local[junction] = -1 - np.arange(len(junction), dtype=np.int32)
+class IdenticalDomains(NamedTuple):
+    """Reduce identical submatrices through a normalised common RHS.
 
-    def signatures(block, only_junction):
-        rows = np.repeat(np.arange(len(packed), dtype=np.int32), np.diff(block.indptr))
-        columns = local[block.indices]
-        entries = np.flatnonzero(columns < 0) if only_junction else np.arange(len(rows))
-        order = entries[np.lexsort((columns[entries], rows[entries]))]
-        lengths = np.bincount(rows[order], minlength=len(packed)).astype(np.int32)
-        offsets = np.r_[0, np.cumsum(lengths)][starts]
-        columns = columns[order]
-        coefficients = block.data[order] if not symbolic else None
-        for i in range(count):
-            ports = slice(offsets[i], offsets[i + 1])
-            yield (lengths[starts[i]:starts[i+1]].tobytes(), columns[ports].tobytes(),
-                   b"" if coefficients is None else coefficients[ports].tobytes())
+    Each tuple of members has shape (copies, conductors). The smaller
+    system includes the junction and one representative per group.
+    """
+    junction: np.ndarray
+    retained: np.ndarray
+    groups: tuple
+    interiors: tuple
+    direction: int
 
-    # The signatures cover D, B and C. Dictionary equality compares all bytes,
-    # including both directed couplings and the row boundaries.
-    groups = {}
-    outgoing = signatures(matrix[packed], False)
-    incoming = signatures(matrix.T.tocsr()[packed], True)
-    for i, signature in enumerate(zip(outgoing, incoming, strict=True)):
-        groups.setdefault(signature, []).append(packed[starts[i]:starts[i+1]])
-    return junction, tuple(np.stack(members) for members in groups.values())
+    def eliminate(self, rhs):
+        means = [rhs[self.retained]]
+        for members in self.groups:
+            means.append(jnp.sum(rhs[members], axis=0) / np.sqrt(len(members)))
+        return jnp.concatenate(means), rhs
 
-
-def _equal_components(matrix, domain_size):
-    """Find repeated domains that save fixed-admittance factor and solve work."""
-    split = _junction_domains(matrix, domain_size)
-    if split is None:
-        return None
-    junction, groups = split
-    matched = [members for members in groups if len(members) > 1]
-    saved = sum((len(m) - 1) * m.shape[1] for m in matched)
-    if 4 * saved < matrix.shape[0]:
-        return None
-    unique = [members[0] for members in groups if len(members) == 1]
-    return junction, np.concatenate((junction, *unique)), matched
+    def recover(self, average, rhs):
+        boundary_voltage = average[:len(self.junction)]
+        voltage = [average[:len(self.retained)]]
+        for members, (factors, ports) in zip(self.groups, self.interiors, strict=True):
+            rows, coefficients = ports[self.direction]
+            forcing = jnp.zeros(members.shape[1], rhs.dtype).at[rows].set(coefficients @ boundary_voltage)
+            voltage.append(jax.vmap(factors[self.direction])(rhs[members] - forcing).ravel())
+        return jnp.concatenate(voltage)
 
 
 def _factor_equal_components(matrix, junction, retained, groups, domain_size, core_size):
-    """Solve the junctions from normalized group means, then each physical member."""
+    """Factor the (n, n) admittance using one representative per equal domain.
+
+    The first j of the k retained conductors are junctions. Each group lists
+    conductor indices (copies, width). The size limits bound local and final
+    blocks. Return solves for Y and Y.T from currents (n,) to voltages (n,).
+    """
     representatives = np.concatenate((retained, *(members[0] for members in groups)))
     quotient = matrix[representatives][:, representatives].tocsr()
     quotient.sort_indices()
@@ -507,6 +431,13 @@ def _factor_equal_components(matrix, junction, retained, groups, domain_size, co
     scale = np.where(row < len(junction), multiplicity[col], np.where(col < len(junction), multiplicity[row], 1))
     quotient.data = np.asarray(jnp.asarray(quotient.data) * jnp.sqrt(jnp.asarray(scale, dtype=jnp.float64)))
     common = _factor_partition(quotient, domain_size, core_size, prepare_recovery=False)[0]
+    # Only the retained voltages enter the physical solution. Solve Q.T R.T = E.T
+    # for these rows of the inverse and exchange Q and Q.T for the transpose.
+    k = len(retained)
+    if k * quotient.shape[0] <= quotient.nnz:
+        basis = jnp.eye(k, quotient.shape[0], dtype=quotient.dtype)
+        rows = tuple(jax.jit(jax.vmap(solve))(basis) for solve in reversed(common))
+        common = tuple(partial(jnp.matmul, transfer) for transfer in rows)
     interiors = []
     for members in groups:
         nodes = members[0]
@@ -522,24 +453,19 @@ def _factor_equal_components(matrix, junction, retained, groups, domain_size, co
         interiors.append((_factor_partition(local, domain_size, core_size, prepare_recovery=False)[0], ports))
     restore = np.argsort(np.concatenate((retained, *(m.ravel() for m in groups)))).astype(np.int32)
 
-    def substitute(rhs, direction):
-        means = [rhs[retained]]
-        for members in groups:
-            means.append(jnp.sum(rhs[members], axis=0) / np.sqrt(len(members)))
-        average = common[direction](jnp.concatenate(means))
-        boundary_voltage = average[:len(junction)]
-        voltage = [average[:len(retained)]]
-        for members, (factors, ports) in zip(groups, interiors, strict=True):
-            rows, coefficients = ports[direction]
-            forcing = jnp.zeros(members.shape[1], rhs.dtype).at[rows].set(coefficients @ boundary_voltage)
-            voltage.append(jax.vmap(factors[direction])(rhs[members] - forcing).ravel())
-        return jnp.concatenate(voltage)[restore]
-
-    return lambda b: substitute(b, 0), lambda b: substitute(b, 1)
+    return tuple(EliminationPlan(
+        (IdenticalDomains(junction, retained, tuple(groups), tuple(interiors), direction),),
+        common[direction], restore).solve for direction in (0, 1))
 
 
-def factor_admittance(matrix, *, domain_size=32, core_size=96):
-    """Prepare the fixed admittance and its ordinary transpose on the JAX device."""
+def factor_admittance(matrix, *, domain_size=32, core_size=96, for_iteration=False):
+    """Factor the fixed (n, n) admittance for currents and voltages of shape (n,).
+
+    Return the checked solve. For Z-bus iteration, also return a voltage
+    estimate and row check if one matrix product can solve the full system.
+    The implicit derivative uses the solved operating point, so only the
+    detached primal iteration takes this shorter path.
+    """
     matrix = matrix.tocsr(copy=True)
     matrix.sum_duplicates()
     matrix.eliminate_zeros()
@@ -566,66 +492,138 @@ def factor_admittance(matrix, *, domain_size=32, core_size=96):
         def correct(b, estimate):
             refined = estimate + direct[direction](residual(b, estimate))
             return jax.lax.cond(certify(b, refined), lambda: refined, lambda: full_pivot(b))
-        return apply_row_pivots(correct, (rhs, x), x, ~certify(rhs, x))
 
-    return lambda rhs: jax.lax.custom_linear_solve(lambda x: operator @ x, rhs,
-        solve=lambda _, b: checked(b, 0), transpose_solve=lambda _, b: checked(b, 1))
+        # An inconclusive bound still permits an accurate solution.
+        def verify(b, estimate):
+            return jax.lax.cond(certify(b, estimate), lambda: estimate, lambda: correct(b, estimate))
+
+        return apply_row_pivots(verify, (rhs, x), x, ~certify(rhs, x, bound=True))
+
+    def solve(rhs):
+        return jax.lax.custom_linear_solve(
+            lambda x: operator @ x, rhs, solve=lambda _, b: checked(b, 0),
+            transpose_solve=lambda _, b: checked(b, 1),
+        )
+
+    if not for_iteration:
+        return solve
+    # A compact factor has an alternative pivoted solve only when it uses
+    # a precomputed voltage response. Larger systems use several stages.
+    if matrix.shape[0] > core_size or wide is None:
+        return solve, None
+
+    def voltage_response(rhs):
+        voltage = direct[0](rhs)
+        certify, _ = equations[0]
+        return voltage, certify(rhs, voltage, bound=True)
+
+    return solve, voltage_response
 
 
 def _factor_partition(matrix, domain_size, core_size, *, prepare_recovery=True):
+    """Build plans for A and A.T together. Factor each accepted block once.
+
+    The stability test moves rejected pivots into the next separator, so
+    the following level depends on the current numerical factorisation.
+    """
     pattern, values = matrix, jnp.asarray(matrix.data)
     stages = []
     wide_core = None
     while pattern.shape[0] > core_size:
-        graph = _symmetric_graph(pattern)
-        domains, separator, boundaries = _partition(graph, domain_size)
-        elimination = _stage(pattern, values, domains, separator, boundaries)
-        if elimination is None:
+        blocks, separator = _partition(_symmetric_graph(pattern), domain_size)
+        step = _stage(pattern, values, blocks, separator)
+        if step is None:
             if pattern.shape[0] > 2 * core_size:
                 wide_core = _factor_wide_core(pattern, values)
             break
-        stage, reduced, next_values = elimination
-        stages.append(stage)
-        pattern, values = reduced, next_values
+        level, pattern, values = step
+        stages.append(level)
+    normal, transpose, recovery = _fixed_core(pattern, values, core_size, wide_core, bool(stages))
+    forward = EliminationPlan(tuple(stages), normal)
+    reverse = EliminationPlan(tuple(s._replace(transpose=True) for s in stages), transpose)
+    wide = None
+    if prepare_recovery:
+        wide = _wide_pivot_core(matrix, jnp.asarray(matrix.data)) if stages else recovery
+    return (forward.solve, reverse.solve), wide
+
+
+def _fixed_core(pattern, values, core_size, wide_core, has_levels):
+    """Return the two core actions and any direct LU for checking a dense map."""
+    if wide_core is not None:
+        return *wide_core, None
     n = pattern.shape[0]
-    core_inverse = None
-    if n and wide_core is None:
-        keys = _coordinates(pattern)
-        core = jnp.zeros((n, n), values.dtype).at[keys // n, keys % n].set(values)
-        factors = jsl.lu_factor(core)
-        if stages and n <= core_size:
-            # Apply a small, well-conditioned Schur block to all later RHS
-            # in one product. Keep the pivoted solve for sensitive cores.
-            inverse = jsl.lu_solve(factors, jnp.eye(n, dtype=values.dtype))
-            if float(_inverse_amplification(core, inverse)) < 1 / np.sqrt(np.finfo(np.float64).eps):
-                core_inverse = inverse
+    if not n:
+        return (lambda b: b), (lambda b: b), None
+    keys = _coordinates(pattern)
+    core = jnp.zeros((n, n), values.dtype).at[keys // n, keys % n].set(values)
+    factors = jsl.lu_factor(core)
+    solves = partial(jsl.lu_solve, factors), partial(jsl.lu_solve, factors, trans=1)
+    if n > core_size:
+        return *solves, None
+    identity = jnp.eye(n, dtype=values.dtype)
+    inverse = jsl.lu_solve(factors, identity)
+    limit = 1 / np.sqrt(np.finfo(np.float64).eps)
+    if float(_inverse_amplification(core, inverse)) < limit:
+        return (lambda b: inverse @ b), (lambda b: inverse.T @ b), solves
 
-    def substitute(rhs, transpose):
-        local = []
-        for stage in stages:
-            rhs, interior = stage.reduce(rhs, transpose)
-            local.append(interior)
-        if wide_core is not None:
-            x = wide_core[int(transpose)](rhs)
-        elif core_inverse is not None:
-            x = (core_inverse.T if transpose else core_inverse) @ rhs
-        else:
-            x = jsl.lu_solve(factors, rhs, trans=int(transpose)) if n else rhs
-        for stage, interior in zip(reversed(stages), reversed(local), strict=True):
-            x = stage.recover(x, interior, transpose)
-        return x
+    if has_levels:
+        # A sensitive inverse can still admit L^{-1} P with triangular U.
+        lu, pivots = factors
+        lower = jnp.tril(lu, -1) + identity
+        response = jsl.solve_triangular(lower, identity, lower=True, unit_diagonal=True)
+        if float(_inverse_amplification(lower, response)) < limit:
+            order = jax.lax.linalg.lu_pivots_to_permutation(pivots, n)
+            lower_response = response[:, jnp.argsort(order)]
+            def forward(b):
+                return jsl.solve_triangular(lu, lower_response @ b)
+            def transpose(b):
+                return lower_response.T @ jsl.solve_triangular(lu, b, trans=1)
+            return forward, transpose, None
+    return *solves, None
 
-    direct = (lambda b: substitute(b, False), lambda b: substitute(b, True))
-    wide = _wide_pivot_core(matrix, jnp.asarray(matrix.data)) if stages and prepare_recovery else None
-    return direct, wide
+
+def _batched_current_bound(single_rows, tiled_rows, padded_size):
+    """Choose the row width for the first admittance check on an accelerator.
+
+    Both checks take currents and voltages of shape (n,). The padded size
+    counts the products for a common width. Return a check that maps two arrays
+    of shape (..., n) to one Boolean per right hand side, with shape (...,).
+    """
+    @jax.custom_batching.custom_vmap
+    def check(rhs, voltage):
+        systems = prod(rhs.shape[:-1])
+        rows = single_rows if systems * padded_size <= 2**20 else tiled_rows
+        check_rows = partial(rows, bound=True)
+        for _ in rhs.shape[:-1]:
+            check_rows = jax.vmap(check_rows)
+        return check_rows(rhs, voltage)
+
+    @check.def_vmap
+    def batch_check(size, mapped, rhs, voltage):
+        # Expose every mapped axis before counting the right hand sides.
+        if not mapped[0]:
+            rhs = jnp.broadcast_to(rhs, (size, *rhs.shape))
+        if not mapped[1]:
+            voltage = jnp.broadcast_to(voltage, (size, *voltage.shape))
+        return check(rhs, voltage), True
+
+    return check
 
 
 def _backward_error(matrix):
-    """Check every complex equation of the original matrix or its transpose."""
+    """Build a row check and residual for an admittance matrix (n, n).
+
+    Both functions take currents and voltages of shape (n,). The row check
+    returns a single Boolean. The residual gives n complex currents.
+    For a complex scalar, its absolute real and imaginary parts bound
+    its magnitude from below by their maximum and from above by their
+    sum. Use these bounds on the first estimate. Use the full magnitudes
+    if the bounds do not establish the requested accuracy.
+    """
     lengths = np.diff(matrix.indptr)
     # Group short and long rows separately so a junction does not pad
     # its neighbors' residual and scaling sums.
-    def group_checks(widths):
+    def group_checks(widths, *, bound_only=False):
         groups = []
         for width in np.unique(widths):
             rows = np.flatnonzero(widths == width).astype(np.int32)
@@ -633,14 +631,22 @@ def _backward_error(matrix):
             valid = offset < lengths[rows, None]
             slots = np.where(valid, matrix.indptr[rows, None] + offset, 0)
             coefficients = np.where(valid, matrix.data[slots], 0.)
-            groups.append((rows, matrix.indices[slots], jnp.asarray(coefficients), jnp.asarray(np.abs(coefficients))))
+            magnitudes = None if bound_only else jnp.asarray(np.abs(coefficients))
+            groups.append((rows, matrix.indices[slots], jnp.asarray(coefficients), magnitudes))
 
-        def check(rhs, voltage):
-            magnitude = jnp.abs(voltage)
+        def check(rhs, voltage, *, bound):
             tests = []
             for rows, columns, coefficients, absolute in groups:
-                residual = jnp.abs(rhs[rows] - jnp.sum(coefficients * voltage[columns], axis=1))
-                scale = jnp.abs(rhs[rows]) + jnp.sum(absolute * magnitude[columns], axis=1)
+                currents = coefficients * voltage[columns]
+                mismatch = rhs[rows] - jnp.sum(currents, axis=1)
+                if bound:
+                    residual = jnp.abs(mismatch.real) + jnp.abs(mismatch.imag)
+                    injected = jnp.maximum(jnp.abs(rhs[rows].real), jnp.abs(rhs[rows].imag))
+                    terms = jnp.maximum(jnp.abs(currents.real), jnp.abs(currents.imag))
+                    scale = injected + jnp.sum(terms, axis=1)
+                else:
+                    residual = jnp.abs(mismatch)
+                    scale = jnp.abs(rhs[rows]) + jnp.sum(absolute * jnp.abs(voltage)[columns], axis=1)
                 tests.append(jnp.all(jnp.isfinite(scale) & (residual <= 1e-11 * scale)))
             return jnp.all(jnp.stack(tests))
         restore = np.argsort(np.concatenate([g[0] for g in groups])).astype(np.int32)
@@ -650,17 +656,22 @@ def _backward_error(matrix):
             return jnp.concatenate(terms)[restore]
         return check, residual
 
-    widths = np.asarray([1 << (max(1, int(n)) - 1).bit_length() for n in lengths])
     exact_rows, _ = group_checks(lengths)
-    # A single gather checks short rows together when the padded layout
-    # fits within three times the original sparse storage. Hubs keep separate tiles.
-    max_width = int(lengths.max())
-    if matrix.shape[0] * max_width <= 3 * matrix.nnz:
-        widths = np.full_like(lengths, max_width)
-    tiled_rows, residual = group_checks(widths)
+    tiled_rows, residual = group_checks(equation_widths(lengths))
 
-    def certify(rhs, voltage):
-        return jax.lax.platform_dependent(rhs, voltage, cpu=exact_rows, default=tiled_rows)
+    # Test all rows together when padding and batch size permit.
+    width = int(lengths.max())
+    padded_size = width * lengths.size
+    first_check = partial(tiled_rows, bound=True)
+    if lengths.min() < width and padded_size <= min(3 * matrix.nnz, 2**20):
+        single_rows, _ = group_checks(np.full_like(lengths, width), bound_only=True)
+        first_check = _batched_current_bound(single_rows, tiled_rows, padded_size)
+
+    def certify(rhs, voltage, *, bound=False):
+        accelerator = first_check if bound else partial(tiled_rows, bound=False)
+        return jax.lax.platform_dependent(
+            rhs, voltage, cpu=partial(exact_rows, bound=bound), default=accelerator,
+        )
     return certify, residual
 
 

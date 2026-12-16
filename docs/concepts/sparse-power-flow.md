@@ -44,7 +44,7 @@ both forward solves and gradients for distribution and transmission grids.
 | Network | Forward method | What the solver can reuse |
 | --- | --- | --- |
 | Unbalanced distribution | Z-bus updates the load currents at the latest voltages. | With fixed admittances, the linear system has the same matrix at each step. The solver can reuse its factors. |
-| Balanced transmission | Newton–Raphson updates the voltage angles and PQ bus magnitudes from the power mismatch. | The sparsity pattern and ordering stay fixed for a fixed bus classification. The Jacobian entries and numerical factors change. |
+| Balanced transmission | Newton–Raphson updates the voltage angles and PQ bus magnitudes from the power mismatch. | The default start can reuse the first Jacobian factors across injections. Later steps reuse the sparsity pattern and update the coefficients. |
 
 The native solver partitions a sparse system into local interiors $I$
 and a shared boundary $B$. Eliminating the interior variables gives the
@@ -58,6 +58,12 @@ The inverse denotes a solve. Independent blocks can run in parallel.
 After solving the boundary system, the solver recovers the interior
 variables. For large systems this avoids a full dense matrix in the
 repeated solve. Small systems can use a single dense block.
+
+The four native solves use the same elimination and back substitution
+steps. A global update adds each block's contribution to the remaining
+equations. In multifrontal assembly, each block passes its contribution
+to its parent in the elimination tree. The [network reference](../reference/networks.md)
+describes when the solver can reuse a plan or its numerical factors.
 
 ## How the reverse pass works
 

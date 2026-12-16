@@ -12,6 +12,7 @@ networks. The faster choice for an individual network depends on its
 sparsity pattern and the batch size.
 
 [Compare the solvers](power-flow-solvers.md) ·
+[Power flow and gradient timings on three GPUs](sparse-solver-timings.md) ·
 [Check network coverage](network-coverage.md)
 
 ## Training throughput
@@ -67,6 +68,7 @@ and [run files](../reference/run-artifacts.md) with the results.
 :maxdepth: 1
 
 power-flow-solvers
+sparse-solver-timings
 network-coverage
 policy-gallery
 methodology

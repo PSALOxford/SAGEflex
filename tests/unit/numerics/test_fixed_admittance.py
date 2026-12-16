@@ -37,7 +37,29 @@ def test_sparse_complex_solve_and_transpose_with_independent_rhs(diagonal):
         np.testing.assert_allclose(transpose, reference.solve(rhs.T, trans="T").T, atol=2e-10, rtol=2e-10)
 
 
-def test_scaled_feeder_transpose_checks_each_equation_for_each_load():
+def test_complex_admittance_with_a_three_cycle_in_the_final_pivots():
+    """Check the voltage and its pullback when the pivot order differs from its inverse."""
+    with jax.enable_x64(True):
+        lower = np.array([[1, 0, 0], [.125j, 1, 0], [-.125, .25 + .125j, 1]])
+        upper = np.array([[1, .5 + .25j, 1], [0, 1, .5j], [0, 0, 1e-9]])
+        core = (lower @ upper)[[1, 2, 0]]
+        interior = np.eye(3) + np.ones((3, 3))
+        right = np.full((3, 3), .125j)
+        left = np.full((3, 3), .25)
+        # Eliminating the first three conductors gives the prescribed Schur complement.
+        boundary = core + left @ np.linalg.solve(interior, right)
+        admittance = np.block([[interior, right], [left, boundary]])
+        solve = factor_admittance(sparse.csr_matrix(admittance), domain_size=3, core_size=3)
+        current = jnp.array([1j, 2, -.5j, .3, .7j, -1.])
+        voltage, pullback = jax.vjp(solve, current)
+        for matrix, solution in ((admittance, voltage), (admittance.T, pullback(current)[0])):
+            mismatch = np.abs(matrix @ solution - current)
+            scale = np.abs(matrix) @ np.abs(solution) + np.abs(current)
+            assert np.all(mismatch <= 1e-11 * scale)
+
+
+@pytest.mark.parametrize("core_size", [5, 33])
+def test_scaled_feeder_transpose_checks_each_equation_for_each_load(core_size):
     with jax.enable_x64(True):
         rng = np.random.default_rng(3)
         n = 33
@@ -50,7 +72,8 @@ def test_scaled_feeder_transpose_checks_each_equation_for_each_load():
         voltage[1, :n // 2] = 0
         transpose = admittance.T.tocsr()
         rhs = (transpose @ voltage.T).T
-        solve = factor_admittance(admittance, domain_size=4, core_size=5)
+        # Cover both a Schur reduction and a system that fits in the dense core.
+        solve = factor_admittance(admittance, domain_size=4, core_size=core_size)
         solve_transpose = jax.linear_transpose(solve, jnp.zeros(n, dtype=jnp.complex128))
         solution, = jax.jit(jax.vmap(solve_transpose))(rhs)
         x = np.asarray(solution).T
@@ -184,6 +207,26 @@ def test_shared_junction_factors_preserve_physical_rows_with_cancelling_loads():
             assert np.max(residual / scale) <= 1e-11
 
 
+def test_repeated_branches_with_distinct_currents_and_directed_couplings():
+    # One common bus joins five equal branches and one additional conductor.
+    # The reduced solve must retain both voltages for each current vector.
+    with jax.enable_x64(True):
+        branches = np.arange(1, 46).reshape(5, 9)
+        y = np.eye(47, dtype=complex) * (3 + .2j)
+        y[branches[:, :-1], branches[:, 1:]] = -.4 + .1j
+        y[branches[:, 1:], branches[:, :-1]] = -.2 - .3j
+        y[0, branches[:, 0]] = -.6 + .2j
+        y[branches[:, 0], 0] = -.5 - .1j
+        y[0, -1], y[-1, 0] = -.15j, .25j
+        solve = factor_admittance(sparse.csr_matrix(y), domain_size=6, core_size=12)
+        rng = np.random.default_rng(741)
+        currents = rng.normal(size=(3, 47)) + 1j * rng.normal(size=(3, 47))
+        weights = rng.normal(size=(3, 47)) + 1j * rng.normal(size=(3, 47))
+        voltages, pullback = jax.vjp(jax.jit(jax.vmap(solve)), currents)
+        np.testing.assert_allclose(voltages, np.linalg.solve(y, currents.T).T, rtol=1e-11, atol=1e-12)
+        np.testing.assert_allclose(pullback(weights)[0], np.linalg.solve(y.T, weights.T).T, rtol=1e-11, atol=1e-12)
+
+
 def test_full_physical_recovery_pivots_on_nonsymmetric_complex_rows():
     with jax.enable_x64(True):
         n = 93
@@ -213,6 +256,32 @@ def test_physical_matrix_recovers_when_group_scaling_rounds_a_pivot_to_zero():
         b = np.arange(count + 1) + 1j*np.arange(count, -1, -1)
         x = np.asarray(jax.jit(solve)(b))
         assert np.all(np.abs(b - y @ x) <= 1e-11 * (np.abs(b) + np.abs(y) @ np.abs(x)))
+
+
+def test_native_mapped_feeder_stops_each_load_at_its_own_iteration():
+    network = DistributionNetwork.create(
+        network_name="4Bus-DY-Bal", distribution_power_flow="implicit_zbus",
+        distribution_linear_solver="native_lu",
+    )
+    feeder = network.feeder
+
+    def checked(scale):
+        voltage, *_, steps = feeder.pf_model.zbus_pf_jax(
+            S_PQ_wye=scale * feeder.base_sw, S_PQ_del=feeder.base_sd,
+        )
+        return jnp.abs(voltage[3:]) / feeder.bus_voltage_base_V, steps
+
+    def solve(scale):
+        flow = network.solve_pf(wye_load_kVA=scale * feeder.base_sw / 1000)
+        return flow.measurements.bus_voltage_pu, flow.status
+
+    # The lower load converges on an even iteration and the higher one on an odd iteration.
+    scales = jnp.array([0.5, 1.0], dtype=jnp.float64)
+    expected, steps = jax.jit(jax.vmap(checked))(scales)
+    actual, status = jax.jit(jax.vmap(solve))(scales)
+    assert bool(status.converged.all())
+    np.testing.assert_array_equal(status.iterations, steps)
+    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-7)
 
 
 @pytest.mark.parametrize("case", ["ieee13", "ieee8500"])
@@ -246,18 +315,23 @@ def test_native_public_feeder_root_and_load_gradient(case):
     np.testing.assert_allclose(derivative, difference, rtol=3e-3, atol=1e-4)
 
 
-def test_bordered_kcl_uses_each_operating_point_and_recovers_a_singular_interior():
+@pytest.mark.parametrize("branches, length", [(36, 2), (1, 150), (6, 24)])
+def test_bordered_kcl_uses_each_operating_point_and_recovers_a_singular_interior(branches, length):
     from sageflex.networks.distribution_jacobian import make_distribution_adjoint
 
-    n = 74
+    # The longer repeated branches require elimination before the junction solve.
+    n = 2 + branches * length
     admittance = np.diag(np.r_[6., np.full(n - 1, 2. + 0j)])
-    first = np.arange(1, n - 1, 2)
+    chains = np.arange(1, n - 1).reshape(branches, length)
+    first = chains[:, :-1].ravel()
     second = first + 1
     # The same complex graph can have different real sparsity in each domain.
     imaginary = np.linspace(0., .2, len(first))
     admittance[first, second] = -.3 + 1j * imaginary
     admittance[second, first] = -.2 - 2j * imaginary
-    admittance[0, first], admittance[first, 0] = -.07 + 1j * imaginary, -.12 - 1j * imaginary
+    contacts = chains[:, 0]
+    coupling = imaginary[:branches]
+    admittance[0, contacts], admittance[contacts, 0] = -.07 + 1j * coupling, -.12 - 1j * coupling
     admittance[0, -1], admittance[-1, 0] = -.09 + .03j, -.12 - .02j
     solve, _ = make_distribution_adjoint(
         sparse.csr_matrix(admittance), lambda v, s: -jnp.conj(s / v),
@@ -279,5 +353,46 @@ def test_bordered_kcl_uses_each_operating_point_and_recovers_a_singular_interior
                      s, None, (jnp.asarray(True), None))
     with jax.enable_x64(True):
         answer = jax.jit(jax.vmap(transpose))(voltage, power, rhs, np.stack(jacobians))
+        # Two load vectors share each operating point, including the singular interior.
+        nested = jax.vmap(jax.vmap(transpose), in_axes=(None, None, 0, None))
+        paired = jax.jit(nested)(voltage, power, np.stack((rhs, -rhs)), np.stack(jacobians))
+    reference = np.stack([np.linalg.solve(a.T, b) for a, b in zip(jacobians, rhs, strict=True)])
+    np.testing.assert_allclose(answer, reference, rtol=1e-10, atol=2e-9)
+    np.testing.assert_allclose(paired, np.stack((reference, -reference)), rtol=1e-10, atol=2e-9)
+
+
+def test_abc_kcl_recovers_a_singular_phase_in_an_invertible_bus():
+    from sageflex.networks.distribution_jacobian import make_distribution_adjoint
+    from sageflex.networks.Network_3ph_pf_jax import _calc_current_injections
+
+    buses = 41
+    n = 3 * buses
+    chain = 2 * np.eye(buses) - np.eye(buses, k=1) - np.eye(buses, k=-1)
+    admittance = np.kron(chain, np.eye(3) + .125) * (1 - .25j)
+    voltage = np.tile(np.exp(2j * np.pi * np.arange(3) / 3), buses)
+    power = np.full((2, n), .0001 + .0002j)
+    # At V_A = 1 this cancels the first real column of the phase A pivot.
+    # Mutual admittances keep the full six-coordinate bus block invertible.
+    power[1, 0] = np.conj(admittance[0, 0])
+    rhs = np.random.default_rng(4).normal(size=(2, 2 * n))
+    jacobians = []
+    for s in power:
+        derivative = np.diag(np.conj(s / voltage**2))
+        jacobians.append(np.block([
+            [admittance.real - derivative.real, -admittance.imag - derivative.imag],
+            [admittance.imag - derivative.imag, admittance.real + derivative.real],
+        ]))
+    with jax.enable_x64(True):
+        solve, _ = make_distribution_adjoint(
+            sparse.csr_matrix(admittance), _calc_current_injections,
+            phases_per_block=3, linear_solver="native_lu",
+        )
+        root = jnp.asarray(np.r_[voltage.real, voltage.imag])
+
+        def transpose(s, b, jacobian):
+            return solve(lambda x: jacobian.T @ x, b, root, (s, jnp.zeros_like(s)),
+                         None, (jnp.asarray(True), None))
+
+        answer = jax.jit(jax.vmap(transpose))(power, rhs, np.stack(jacobians))
     reference = np.stack([np.linalg.solve(a.T, b) for a, b in zip(jacobians, rhs, strict=True)])
     np.testing.assert_allclose(answer, reference, rtol=1e-10, atol=2e-9)

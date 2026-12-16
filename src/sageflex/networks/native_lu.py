@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, lru_cache, partial
+from math import prod
 
 import jax
 import jax.numpy as jnp
@@ -18,7 +19,10 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.linalg import splu
 
-from sageflex.networks.bus_schur import BusSchur
+from . import elimination
+from .bus_schur import BusSchur, augmented_entries, global_layout, prepare_first_response, solve_augmented
+from .elimination import DENSE_CEILING, PANEL, WORK_LIMIT
+from .frontal_schur import FrontalSchur
 
 
 @dataclass
@@ -137,6 +141,22 @@ def _bucket_size(size):
     return 1 << (int(size) - 1).bit_length() if size else 0
 
 
+def equation_widths(lengths):
+    """Choose a reduction width for each of n grid equations.
+
+    Both arrays have shape (n,). The input counts nonzeros in each row.
+    If a few junctions would more than triple storage, group rows by
+    powers of two. Otherwise choose the two widths with the least padding.
+    """
+    longest = int(lengths.max())
+    if lengths.size * longest > 3 * lengths.sum():
+        return np.array([_bucket_size(n) for n in lengths])
+    # A short width w saves (longest - w) slots in each row that fits.
+    counts = np.cumsum(np.bincount(lengths))
+    short = np.argmax(counts * (longest - np.arange(longest + 1)))
+    return np.where(lengths <= short, short, longest)
+
+
 def _pivot_panels(rows, columns, variable_buses, row_offsets):
     """Assemble independent fronts in elimination-tree order."""
     n = len(variable_buses)
@@ -222,7 +242,7 @@ def _pivot_front(front, pivot_count):
     return jnp.concatenate((weights, contribution), axis=-2)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(eq=False)
 class SparseLU:
     """Sparse LU for real grid equations with one or two coordinates per bus or conductor."""
 
@@ -233,33 +253,60 @@ class SparseLU:
     rows: np.ndarray
     columns: np.ndarray
     row_groups: tuple[tuple[np.ndarray, np.ndarray], ...]
+    _global: BusSchur | None = None
 
-    @cached_property
+    @property
     def bus_schur(self):
-        # Fixed-Y recovery uses only the wider pivot tree.
-        return BusSchur.from_pattern(self.rows, self.columns, self.variable_buses)
+        # Fixed-coefficient recovery needs only the wider pivot tree.
+        if self._global is None:
+            self._global = global_layout(self.rows, self.columns, self.variable_buses)
+        return self._global
 
     @classmethod
     def from_pattern(cls, rows, columns, variable_buses):
+        """Prepare one symbolic factorization for a grid with n unknowns.
+
+        The (nnz,) indices use CSR order. The (n,) bus map pairs coordinates
+        at the same bus. A fully dense solve needs no wider pivot search.
+        """
         n = len(variable_buses)
-        if n <= BusSchur.dense_limit:
-            return cls(None, n, 0, variable_buses, rows, columns, ())
+        global_plan = None
+        if n <= DENSE_CEILING:
+            global_plan = global_layout(rows, columns, variable_buses)
+            if not global_plan.layers:
+                return cls(None, n, 0, variable_buses, rows, columns, (), global_plan)
         row_lengths = np.bincount(rows, minlength=n)
         row_offsets = np.r_[np.int32(0), np.cumsum(row_lengths, dtype=np.int32)]
-        # Equal-length CSR rows share one reduction shape for the error check.
+        # Padded rows share a reduction. The last slot holds a zero product.
+        widths = equation_widths(row_lengths)
         row_groups = []
-        for length in np.unique(row_lengths):
-            equations = np.flatnonzero(row_lengths == length).astype(np.int32)
-            entries = row_offsets[equations, None] + np.arange(length, dtype=np.int32)
+        for width in np.unique(widths):
+            equations = np.flatnonzero(widths == width).astype(np.int32)
+            offset = np.arange(row_lengths[equations].max(), dtype=np.int32)
+            entries = np.where(offset < row_lengths[equations, None],
+                               row_offsets[equations, None] + offset, len(rows))
             row_groups.append((equations, entries))
         panels, offset = _pivot_panels(rows, columns, variable_buses, row_offsets)
-        return cls(_PivotTree.pack(panels, n), n, offset, variable_buses, rows, columns, tuple(row_groups))
+        return cls(_PivotTree.pack(panels, n), n, offset, variable_buses, rows, columns,
+                   tuple(row_groups), global_plan)
 
-    def _checked_solution(self, coefficients, rhs, estimate):
-        """Use wider row pivots when a bus-block solution fails any original equation."""
+    @classmethod
+    def pair(cls, rows, columns, transposed_rows, transposed_columns, labels):
+        """Share the symbolic plan of A and A.T only for identical CSR patterns."""
+        forward = cls.from_pattern(rows, columns, labels)
+        if np.array_equal(rows, transposed_rows) and np.array_equal(columns, transposed_columns):
+            return forward, forward
+        return forward, cls.from_pattern(transposed_rows, transposed_columns, labels)
+
+    def _checked_solution(self, coefficients, rhs, estimate, substitute=None):
+        """Check the (n,) estimate against the (nnz,) entries and (n,) RHS.
+
+        If the first Newton response is available, refine rejected loads
+        once. Solve the same system with wider pivots if a row still fails.
+        """
         if self.tree is None:
             return estimate
-        products = coefficients * estimate[self.columns]
+        products = jnp.append(coefficients * estimate[self.columns], 0.)
         group_checks = []
         for equations, entries in self.row_groups:
             terms = products[entries]
@@ -268,6 +315,14 @@ class SparseLU:
             scale = jnp.sum(jnp.abs(terms), axis=-1) + jnp.abs(row_rhs)
             group_checks.append(jnp.all(jnp.isfinite(scale) & (residual <= 1e-11 * scale)))
         accurate = jnp.all(jnp.stack(group_checks)) & jnp.all(jnp.isfinite(estimate))
+        if substitute is not None:
+            def refine(entries, power, voltage):
+                """Correct the (n,) step with the same initial Jacobian."""
+                injection = jnp.zeros_like(power).at[self.rows].add(entries * voltage[self.columns])
+                improved = voltage + substitute(power - injection)
+                return self._checked_solution(entries, power, improved)
+
+            return apply_row_pivots(refine, (coefficients, rhs, estimate), estimate, ~accurate)
         return apply_row_pivots(self.solve_pivoted, (coefficients, rhs), estimate, ~accurate)
 
     def prepare_repeated_rhs(self):
@@ -288,6 +343,31 @@ class SparseLU:
         """Solve a general right-hand side, expanding the pivot search when needed."""
         estimate = self.bus_schur.solve(coefficients, rhs)
         return self._checked_solution(coefficients, rhs, estimate)
+
+    @cached_property
+    def transmission_layout(self):
+        """Return the Jacobian solve, bus plan and optional dissection tree."""
+        return plan_variable_system(self)
+
+    @property
+    def transmission_solve(self):
+        """Map the (nnz,) Jacobian and (n,) load to an (n,) correction."""
+        return self.transmission_layout[0]
+
+    def fixed_response(self):
+        """Select the dense LU or sparse response for coefficients known to be fixed."""
+        n = self.dimension
+        budget = max(WORK_LIMIT, 8 * self.rows.size)
+        _, plan, tree = self.transmission_layout
+        if 0 < n <= 2 * PANEL and (plan is None or not plan.layers):
+            return True, None
+        if tree is None:
+            if plan is None or not plan.layers or not 0 < plan.core_rhs.size <= DENSE_CEILING:
+                return False, None
+            entries = sum(layer.right.size + layer.diagonal.size + layer.coupling.size for layer in plan.layers)
+            if entries > budget:
+                return False, None
+        return False, partial(prepare_first_response, plan, tree, self, budget)
 
     def solve_pivoted(self, coefficients, rhs):
         """Search every active equation for a pivot in each frontal column."""
@@ -366,3 +446,79 @@ def apply_row_pivots(solve_one, inputs, estimates, needs_pivots):
         return repair(*operands), True
 
     return repair(inputs, estimates, needs_pivots)
+
+
+def plan_variable_system(jacobian):
+    """Plan fused elimination of a varying matrix with a fixed CSR pattern.
+
+    Construct a global layout only when greedy elimination remains eligible.
+    Both the first response and the batched solves use this symbolic pass.
+    """
+    rows, columns = jacobian.rows, jacobian.columns
+    variable_buses = jacobian.variable_buses
+    n = len(variable_buses)
+    if n <= DENSE_CEILING:
+        plan = jacobian.bus_schur
+        tree, nested_dissection = None, False
+    else:
+        greedy, (tree, nested_dissection) = elimination.greedy_tree(
+            rows, columns, variable_buses, fronts=True)
+        plan = None if nested_dissection else BusSchur.from_tree(rows, columns, n, greedy)
+        jacobian._global = plan
+    # A single sparse layer can cost more than factoring the full matrix.
+    single_layer = plan is not None and len(plan.layers) == 1 and n <= 2 * PANEL
+    if not single_layer and tree is None and plan.next_layer_batch is None:
+        if all(layer.panel_batch is None and not layer.group_products for layer in plan.layers):
+            return jacobian.solve, plan, None
+
+    @lru_cache(maxsize=2)
+    def layout(batch_size):
+        """Reuse a symbolic layout for each mapped width and the unmapped trace."""
+        if single_layer and batch_size * (n**3 - plan.core_rhs.size**3) <= WORK_LIMIT:
+            slots = np.full((n, n), len(rows), np.int32)
+            slots[rows, columns] = np.arange(len(rows), dtype=np.int32)
+
+            def direct(coefficients, rhs):
+                """Solve the full (n, n) system from (nnz,) entries and one (n,) load."""
+                return solve_augmented(jnp.append(coefficients, 0.)[slots], rhs)
+
+            return direct
+
+        bus = plan
+        if bus is not None and bus.next_layer_batch is not None and batch_size >= bus.next_layer_batch:
+            bus = global_layout(rows, columns, variable_buses, batch_size=batch_size)
+        fronts = None if tree is None else FrontalSchur.from_tree(rows, columns, n, tree, batch_size, bus)
+        if fronts is None:
+            selected = bus.layout(batch_size)
+
+            def eliminate(coefficients, rhs):
+                return selected.solve(augmented_entries(coefficients, rhs))
+        else:
+            eliminate = fronts.solve
+
+        def solve_sparse(coefficients, rhs):
+            """Check the (n,) correction after restricted pivots on the sparse matrix."""
+            return jacobian._checked_solution(coefficients, rhs, eliminate(coefficients, rhs))
+
+        return solve_sparse
+
+    @jax.custom_batching.custom_vmap
+    def estimate(coefficients, rhs):
+        count = prod(rhs.shape[:-1])
+        solve = layout(count)
+        if rhs.ndim == 1:
+            return solve(coefficients, rhs)
+        answers = jax.vmap(solve)(coefficients.reshape(count, coefficients.shape[-1]),
+                                  rhs.reshape(count, rhs.shape[-1]))
+        return answers.reshape(rhs.shape)
+
+    @estimate.def_vmap
+    def estimate_batch(size, mapped, coefficients, rhs):
+        if not mapped[0]:
+            coefficients = jnp.broadcast_to(coefficients, (size, *coefficients.shape))
+        if not mapped[1]:
+            rhs = jnp.broadcast_to(rhs, (size, *rhs.shape))
+        # Re-enter the rule so nested vmaps select from the total mapped width.
+        return estimate(coefficients, rhs), True
+
+    return estimate, None if single_layer else plan, tree if nested_dissection else None

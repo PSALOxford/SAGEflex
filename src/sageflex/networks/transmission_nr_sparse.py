@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, replace
 from copy import copy
-from functools import partial
+from functools import cached_property, partial
 from typing import Tuple
 
 import jax
@@ -15,6 +15,9 @@ import scipy.sparse as sp
 from jax.custom_batching import custom_vmap
 from jax.experimental import sparse as jsparse
 
+from sageflex.networks.bus_schur import (
+    UNROLLED_ORDER, solve_initial_lu,
+)
 from sageflex.networks.implicit import (
     DEFAULT_NATIVE_ADJOINT_REGULARIZATION, DEFAULT_NATIVE_ADJOINT_TOLERANCE,
     attach_implicit_vjp, solve_krylov_adjoint,
@@ -154,55 +157,6 @@ def _solve_linear_system_jvp(
     return jnp.where(jnp.all(jnp.isfinite(dx)), dx, jnp.zeros_like(dx))
 
 
-def _polar_jacobian_entries(
-    voltage, complex_power, cosine, sine, equation_buses, variable_buses,
-    equation_is_active, variable_is_angle, same_bus, conductance_values, susceptance_values,
-):
-    """Partial derivatives of calculated bus powers with respect to angle and magnitude."""
-    active_power = jnp.real(complex_power)
-    reactive_power = jnp.imag(complex_power)
-    equation_voltage = voltage[equation_buses]
-    variable_voltage = voltage[variable_buses]
-    active_term = conductance_values * cosine + susceptance_values * sine
-    reactive_term = conductance_values * sine - susceptance_values * cosine
-
-    off_diagonal_angle = jnp.where(
-        equation_is_active,
-        equation_voltage * variable_voltage * reactive_term,
-        -equation_voltage * variable_voltage * active_term,
-    )
-    off_diagonal_voltage = jnp.where(
-        equation_is_active,
-        equation_voltage * active_term,
-        equation_voltage * reactive_term,
-    )
-    diagonal_angle = jnp.where(
-        equation_is_active,
-        -reactive_power[equation_buses]
-        - susceptance_values * equation_voltage**2,
-        active_power[equation_buses]
-        - conductance_values * equation_voltage**2,
-    )
-    diagonal_voltage = jnp.where(
-        equation_is_active,
-        active_power[equation_buses] / equation_voltage
-        + conductance_values * equation_voltage,
-        reactive_power[equation_buses] / equation_voltage
-        - susceptance_values * equation_voltage,
-    )
-    angle_derivative = jnp.where(
-        same_bus,
-        diagonal_angle,
-        off_diagonal_angle,
-    )
-    voltage_derivative = jnp.where(
-        same_bus,
-        diagonal_voltage,
-        off_diagonal_voltage,
-    )
-    return jnp.where(variable_is_angle, angle_derivative, voltage_derivative)
-
-
 def _csr_pattern(mask):
     matrix = sp.csr_matrix(mask, dtype=np.float64)
     matrix.eliminate_zeros()
@@ -271,8 +225,7 @@ class TransmissionNRSparse:
             (jnp.asarray(data, dtype=jnp.complex128), indices), shape=(self.n_buses, self.n_buses),
         )
 
-        # Native Krylov solves use the existing dense block preconditioner.
-        # Direct solvers need only sparse Y/Jacobian entries, not inverses.
+        # The Krylov preconditioner uses dense conductance and susceptance blocks.
         self.inv_b_prime = self.inv_b_double = self.G_block = None
         if self.linear_solver in ("native_gmres", "native_bicgstab"):
             ybus_dense = np.asarray(Ybus.toarray() if hasattr(Ybus, "toarray") else Ybus)
@@ -319,24 +272,20 @@ class TransmissionNRSparse:
         self.transpose_columns = None
         self.transpose_offsets = None
         self.transpose_value_indices = None
-        self.jacobian_equation_buses = None
-        self.jacobian_variable_buses = None
-        self.jacobian_equation_is_active = None
-        self.jacobian_variable_is_angle = None
-        self.jacobian_same_bus = None
-        self.jacobian_conductance = None
-        self.jacobian_susceptance = None
+        self.jacobian_terms = None
+        self.adjoint_identity = None
         self.cudss = None
         self._direct_solve_jit = None
         if self.linear_solver in DIRECT_LINEAR_SOLVERS:
             y_csr = sp.csr_matrix(Ybus, dtype=np.complex128)
             y_structure = y_csr.copy()
             y_structure.data = np.ones_like(y_structure.data, dtype=bool)
+            # Even when Y_ii is zero, local power terms enter all four Jacobian blocks.
+            y_structure.setdiag(True)
             jacobian_mask = sp.bmat([
                 [y_structure[p_idx_np][:, p_idx_np], y_structure[p_idx_np][:, q_idx_np]],
                 [y_structure[q_idx_np][:, p_idx_np], y_structure[q_idx_np][:, q_idx_np]],
             ], format="csr")
-            jacobian_mask.setdiag(True)
             (
                 jacobian_rows,
                 jacobian_columns,
@@ -360,36 +309,31 @@ class TransmissionNRSparse:
             self.transpose_rows = jnp.asarray(transpose_rows, jnp.int32)
             self.transpose_columns = jnp.asarray(transpose_columns, jnp.int32)
             self.transpose_offsets = jnp.asarray(transpose_offsets, jnp.int32)
-            self.transpose_value_indices = jnp.asarray(transpose_value_indices)
-            self.jacobian_equation_buses = jnp.asarray(equation_buses, jnp.int32)
-            self.jacobian_variable_buses = jnp.asarray(variable_buses, jnp.int32)
-            self.jacobian_equation_is_active = jnp.asarray(jacobian_rows < self.n_p)
-            self.jacobian_variable_is_angle = jnp.asarray(jacobian_columns < self.n_p)
-            self.jacobian_same_bus = jnp.asarray(equation_buses == variable_buses)
+            self.transpose_value_indices = transpose_value_indices
+            self.adjoint_identity = jnp.asarray(transpose_rows == transpose_columns, self.real_dtype)
+            # The real part gives P. Multiplication by -j selects Q.
+            # An angle derivative also contributes -j on the conjugate side.
+            reactive = jacobian_rows >= self.n_p
+            angle = jacobian_columns < self.n_p
             admittance = np.asarray(y_csr[equation_buses, variable_buses]).ravel()
-            self.jacobian_conductance = jnp.asarray(admittance.real, self.real_dtype)
-            self.jacobian_susceptance = jnp.asarray(admittance.imag, self.real_dtype)
+            rotation = np.where(reactive, -1j, 1.) * np.where(angle, -1j, 1.)
+            # Entries between different buses have no local power term.
+            offset = self.n_buses * (reactive.astype(np.int32) + 2 * (~angle))
+            local = np.where(equation_buses == variable_buses, equation_buses + offset, 4 * self.n_buses)
+            self.jacobian_terms = (equation_buses, variable_buses, angle, rotation * admittance.conj(),
+                                   local.astype(np.int32))
         if self.linear_solver == "native_lu":
-            self.native_lu = SparseLU.from_pattern(
-                jacobian_rows, jacobian_columns, reduced_bus_order,
-            )
-            if np.array_equal(jacobian_rows, transpose_rows) and np.array_equal(jacobian_columns, transpose_columns):
-                self.transpose_lu = self.native_lu
-            else:
-                self.transpose_lu = SparseLU.from_pattern(
-                    transpose_rows, transpose_columns, reduced_bus_order,
-                )
-            self._solve_jacobian = self.native_lu.solve
-            self._solve_transposed_jacobian = self.transpose_lu.solve
+            self.native_lu, self.transpose_lu = SparseLU.pair(
+                jacobian_rows, jacobian_columns, transpose_rows, transpose_columns, reduced_bus_order)
+            self._solve_jacobian = self.native_lu.transmission_solve
+            self._solve_transposed_jacobian = self.transpose_lu.transmission_solve
         elif self.linear_solver == "sparsax_klu":
             klu_solve = load_sparsax().lu_solve
             self._solve_jacobian = partial(klu_solve, self.jacobian_rows, self.jacobian_columns)
             self._solve_transposed_jacobian = partial(klu_solve, self.transpose_rows, self.transpose_columns)
         elif self.linear_solver == "spineax_cudss":
             initial_values = self.direct_identity
-            initial_transpose_values = initial_values[
-                self.transpose_value_indices
-            ]
+            initial_transpose_values = self.adjoint_identity
             cudss = load_spineax_cudss()
             forward_factor = cudss.factorize(
                 cudss.analyze(
@@ -612,14 +556,27 @@ class TransmissionNRSparse:
             self.cudss.release(factor)
         return replica
 
-    def _jacobian_at(self, magnitude, phasor, power):
-        rows, columns = self.jacobian_equation_buses, self.jacobian_variable_buses
-        relative_phasor = phasor[rows] * jnp.conj(phasor[columns])
-        return _polar_jacobian_entries(
-            magnitude, power, relative_phasor.real, relative_phasor.imag, rows, columns,
-            self.jacobian_equation_is_active, self.jacobian_variable_is_angle, self.jacobian_same_bus,
-            self.jacobian_conductance, self.jacobian_susceptance,
-        )
+    def _jacobian_at(self, magnitude, phasor, power, *, adjoint=False):
+        """Assemble the polar Jacobian in CSR order (nnz,).
+
+        Magnitude, unit phasor and complex power have shape (n_buses,).
+        In S = V * conj(Y @ V), the network term differentiates conj(V).
+        The local term differentiates V at the equation bus.
+        """
+        # Reorder only the static terms when JAX traces the adjoint solve.
+        # The derivative still uses the original equation and variable buses.
+        terms = self.jacobian_terms
+        if adjoint:
+            terms = tuple(term[self.transpose_value_indices] for term in terms)
+        rows, columns, angle, admittance, local_index = map(jnp.asarray, terms)
+        phase = phasor[rows] * jnp.conj(phasor[columns])
+        relative = jnp.where(rows == columns, 1., phase)
+        scale = magnitude[rows] * jnp.where(angle, magnitude[columns], 1.)
+        network = scale * (admittance * relative).real
+        # At the same bus the angle derivative adds j S, and magnitude adds S / |V|.
+        local = jnp.concatenate((-power.imag, power.real, power.real / magnitude,
+                                 power.imag / magnitude, jnp.zeros(1, magnitude.dtype)))
+        return network + local[local_index]
 
     def _direct_jacobian_values(self, x_free):
         return self._jacobian_at(*_polar_operating_point(x_free, *self._model_context))
@@ -631,8 +588,8 @@ class TransmissionNRSparse:
         # A failed member still needs a finite matrix in a batched factorization.
         converged = solver_context
         safe_root = jnp.where(converged, root, self.x_free_init)
-        coefficients = jnp.where(converged, self._direct_jacobian_values(safe_root), self.direct_identity)
-        transpose = coefficients[self.transpose_value_indices]
+        point = _polar_operating_point(safe_root, *self._model_context)
+        transpose = jnp.where(converged, self._jacobian_at(*point, adjoint=True), self.adjoint_identity)
         return self._solve_transposed_jacobian(transpose, output_cotangent)
 
     def _attach_root_gradient(self, root, p, q, converged, solver_context, diagnostic=None):
@@ -711,6 +668,10 @@ class TransmissionNRSparse:
 
     def _newton(self, initial_x, p, q, max_iterations, damping, tolerance, factor=()):
         """Apply damped Newton updates until each grid converges or reaches its budget."""
+        start = self._fixed_start if initial_x is None else None
+        if initial_x is None:
+            initial_x = self.x_free_init
+
         def evaluate(x):
             return _polar_operating_point(x, *self._model_context)
         operating_point = jax.vmap(evaluate) if initial_x.ndim == 2 else evaluate
@@ -731,11 +692,27 @@ class TransmissionNRSparse:
             point = equations(x)
             return count + active.astype(jnp.int32), x, jnp.max(jnp.abs(point[0]), axis=-1), point, factor
 
-        point = equations(initial_x)
-        residual = jnp.max(jnp.abs(point[0]), axis=-1)
+        if start is not None:
+            power, coefficients, substitute = start
+            mismatch = _power_mismatch(power, p, q, self.p_idx, self.q_idx)
+            start_residual = jnp.max(jnp.abs(mismatch))
+            active = is_active(0, start_residual)
+            rhs = jnp.where(active, mismatch, 0.)
+            estimate = jnp.where(active, substitute(rhs), 0.)
+            dx = estimate
+            if coefficients is not None:
+                dx = self.native_lu._checked_solution(coefficients, rhs, estimate, substitute)
+            initial_x = jnp.where(active, self.x_free_init - damping * dx, self.x_free_init)
+            point = equations(initial_x)
+            residual = jnp.where(active, jnp.max(jnp.abs(point[0])), start_residual)
+            count = active.astype(jnp.int32)
+        else:
+            point = equations(initial_x)
+            residual = jnp.max(jnp.abs(point[0]), axis=-1)
+            count = jnp.zeros(residual.shape, jnp.int32)
         iterations, x, residual, _, factor = jax.lax.while_loop(
             lambda carry: jnp.any(is_active(carry[0], carry[2])), advance,
-            (jnp.zeros(residual.shape, jnp.int32), initial_x, residual, point, factor),
+            (count, initial_x, residual, point, factor),
         )
         return x, residual, iterations, factor
 
@@ -750,9 +727,59 @@ class TransmissionNRSparse:
         x_free = self._attach_root_gradient(x_free, p_inj, q_inj, converged, solver_context, adjoint_diagnostic)
         return x_free, residual, iterations
 
-    def _initial_coordinates(self, initial_voltage_pu, initial_angle_rad):
+    @cached_property
+    def _fixed_start(self):
+        """Reuse the Jacobian at the default voltage for different injections.
+
+        Store the initial powers (buses,), optional sparse entries (nnz,)
+        and the solve (n,) -> (n,). Supplied starts bypass this property.
+        """
+        if self.linear_solver != "native_lu":
+            return None
+        n = self.native_lu.dimension
+        dense, prepare = self.native_lu.fixed_response()
+        if not dense and prepare is None:
+            return None
+
+        def initial_jacobian(x):
+            """Return bus powers and a dense solve or (nnz,) Jacobian entries at x (n,)."""
+            point = _polar_operating_point(x, *self._model_context)
+            coefficients = self._jacobian_at(*point)
+            if dense:
+                jacobian = jnp.zeros((n, n), coefficients.dtype)
+                jacobian = jacobian.at[self.native_lu.rows, self.native_lu.columns].set(coefficients)
+                if n <= UNROLLED_ORDER:
+                    factors, _, permutation = jax.lax.linalg.lu(jacobian)
+                    return point[-1], jax.tree_util.Partial(solve_initial_lu, factors, permutation)
+                lu = jax.scipy.linalg.lu_factor(jacobian)
+                return point[-1], jax.tree_util.Partial(jax.scipy.linalg.lu_solve, lu)
+            return point[-1], coefficients
+
+        def at_case_start(operation, vector):
+            """Evaluate a fixed map on the (n,) voltage or (nnz,) entries once.
+
+            The first call can occur inside jit or vmap. Compile the setup
+            separately so the outer trace never stores a tracer in the
+            solver. Eager execution uses the same equations.
+            """
+            if jax.config.jax_disable_jit:
+                with jax.ensure_compile_time_eval():
+                    return operation(vector)
+            return jax.jit(operation).lower(vector).compile()(vector)
+
+        power, first = at_case_start(initial_jacobian, self.x_free_init)
+        if dense:
+            return power, None, first
+        substitute = at_case_start(prepare, first)
+        if substitute is None:
+            return None
+        return power, first, substitute
+
+    def _initial_coordinates(self, initial_voltage_pu, initial_angle_rad, max_iterations):
         """Take only free angles and PQ magnitudes from the voltage guess."""
         if initial_voltage_pu is None and initial_angle_rad is None:
+            if max_iterations > 0 and self._fixed_start is not None:
+                return None
             return self.x_free_init
         voltage = self.V_mag_base if initial_voltage_pu is None else jnp.asarray(initial_voltage_pu, self.real_dtype)
         angle = self.Theta_base if initial_angle_rad is None else jnp.asarray(initial_angle_rad, self.real_dtype)
@@ -777,7 +804,7 @@ class TransmissionNRSparse:
             damping = self.newton_damping
         p_inj = jnp.asarray(p_inj, dtype=self.real_dtype)
         q_inj = jnp.asarray(q_inj, dtype=self.real_dtype)
-        initial_x = self._initial_coordinates(initial_voltage_pu, initial_angle_rad)
+        initial_x = self._initial_coordinates(initial_voltage_pu, initial_angle_rad, max_iterations)
         return self._solve_from_coordinates(
             p_inj, q_inj, initial_x, solver_state, int(max_iterations), float(damping),
             float(convergence_tolerance), adjoint_diagnostic,
@@ -863,9 +890,11 @@ class TransmissionNRSparse:
         """Solve a batch using the checked implicit derivative."""
         p = jnp.asarray(P_inj_batch, self.real_dtype)
         q = jnp.asarray(Q_inj_batch, self.real_dtype)
-        initial_x = self._initial_coordinates(initial_voltage_pu, initial_angle_rad)
+        initial_x = self._initial_coordinates(initial_voltage_pu, initial_angle_rad, max_iterations)
         states = jax.tree.map(lambda x: jnp.broadcast_to(x, (p.shape[0],) + x.shape), self.initial_state())
-        members = (p, q, jnp.broadcast_to(initial_x, (p.shape[0], self.x_free_init.size)), states)
+        if initial_x is not None:
+            initial_x = jnp.broadcast_to(initial_x, (p.shape[0], self.x_free_init.size))
+        members = (p, q, initial_x, states)
         return self._solve_batch(
             members, max_iterations=int(max_iterations), use_vmap=use_vmap,
             damping=float(self.newton_damping if damping is None else damping),
