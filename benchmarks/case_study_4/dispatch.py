@@ -170,4 +170,6 @@ def plot_dispatch(arrays, metrics, output):
         ncol=3,
         frameon=False,
     )
+    if output is None:
+        return fig
     save_plot(fig, output, "arc_dispatch_days_08_17_25")

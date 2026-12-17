@@ -1,4 +1,6 @@
-"""Named large networks from the common forward measurements; no second experiment."""
+"""Large networks and paper statistics from the same timing records."""
+
+from statistics import geometric_mean
 
 NETWORKS = (
     ("ieee8500", "IEEE8500 ×1", "IEEE8500 $\\times1$", "OpenDSS"),
@@ -8,7 +10,60 @@ NETWORKS = (
     ("GBnetwork", "GBnetwork", "GBnetwork", "pandapower"),
     ("case2869pegase", "PEGASE2869", "PEGASE2869", "pandapower"),
     ("case9241pegase", "PEGASE9241", "PEGASE9241", "pandapower"),
+    ("ACTIVSg25k", "ACTIVSg25k", "ACTIVSg25k", "pandapower"),
+    ("ACTIVSg70k", "ACTIVSg70k", "ACTIVSg70k", "pandapower"),
 )
+
+
+def paper_statistics(forward, gradients):
+    """Compute speedups and gradient overheads before rounding table entries."""
+    summary = {}
+    joint = {
+        (r["case"], r["batch"]): r["median_ms"]
+        for r in gradients["timings"]
+        if r["method"] == "native_gpu" and r["accepted"] == r["batch"]
+    }
+    for kind in ("transmission", "distribution"):
+        for batch in (1, 100):
+            times = {}
+            for row in forward["rows"]:
+                if row["kind"] == kind and row["batch_size"] == batch and row["speedup"]:
+                    times.setdefault(row["network"], {})[row["option"]] = row["seconds"]
+            native = "native_direct_gpu"
+            entries = {name: t for name, t in times.items() if native in t}
+            if not entries:
+                continue
+            reference = "reference_1" if batch == 1 else "reference_100"
+            methods = [reference, "cudss_gpu"]
+            if kind == "transmission":
+                methods += ["sim-cudss", "sim-own_lu"]
+            comparisons = {}
+            for method in methods:
+                ratios = {
+                    name: t[method] / t[native] for name, t in entries.items() if method in t
+                }
+                if not ratios:
+                    continue
+                comparisons[method] = dict(
+                    speedups=ratios,
+                    geometric_mean=geometric_mean(ratios.values()),
+                    wins=sum(r > 1 for r in ratios.values()),
+                    count=len(ratios),
+                )
+            overhead = {
+                name: 100 * (joint[name, batch] / (1000 * t[native]) - 1)
+                for name, t in entries.items() if (name, batch) in joint
+            }
+            summary[f"{kind}-b{batch}"] = dict(
+                comparisons=comparisons, gradient_overhead_percent=overhead,
+                max_gradient_overhead_percent=max(overhead.values(), default=None),
+            )
+    errors = [
+        row["max_external_fd_error"] for row in gradients["timings"]
+        if row["max_external_fd_error"] is not None
+    ]
+    summary["max_normalised_fd_difference"] = max(errors, default=None)
+    return summary
 
 
 def plot_large_networks(document, output):
@@ -71,9 +126,7 @@ def plot_large_networks(document, output):
                         option in ("cudss_gpu", "native_direct_gpu")
                         and row["speedup"] is not None
                     ):
-                        ratio = f'{row["speedup"]:.2f}×' + (
-                            "*" if row["cpu_model_unrecorded"] else ""
-                        )
+                        ratio = f'{row["speedup"]:.2f}×'
                         height = time_per_instance_ms * 1.45
                         if (
                             option == "native_direct_gpu"

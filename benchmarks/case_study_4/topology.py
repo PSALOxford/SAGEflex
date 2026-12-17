@@ -14,7 +14,7 @@ from matplotlib.patches import Rectangle, ConnectionPatch
 from sageflex.viz_tools.grid import _build_feeder_layout
 
 
-def plot_topology(fleet_path, output):
+def plot_topology(fleet_path, output, *, width_inches=3.25):
     from benchmarks.paper_style import STYLE
 
     root = Path(__file__).resolve().parents[2]
@@ -71,17 +71,20 @@ def plot_topology(fleet_path, output):
     hv_neighbours = hv_neighbours[(hv_neighbours != hv) & (hv_neighbours != 0)]
     colors = ("#0077cc", "#00a832", "#ed1740")
     plt.rcParams.update(STYLE)
-    fig = plt.figure(figsize=(5.5, 7.2), facecolor="white")
-    ax = fig.add_axes([0.01, 0.33, 0.98, 0.60])
-    detail = fig.add_axes([0.25, 0.015, 0.50, 0.30])
-    shared = np.array([0.95, 0.1])
-    source = shared + np.array([0, 0.45])
-    layouts = [(np.zeros(2), 1.5, 0.0)]
+    fig = plt.figure(figsize=(width_inches, width_inches * 0.65), facecolor="white")
+    ax = fig.add_axes([0, 0, 0.555, 0.855])
+    detail = fig.add_axes([0.606, 0.12, 0.39, 0.60])
+    shared = np.array([-0.1, 0.95])
+    source = shared + np.array([-0.70, 0])
+    layouts = [(np.zeros(2), 1.5, np.pi / 2)]
+    # Rotate the entire drawing so the same outer network faces the inset.
     for ring, (count, radius) in enumerate(
         zip([8, 17, 25, 32, 37], [1.9, 3.6, 5.3, 7.0, 8.7])
     ):
         for angle in (
-            np.linspace(0, 2 * np.pi, count, endpoint=False) + (ring % 2) * 0.09
+            np.linspace(0, 2 * np.pi, count, endpoint=False)
+            + (ring % 2) * 0.09
+            + np.pi / 2
         ):
             layouts.append(
                 (
@@ -91,7 +94,7 @@ def plot_topology(fleet_path, output):
                 )
             )
     layouts = layouts[:feeder_count]
-    zoom_index = min(range(len(layouts)), key=lambda index: layouts[index][0][1])
+    zoom_index = max(range(len(layouts)), key=lambda index: layouts[index][0][0])
     connections = []
     for index, (offset, scale, angle) in enumerate(layouts):
         local_layout = _build_feeder_layout(
@@ -118,7 +121,7 @@ def plot_topology(fleet_path, output):
             LineCollection(
                 b[private_pairs],
                 colors="#414b56",
-                linewidths=0.065,
+                linewidths=0.035,
                 alpha=1.0,
                 zorder=2,
                 rasterized=True,
@@ -129,7 +132,7 @@ def plot_topology(fleet_path, output):
                 selected = (types == label) & (phase == p)
                 ax.scatter(
                     *d[selected].T,
-                    s=0.135,
+                    s=0.024,
                     marker=marker,
                     c=color,
                     linewidths=0,
@@ -139,47 +142,27 @@ def plot_topology(fleet_path, output):
                 )
     ax.add_collection(
         LineCollection(
-            connections, colors="#64717e", linewidths=0.09, alpha=0.6, zorder=0
+            connections, colors="#64717e", linewidths=0.12, alpha=0.6, zorder=0
         )
     )
     ax.plot(*np.stack([source, shared]).T, c="#404b56", lw=0.5, zorder=4)
     ax.scatter(
         *source,
         marker="*",
-        s=20,
+        s=13,
         facecolor="white",
         edgecolor="#233449",
         linewidths=0.6,
         zorder=5,
     )
-    ax.scatter(*shared, s=5, c="#233449", zorder=5)
-    ax.annotate(
-        "Slack source",
-        source,
-        xytext=(9, 12),
-        textcoords="offset points",
-        fontsize=7,
-        bbox=dict(facecolor="white", edgecolor="none", pad=0.5, alpha=0.9),
-        arrowprops=dict(arrowstyle="-", lw=0.4, color="#233449"),
-        zorder=6,
-    )
-    ax.annotate(
-        "Shared HV",
-        shared,
-        xytext=(9, -12),
-        textcoords="offset points",
-        fontsize=7,
-        bbox=dict(facecolor="white", edgecolor="none", pad=0.5, alpha=0.9),
-        arrowprops=dict(arrowstyle="-", lw=0.4, color="#233449"),
-        zorder=6,
-    )
+    ax.scatter(*shared, s=4, c="#233449", zorder=5)
     ax.add_patch(
         Rectangle(
             zoom_min,
             *(zoom_max - zoom_min),
             fill=False,
             edgecolor="#64717e",
-            lw=0.6,
+            lw=0.45,
             zorder=7,
         )
     )
@@ -187,8 +170,8 @@ def plot_topology(fleet_path, output):
     detail.add_collection(
         LineCollection(
             zoom_bus[detail_pairs],
-            colors="#737d88",
-            linewidths=0.18,
+            colors="#606b77",
+            linewidths=0.17,
             zorder=1,
             rasterized=True,
         )
@@ -208,7 +191,7 @@ def plot_topology(fleet_path, output):
             selected = (types == label) & (phase == p)
             detail.scatter(
                 *zoom_devices[selected].T,
-                s=0.65,
+                s=0.48,
                 marker=marker,
                 c=color,
                 linewidths=0,
@@ -218,14 +201,12 @@ def plot_topology(fleet_path, output):
     detail.autoscale()
     detail.set_aspect("equal")
     detail.axis("off")
-    window_bottom, window_top = detail.get_ylim()
+    left, right = detail.get_xlim()
     for neighbour in hv_neighbours:
         x, y = zoom_bus[neighbour]
-        detail.plot([x, x], [y, window_top], color="#404b56", lw=0.5, zorder=4)
-    detail.text(
-        x - 0.015, window_top - 0.015, "To shared HV", ha="right", va="top", fontsize=7
-    )
-    detail.set_ylim(window_bottom, window_top)
+        detail.plot([left, x], [y, y], color="#404b56", lw=0.5, zorder=4)
+    detail.set_xlim(left, right)
+    detail.text(0.0, 1.04, "To shared HV", transform=detail.transAxes, fontsize=7.6, va="bottom")
     detail.add_patch(
         Rectangle(
             (0, 0),
@@ -234,19 +215,19 @@ def plot_topology(fleet_path, output):
             transform=detail.transAxes,
             fill=False,
             edgecolor="#64717e",
-            lw=0.6,
+            lw=0.45,
             clip_on=False,
         )
     )
-    for x, corner in ((zoom_min[0], 0), (zoom_max[0], 1)):
+    for y, corner in ((zoom_min[1], 0), (zoom_max[1], 1)):
         fig.add_artist(
             ConnectionPatch(
-                xyA=(x, zoom_min[1]),
+                xyA=(zoom_max[0], y),
                 coordsA=ax.transData,
-                xyB=(corner, 1),
+                xyB=(0, corner),
                 coordsB=detail.transAxes,
                 color="#64717e",
-                lw=0.6,
+                lw=0.45,
                 zorder=0,
             )
         )
@@ -259,9 +240,15 @@ def plot_topology(fleet_path, output):
         for t, m in [("Battery", "o"), ("Heat pump", "s"), ("Generator", "^")]
     ]
     handles = [handles[i] for i in (0, 3, 1, 4, 2, 5)]
+    handles.extend([
+        Line2D([], [], color="#233449", marker="*", ls="", markerfacecolor="white",
+               label="Slack source", markersize=6),
+        Line2D([], [], color="#233449", marker="o", ls="", label="Shared HV", markersize=4),
+    ])
     fig.legend(
         handles=handles,
-        ncol=3,
+        ncol=4, fontsize=7.6, handlelength=1, handletextpad=0.35,
+        columnspacing=0.9, labelspacing=0.14, borderaxespad=0, borderpad=0.1,
         loc="upper center",
         bbox_to_anchor=(0.5, 0.995),
         frameon=False,
@@ -271,6 +258,9 @@ def plot_topology(fleet_path, output):
     ax.axis("off")
     for extension in ("png", "pdf"):
         fig.savefig(
-            output / f"ieee8500_{feeder_count}_concentric.{extension}", dpi=600, facecolor="white"
+            output / f"ieee8500_{feeder_count}_concentric.{extension}",
+            dpi=900 if extension == "pdf" else 360,
+            facecolor="white",
         )
+    plt.close(fig)
     return output

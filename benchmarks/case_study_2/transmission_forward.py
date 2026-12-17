@@ -4,13 +4,15 @@ from functools import partial
 import numpy as np
 
 
-def solve_transmission(power, solver_state, *, network, max_iterations, tolerance):
+def solve_transmission(power, solver_state, *, network, max_iterations, tolerance, start=(None, None)):
     import jax.numpy as jnp
 
     return network.solve_pf(
         jnp.real(power),
         jnp.imag(power),
         solver_state=solver_state,
+        initial_voltage_pu=start[0],
+        initial_angle_rad=start[1],
         max_iterations=max_iterations,
         convergence_tolerance=tolerance,
     )
@@ -20,6 +22,10 @@ def transmission_case(args, rng):
     import pandapower.networks as cases
     from sageflex.networks import TransmissionNetwork
 
+    if args.case in ("ACTIVSg25k", "ACTIVSg70k"):
+        from benchmarks.case_study_2.activsg import activsg_case
+
+        return activsg_case(args, rng)
     source = getattr(cases, args.case)()
     network = TransmissionNetwork.from_pandapower(
         source,
@@ -96,7 +102,6 @@ class PandapowerBatchReference:
     def __init__(self, setup):
         from pandapower.pypower.makeSbus import makeSbus
 
-        self.network = setup["network"]
         self.run_options = dict(
             algorithm="nr",
             init="flat",
@@ -109,6 +114,23 @@ class PandapowerBatchReference:
             max_iteration=setup["max_iterations"],
             tolerance_mva=setup["tolerance_mva"],
         )
+        if setup["mode"] == "matpower":
+            import pandapower as pp
+            from benchmarks.case_study_2.activsg import pandapower_model
+
+            # Initialise the same Newton options as runpp without converting the large grid.
+            seed = pp.networks.case9()
+            pp.runpp(seed, **self.run_options)
+            self.options = dict(seed._options)
+            self.ybus, self.ref, self.pv, self.pq, matrices = pandapower_model(setup)
+            self.ppci = {**seed._ppc, **matrices}
+            self.nominal_power = setup["nominal_power"]
+            self.voltage_initial = setup["initial"]
+            self.load_rows = setup["load_rows"]
+            self.voltage_rows = np.arange(setup["num_solve_buses"])
+            return
+
+        self.network = setup["network"]
         self.solve_public()
         self.options = dict(self.network._options)
         # Do not combine runpp branch rows with a later to_ppc bus ordering.
@@ -122,6 +144,12 @@ class PandapowerBatchReference:
             self.ppci["gen"],
         )
         self.ref, self.pv, self.pq = internal["ref"], internal["pv"], internal["pq"]
+        lookup = self.network._pd2ppc_lookups["bus"]
+        self.load_rows = lookup[self.network.load.bus.to_numpy()[setup["active_loads"]]]
+        solve_lookup = setup["solve_bus_lookup"]
+        active = (solve_lookup >= 0) & (solve_lookup < setup["num_solve_buses"])
+        self.voltage_rows = np.empty(setup["num_solve_buses"], dtype=int)
+        self.voltage_rows[solve_lookup[active]] = lookup[active]
         self.voltage_initial = np.ones(len(self.ppci["bus"]), dtype=np.complex128)
         controlled = np.r_[self.ref, self.pv]
         self.voltage_initial[controlled] = self.ppci["bus"][controlled, 7]

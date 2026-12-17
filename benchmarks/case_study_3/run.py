@@ -31,6 +31,12 @@ from sageflex.envs.trans_distnet_env import EnvironmentParameters as CoupledPara
 ENVIRONMENTS = ("hems", "distnet", "coupled")
 METHODS = ("ippo", "mappo", "qmix", "gradma", "gradmap")
 LEARNING_RATES = (1e-4, 5e-4)
+# Rates used for the published 100-environment comparison, in method order.
+PAPER_RATES = {
+    "hems": dict(ippo=5e-4, mappo=1e-4, qmix=5e-4, gradmap=5e-4),
+    "distnet": dict(ippo=5e-4, mappo=5e-4, qmix=5e-4, gradmap=5e-4),
+    "coupled": dict(ippo=1e-4, mappo=5e-4, qmix=5e-4, gradmap=5e-4),
+}
 
 
 def mixed_fleet(agents):
@@ -280,6 +286,8 @@ def main():
     )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--tuning", type=Path)
+    parser.add_argument("--paper-rates", action="store_true",
+                        help="Run the four paper methods at their published learning rates.")
     parser.add_argument(
         "--learning-rate", type=float,
         help="Use a fixed formal learning rate instead of a tuning selection.",
@@ -295,6 +303,8 @@ def main():
     parser.add_argument("--updates", type=int, default=300)
     parser.add_argument("--tuning-updates", type=int, default=100)
     args = parser.parse_args()
+    if args.paper_rates and args.phase != "formal":
+        parser.error("--paper-rates requires --phase formal")
     if args.phase == "all":
         for phase in ("tune", "formal", "surrogate"):
             command = [
@@ -371,6 +381,14 @@ def main():
                 args.environments, args.methods, LEARNING_RATES
             )
         ]
+    elif args.paper_rates:
+        args.methods = tuple(PAPER_RATES["hems"])
+        trials = [
+            (environment, method, seed, PAPER_RATES[environment][method])
+            for environment, method, seed in itertools.product(
+                args.environments, args.methods, (42, 43, 44)
+            )
+        ]
     elif args.learning_rate is not None:
         trials = [
             (environment, method, seed, args.learning_rate)
@@ -408,7 +426,9 @@ def main():
         test_days=31,
         validation_selection="Maximize mean validation penalized return; retain earlier checkpoint on ties.",
         learning_rate_selection=(
-            f"Fixed rate {args.learning_rate}; no new rate search."
+            "Published rates from records/formal_raw.csv."
+            if args.phase == "formal" and args.paper_rates
+            else f"Fixed rate {args.learning_rate}; no new rate search."
             if args.phase == "formal" and args.learning_rate is not None
             else "Maximize selected validation return; choose1e-4 on ties."
         ),
@@ -421,13 +441,13 @@ def main():
     (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     environment_variables = os.environ | dict(
         CUDA_VISIBLE_DEVICES=str(args.gpu),
-        PYTHONPATH=".:src",
+        PYTHONPATH=os.pathsep.join((".", "src", os.environ.get("PYTHONPATH", ""))),
         JAX_PLATFORMS="cuda",
         XLA_PYTHON_CLIENT_PREALLOCATE="false",
         OMP_NUM_THREADS="1",
         OPENBLAS_NUM_THREADS="1",
         SPARSAX_NUM_THREADS="1",
-        XDG_CACHE_HOME="/tmp/sageflex-cs3-pilot-cache",
+        XDG_CACHE_HOME=str(args.output.resolve() / "cache"),
     )
     completed = []
     for environment, method, seed, rate in trials:

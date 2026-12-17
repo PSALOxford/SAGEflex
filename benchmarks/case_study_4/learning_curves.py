@@ -54,6 +54,8 @@ def plot_learning(arrays, output):
     axes[1, 0].set_ylabel("Mean voltage\nviolation (pu)")
     axes[2, 0].set_ylabel("End-state violation\n(normalized)")
     axes[2, 1].legend(frameon=False)
+    if output is None:
+        return fig
     save_plot(fig, output, "arc_gradmap_training")
 
 
