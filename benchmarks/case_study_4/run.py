@@ -13,7 +13,7 @@ import numpy as np
 import sageflex
 from benchmarks.case_study_4.config import fleet_sample_arrays
 
-PAPER_RECORDS = Path(__file__).parent / "published/isambard-20261128-repeat"
+PAPER_RECORDS = Path(__file__).parent / "published/isambard-20261216"
 FLEET_RECORD = Path(__file__).parent / "published/training/fleet-sampling.npz"
 
 
@@ -26,16 +26,14 @@ def plot_paper(output, records=PAPER_RECORDS, fleet=FLEET_RECORD):
     )
 
     output.mkdir(parents=True, exist_ok=True)
-    with np.load(records / "paper_data.npz") as arrays:
-        metrics = json.loads((records / "paper_metrics.json").read_text())
+    metrics = json.loads((records / "evaluation/paper_metrics.json").read_text())
+    with np.load(records / "training.npz") as arrays:
         learning_curves.plot_learning(arrays, output)
+    with np.load(records / "evaluation/paper_data.npz") as arrays:
         dispatch.plot_dispatch(arrays, metrics, output)
-    failures = {method: 0 for method in ("Naive", "GradMAP")}
-    for path in sorted((records / "normalized-test31").glob("day-*/result.json")):
-        day = json.loads(path.read_text())
-        for method in failures:
-            failures[method] += day["methods"][method]["network_failures"]
-    held_out_metrics.write_table(metrics["test_scores"], failures, output)
+    held_out_metrics.write_table(
+        metrics["test_scores"], metrics["network_failures"], output
+    )
     topology.plot_topology(fleet, output)
 
 
@@ -59,24 +57,11 @@ if __name__ == "__main__":
             if args.run is None:
                 plot_paper(args.output)
             else:
-                from benchmarks.case_study_4.learning_curves import (
-                    learning_arrays,
-                    plot_learning,
-                )
-                from benchmarks.case_study_4.dispatch import plot_dispatch
-                from benchmarks.case_study_4.topology import plot_topology
+                from benchmarks.case_study_4.learning_curves import learning_arrays
 
-                figures = args.output / "figures"
-                figures.mkdir(exist_ok=True)
                 arrays = learning_arrays(args.run, args.output / "baseline")
                 np.savez_compressed(args.output / "training.npz", **arrays)
-                plot_learning(arrays, figures)
-                with np.load(args.output / "evaluation/paper_data.npz") as dispatch:
-                    metrics = json.loads(
-                        (args.output / "evaluation/paper_metrics.json").read_text()
-                    )
-                    plot_dispatch(dispatch, metrics, figures)
-                plot_topology(args.output / "fleet-sampling.npz", figures)
+                plot_paper(args.output / "figures", args.output, args.output / "fleet-sampling.npz")
         elif stage == "train":
             config_path = args.config or args.output / "config.py"
             if args.resume is None and args.config is None:
