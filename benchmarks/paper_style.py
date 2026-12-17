@@ -46,3 +46,41 @@ def save_figure(figure, output, name):
                 bbox_inches="tight",
                 pad_inches=0.025,
             )
+
+
+def single_column(figure, height_pt):
+    """Set the final ICML column size and use physical points for all labels."""
+    from matplotlib.text import Text
+
+    figure.set_layout_engine("none")
+    figure.set_size_inches(3.25, height_pt / 72)
+    for axis in figure.axes:
+        axis.tick_params(which="major", labelsize=7.6, length=2, pad=1.5, width=0.5)
+        axis.tick_params(which="minor", length=1, width=0.4)
+        for spine in axis.spines.values():
+            spine.set_linewidth(0.55)
+        axis.xaxis.labelpad = axis.yaxis.labelpad = 1
+    for label in figure.findobj(Text):
+        label.set_fontsize(7.6)
+
+
+def place_panel(axis, left, top, width, height):
+    """Position a panel in points measured from the top left of the figure."""
+    w, h = axis.figure.get_size_inches() * 72
+    axis.set_position([left / w, 1 - (top + height) / h, width / w, height / h])
+
+
+def save_column(figure, output, name):
+    """Keep the canvas width fixed so LaTeX preserves the label size."""
+    output.mkdir(exist_ok=True, parents=True)
+    for extension in ("pdf", "png"):
+        figure.savefig(output / f"{name}.{extension}", dpi=360, bbox_inches=None)
+    plt.close(figure)
+
+
+def compact_ticks(value, position):
+    if value >= 1e6:
+        return f"{value / 1e6:g}M"
+    if value >= 1e3:
+        return f"{value / 1e3:g}k"
+    return f"{value:g}"

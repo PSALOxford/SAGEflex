@@ -405,7 +405,7 @@ def target_headroom(environment, traces):
 
 
 @plt.rc_context()
-def plot_dispatch(output):
+def plot_dispatch(output, *, save_figure=True):
     from benchmarks.paper_style import STYLE
 
     plt.rcParams.update(STYLE)
@@ -620,7 +620,9 @@ def plot_dispatch(output):
         ["With grid penalty", "Without grid penalty"],
         loc="center", ncols=2, frameon=False,
     )
-    save(fig, output, "dispatch")
+    if save_figure:
+        save(fig, output, "dispatch")
+    return fig
 
 
 def screen_step(command, profiles, *, env, key, initial, coupled):
