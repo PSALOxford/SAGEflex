@@ -6,9 +6,7 @@ html_theme.sidebar_secondary.remove: true
 
 ::::{container} sf-intro
 SAGEflex combines multi-agent learning with
-[differentiable sparse AC power flow in native JAX](concepts/sparse-power-flow.md).
-Train controllers for batteries, heat pumps and generators, or solve a
-network on its own.
+[differentiable sparse AC power flow in native JAX](concepts/sparse-power-flow.md), supporting large-scale learning-based power grid solution on different hardware platforms, including CPU, NVIDIA/AMD GPU, TPU, etc.
 
 :::{container} sf-actions
 [Quickstart](quickstart.md)
@@ -28,7 +26,7 @@ network on its own.
 
 ::::{container} sf-example
 :::{container} sf-instructions
-The solver uses native JAX for both voltages and gradients.
+The solver uses native JAX for both AC power flow and its gradients through implicit differentiation.
 It has no dependency on CUDA or cuDSS. You can target CPUs,
 AMD and NVIDIA GPUs, and TPUs through [JAX backends](installation.md#choose-a-backend).
 
