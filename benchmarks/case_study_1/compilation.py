@@ -27,7 +27,11 @@ from flax import serialization
 import numpy as np
 from sageflex import build_experiment
 from sageflex.algorithms.ippo import IPPO, IPPOLearner, TrainingConfig
-from sageflex.envs import HEMS, DistNetEnv
+from sageflex.envs import HEMS, DistNetEnv, TransDistNetEnv
+from sageflex.envs.trans_distnet_env import (
+    DistributionFeeder,
+    EnvironmentParameters as CoupledParameters,
+)
 from sageflex.envs.distnet_env import EnvironmentParameters
 import csv
 from datetime import datetime, timezone
@@ -663,6 +667,34 @@ class BenchmarkDistNetEnv(DistNetEnv):
         )
 
 
+class BenchmarkTransDistNetEnv(TransDistNetEnv):
+    """Flag a failed solve at either voltage level in the timing diagnostics."""
+
+    def costs(
+        self, previous_state, actions, device_output, agent_metrics,
+        power_flow_output, next_state,
+    ):
+        costs = super().costs(
+            previous_state, actions, device_output, agent_metrics,
+            power_flow_output, next_state,
+        )
+        return costs.replace(
+            raw_global_extra=jnp.where(
+                power_flow_output.status.converged, costs.raw_global_extra, jnp.nan
+            )
+        )
+
+
+JIT_ENVIRONMENTS = {
+    "HEMS": BenchmarkHEMS,
+    "DistNetEnv": BenchmarkDistNetEnv,
+    "TransDistNetEnv": BenchmarkTransDistNetEnv,
+}
+
+# Ten positive-load PQ buses spaced along the case118 bus list.
+CONNECTION_BUSES = (2, 14, 23, 41, 50, 60, 83, 95, 106, 118)
+
+
 def training_config(job):
     """Build the fixed per-environment fleet and policy for every boundary."""
     capacities = (8.0, 9.0, 7.5, 8.5, 10.0)
@@ -684,19 +716,60 @@ def training_config(job):
         )
         for index in range(job["num_agents"])
     ]
-    is_distribution = job["environment"] == "DistNetEnv"
+    environment = job["environment"]
     options = {"network_seed": 42}
-    if is_distribution:
-        options["environment_parameters"] = EnvironmentParameters(
+    assignments = {}
+    penalties = {"soc_step": 50.0, "soc_end": 50.0}
+    if environment == "HEMS":
+        penalties["substation"] = 50.0
+    else:
+        assignments["distribution_demand"] = "shared"
+        distribution = dict(
             feeder_base_load_scale=0.2,
             distribution_power_flow="explicit_zbus",
             distribution_linear_solver="native_bicgstab",
             distribution_derivative="implicit",
         )
+        if environment == "DistNetEnv":
+            penalties["voltage"] = 50.0
+            options["environment_parameters"] = EnvironmentParameters(**distribution)
+        else:
+            assignments["transmission_demand"] = "shared"
+            buses = job["connection_buses"]
+            count = job["num_agents"] // len(buses)
+            penalties.update(
+                distribution_voltage=50.0,
+                transmission_voltage=50.0,
+                transmission_lineflow=50.0,
+            )
+            options.update(
+                environment_parameters=CoupledParameters(
+                    **distribution,
+                    # Match the 100-agent IEEE123 scale on each distribution grid.
+                    capacity_scale=15.0,
+                    transmission_linear_solver="native_lu",
+                    transmission_line_mva_limit=2500.0,
+                ),
+                distribution_feeders=tuple(
+                    DistributionFeeder(
+                        name=f"grid_{bus}",
+                        agents=tuple(
+                            agent["agent_name"]
+                            for agent in agents[index * count : (index + 1) * count]
+                        ),
+                        transmission_bus=bus,
+                        network_name=job["network"],
+                    )
+                    for index, bus in enumerate(buses)
+                ),
+                transmission_case=job["transmission_case"],
+                transmission_max_iterations=100,
+                transmission_tolerance=1e-8,
+            )
     return TrainingConfig(
         algorithm=IPPO,
-        environment=BenchmarkDistNetEnv if is_distribution else BenchmarkHEMS,
-        network_name=job["network"] if is_distribution else "hems",
+        environment=JIT_ENVIRONMENTS[environment],
+        network_name=job["network"],
         data_path="cs1-jit",
         action_type="continuous",
         seed=job["seed"],
@@ -728,15 +801,11 @@ def training_config(job):
             "assignment": {
                 "agents": "shared",
                 "devices": {"demand": "shared", "solar": "shared"},
-                "network": {"distribution_demand": "shared"} if is_distribution else {},
+                "network": assignments,
             },
             "assignment_seed": 42,
         },
-        constraint_penalties={
-            "soc_step": 50.0,
-            "soc_end": 50.0,
-            "voltage" if is_distribution else "substation": 50.0,
-        },
+        constraint_penalties=penalties,
         environment_options=options,
     )
 
@@ -943,8 +1012,19 @@ def run_worker(job, progress_path):
         initial_path = progress_path.with_suffix(".initial.msgpack")
         initial_path.write_bytes(serialization.to_bytes(jax.device_get(initial)))
         progress["initial_state_path"] = str(initial_path)
-        if job["environment"] == "DistNetEnv":
-            physical_model = runtime.environment.network.feeder.pf_model
+        if job["environment"] != "HEMS":
+            network = runtime.environment.network
+            if job["environment"] == "TransDistNetEnv":
+                progress["transmission_settings"] = {
+                    "case": job["transmission_case"],
+                    "connection_buses": list(network.transmission.connection_bus),
+                    "agents_per_grid": [len(indices) for indices in network.meter_indices],
+                    "linear_solver": "native_lu",
+                    "iteration_budget": int(network.transmission_max_iterations),
+                    "tolerance": float(network.transmission_tolerance),
+                }
+                network = network.distributions[0]
+            physical_model = network.feeder.pf_model
             progress["solver_settings"] = {
                 "iteration_budget": int(physical_model.N_iter),
                 "voltage_tolerance_V": float(physical_model.tol_v),
@@ -1087,14 +1167,18 @@ BOUNDARY_DEFINITIONS = {
 
 def jit_jobs(parameters, dataset_path):
     jobs = []
-    for environment_index, environment in enumerate(parameters.jit_envs):
-        network = parameters.jit_network if environment == "DistNetEnv" else "hems"
-        agents = (
-            parameters.jit_distnet_agents
-            if environment == "DistNetEnv"
-            else parameters.jit_agents
-        )
-        for batch_index, batch in enumerate(parameters.jit_batches):
+    for environment in parameters.jit_envs:
+        environment_index = tuple(JIT_ENVIRONMENTS).index(environment)
+        has_grid = environment != "HEMS"
+        network = parameters.jit_network if has_grid else "hems"
+        agents = parameters.jit_distnet_agents if has_grid else parameters.jit_agents
+        coupled = environment == "TransDistNetEnv"
+        if coupled:
+            agents *= len(CONNECTION_BUSES)
+        batches = parameters.jit_batches
+        if batches is None:
+            batches = (240, 10, 60, 120) if coupled else (10, 60, 120, 240, 480)
+        for batch_index, batch in enumerate(batches):
             for seed_index, seed in enumerate(parameters.jit_seeds):
                 # Rotate execution order to avoid always measuring a boundary first.
                 shift = (environment_index + batch_index + seed_index) % len(BOUNDARIES)
@@ -1106,6 +1190,8 @@ def jit_jobs(parameters, dataset_path):
                             "experiment": "cs1_jit_boundaries",
                             "environment": environment,
                             "network": network,
+                            "transmission_case": "case118" if coupled else None,
+                            "connection_buses": CONNECTION_BUSES if coupled else None,
                             "boundary": boundary,
                             "num_agents": agents,
                             "num_envs": batch,
@@ -1129,13 +1215,9 @@ def jit_jobs(parameters, dataset_path):
                             "interaction_host_materialization": boundary
                             == "host_bridge",
                             "distribution_power_flow": (
-                                "explicit_zbus" if environment == "DistNetEnv" else None
+                                "explicit_zbus" if has_grid else None
                             ),
-                            "linear_solver": (
-                                "native_bicgstab"
-                                if environment == "DistNetEnv"
-                                else None
-                            ),
+                            "linear_solver": "native_bicgstab" if has_grid else None,
                             "timing": "Synchronized complete numerical trainer divided by its complete updates. Profile loading/transfers, compilation, warm-up and evaluation are excluded; host_bridge action/observation transfers and synchronization are included.",
                         }
                     )
@@ -1181,11 +1263,32 @@ def jit_record(job, progress, elapsed, return_code, timed_out):
     }
 
 
+def prepare_coupled_profiles(dataset):
+    """Use the distribution demand multiplier for both grids in the input copy."""
+    from sageflex.data.verification import verify_data_package
+
+    manifest = json.loads((dataset / "manifest.json").read_text())
+    if "transmission_demand" in manifest["groups"]:
+        return
+    distribution = manifest["groups"]["distribution_demand"]
+    shutil.copyfile(dataset / distribution["file"], dataset / "transmission_demand.csv")
+    manifest["groups"]["transmission_demand"] = dict(
+        distribution, file="transmission_demand.csv"
+    )
+    plan = json.loads((dataset / "data-plan.json").read_text())
+    plan["groups"]["transmission_demand"] = plan["groups"]["distribution_demand"]
+    for name, document in (("manifest", manifest), ("data-plan", plan)):
+        (dataset / f"{name}.json").write_text(json.dumps(document, indent=2) + "\n")
+    verify_data_package(dataset, print_fn=lambda message: None)
+
+
 def run_experiments(parameters):
     output = Path(parameters.output_dir).resolve()
     output.mkdir(parents=True)
     dataset = output / "inputs"
     shutil.copytree(Path(parameters.jit_dataset).resolve(), dataset)
+    if "TransDistNetEnv" in parameters.jit_envs:
+        prepare_coupled_profiles(dataset)
     inputs = {
         path.name: hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sorted(dataset.iterdir())
@@ -1286,6 +1389,7 @@ def run_experiments(parameters):
         "id",
         "environment",
         "network",
+        "transmission_case",
         "boundary",
         "num_agents",
         "num_envs",
@@ -1379,9 +1483,16 @@ def plot_jit_boundaries(records, output):
 
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
+    observed = {record["environment"] for record in records}
+    environments = [name for name in JIT_ENVIRONMENTS if name in observed]
+    columns = len(environments)
+    width = max(5.5, 2.25 * columns)
     with plt.rc_context(STYLE):
-        figure, axes = plt.subplots(1, 2, figsize=(5.5, 2.25), layout="constrained")
-        for column, environment in enumerate(("HEMS", "DistNetEnv")):
+        figure, axes = plt.subplots(
+            1, columns, figsize=(width, 2.25), layout="constrained", squeeze=False
+        )
+        axes = axes[0]
+        for column, environment in enumerate(environments):
             selected = [
                 record for record in records if record["environment"] == environment
             ]
@@ -1469,9 +1580,10 @@ def plot_jit_boundaries(records, output):
         )
         save_figure(figure, output, "jit_boundaries")
         compilation, panels = plt.subplots(
-            1, 2, figsize=(5.5, 2.1), layout="constrained"
+            1, columns, figsize=(width, 2.1), layout="constrained", squeeze=False
         )
-        for column, environment in enumerate(("HEMS", "DistNetEnv")):
+        panels = panels[0]
+        for column, environment in enumerate(environments):
             for boundary in BOUNDARIES:
                 points = seed_statistics(
                     records, environment, boundary, "compile_seconds"
@@ -1508,7 +1620,7 @@ def plot_jit_boundaries(records, output):
             panels[column].set_xlim(min(batches) / 1.1, max(batches) * 1.1)
             panels[column].set_xlabel("Number of parallel envs")
             panels[column].set_ylabel("JAX lower + compile time (s)")
-            panels[column].set_title("HEMS" if environment == "HEMS" else "IEEE123")
+            panels[column].set_title(environment)
             panels[column].text(
                 0.0,
                 1.04,

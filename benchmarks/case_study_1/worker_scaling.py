@@ -1097,8 +1097,9 @@ def run_worker_scaling(parameters):
             if parameters.network_input_root
             else None
         )
-        # Measure each CPU pool once, then one GPU B=10 arm on the same inputs.
-        for workers in (*parameters.epymarl_workers, None):
+        # Each pool and the GPU use the same prepared network and price profiles.
+        pools = parameters.epymarl_workers
+        for workers in pools if parameters.epymarl_only else (*pools, None):
             label = f"workers_{workers}" if workers is not None else "gpu"
             case_parameters = copy(parameters)
             case_parameters.transmission_case = case
@@ -1181,7 +1182,7 @@ def plot_measured_work(axis, rows, coordinate, metric, colour, marker):
         )
 
 
-def plot_worker_scaling(cpu_records, gpu_records, output, gpu_batch_size=10):
+def plot_worker_scaling(cpu_records, gpu_records, output, gpu_batch_size=100):
     """Show physical throughput and endpoint GPU/CPU ratios on one row."""
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
