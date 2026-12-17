@@ -18,9 +18,7 @@ from sageflex.evaluation.runs import open_evaluation_runtime, load_selected_poli
 from benchmarks.environment_coupling.learning import (
     ENVIRONMENTS,
     TITLES,
-    COLORS,
     BATTERIES,
-    save,
 )
 
 
@@ -406,222 +404,142 @@ def target_headroom(environment, traces):
 
 @plt.rc_context()
 def plot_dispatch(output, *, save_figure=True):
-    from benchmarks.paper_style import STYLE
+    """Compare both policies on the first test day and return the single-column figure."""
+    from benchmarks.paper_style import STYLE, place_panel, save_column
 
     plt.rcParams.update(STYLE)
-    # LaTeX scales this 6.5-inch figure to 5.5 inches beside a 10-point caption.
-    for setting in ("font.size", "axes.labelsize", "axes.titlesize", "xtick.labelsize",
-                    "ytick.labelsize", "legend.fontsize", "legend.title_fontsize"):
-        plt.rcParams[setting] = 10.6
-    fig = plt.figure(figsize=(6.5, 8.8), layout="constrained")
-    grid = fig.add_gridspec(8, 3, height_ratios=(0.65, 0.22, 1, 1, 1, 0.38, 1.18, 1.18))
-    boundaries = np.arange(25)
-    tariff = fig.add_subplot(grid[0, :])
-    first = np.load(output / "hems_limited.npz")
-    tariff.stairs(
-        first["import_price_GBP_per_kWh"][:, 0],
-        boundaries,
-        baseline=None,
-        color="#303030",
-        label="Import",
-    )
-    tariff.stairs(
-        first["export_price_GBP_per_kWh"][:, 0],
-        boundaries,
-        baseline=None,
-        linestyle="--",
-        color="#888888",
-        label="Export",
-    )
-    tariff.set(ylabel="GBP/kWh", xlim=(0, 24), xticks=(0, 6, 12, 18, 24))
-    tariff.legend(frameon=False, ncols=2, loc="upper left")
-    axes = np.array(
-        [[fig.add_subplot(grid[row, col]) for col in range(3)] for row in (2, 3, 4, 6, 7)]
-    )
-    for column, (environment, title) in enumerate(zip(ENVIRONMENTS, TITLES)):
-        for mode, style, color in (
-            ("limited", "-", "#438679"),
-            ("ignored", "--", "#777777"),
-        ):
-            trace = np.load(output / f"{environment}_{mode}.npz")
-            for battery in range(3):
-                ax = axes[battery, column]
-                ax.stairs(
-                    trace["device_action_power_kW"][:, BATTERIES[battery]],
-                    boundaries,
-                    baseline=None,
-                    linestyle=style,
-                    color=color,
-                )
-                ax.set_ylim(-315, 315)
-        for row, mode in ((3, "ignored"), (4, "limited")):
-            trace = np.load(output / f"{environment}_{mode}.npz")
-            ax = axes[row, column]
-            ax.set_title(
-                "Without grid penalty" if mode == "ignored" else "With grid penalty",
-                pad=3,
-            )
-            if environment == "hems":
-                power = trace["substation_power_kW"]
-                for excess, limit in ((np.minimum(power, -600), -600),
-                                      (np.maximum(power, 800), 800)):
-                    ax.stairs(
-                        excess, boundaries, baseline=limit, fill=True,
-                        color="#AE5068", alpha=0.3,
-                    )
-                ax.stairs(power, boundaries, baseline=None, color="#5E6B7C")
-                for limit in (-600, 800):
-                    ax.axhline(limit, color="#777777", linestyle="--", linewidth=0.8)
-                ax.set(
-                    ylim=(-1550, 1250),
-                    yticks=(-1500, -600, 0, 800),
-                    ylabel="PCC power (kW)",
-                )
-            elif environment == "distribution":
-                for phase, color in zip("ABC", COLORS):
-                    low, high = trace[f"v_min_{phase}_pu"], trace[f"v_max_{phase}_pu"]
-                    ax.stairs(
-                        high,
-                        boundaries,
-                        baseline=low,
-                        fill=True,
-                        color=color,
-                        alpha=0.12,
-                    )
-                    ax.stairs(
-                        low, boundaries, baseline=None, color=color, linewidth=0.85
-                    )
-                    ax.stairs(
-                        high,
-                        boundaries,
-                        baseline=None,
-                        color=color,
-                        linewidth=0.85,
-                        label=f"Phase {phase}",
-                    )
-                highest = np.max(
-                    [trace[f"v_max_{phase}_pu"] for phase in "ABC"], axis=0
-                )
-                lowest = np.min([trace[f"v_min_{phase}_pu"] for phase in "ABC"], axis=0)
-                ax.stairs(
-                    np.maximum(highest, 1.05),
-                    boundaries,
-                    baseline=1.05,
-                    fill=True,
-                    color="#AE5068",
-                    alpha=0.3,
-                )
-                ax.stairs(
-                    np.minimum(lowest, 0.95),
-                    boundaries,
-                    baseline=0.95,
-                    fill=True,
-                    color="#AE5068",
-                    alpha=0.3,
-                )
-                for limit in (0.95, 1.05):
-                    ax.axhline(limit, color="#777777", linestyle="--", linewidth=0.8)
-                ax.text(
-                    0.98,
-                    0.92,
-                    f"{lowest.min():.4f}–{highest.max():.4f}",
-                    transform=ax.transAxes,
-                    ha="right",
-                    va="top",
-                    color=(
-                        "#AE5068"
-                        if highest.max() > 1.05 or lowest.min() < 0.95
-                        else "#333333"
-                    ),
-                )
-                ax.set(
-                    ylim=(0.915, 1.115),
-                    yticks=(0.95, 1.0, 1.05, 1.1),
-                    ylabel="Voltage (pu)",
-                )
-            else:
-                loading = 100 * trace["transmission_line_loading"]
-                low, high = loading.min(axis=(1, 2)), loading.max(axis=(1, 2))
-                ax.stairs(
-                    high,
-                    boundaries,
-                    baseline=low,
-                    fill=True,
-                    color="#507FAF",
-                    alpha=0.16,
-                )
-                ax.stairs(
-                    low, boundaries, baseline=None, color="#507FAF", linewidth=0.85
-                )
-                ax.stairs(
-                    high,
-                    boundaries,
-                    baseline=None,
-                    color="#507FAF",
-                    linewidth=0.85,
-                    label="Line ends",
-                )
-                ax.stairs(
-                    np.maximum(high, 100),
-                    boundaries,
-                    baseline=100,
-                    fill=True,
-                    color="#AE5068",
-                    alpha=0.3,
-                )
-                ax.axhline(100, color="#777777", linestyle="--", linewidth=0.8)
-                ax.text(
-                    0.03,
-                    0.08,
-                    f"max {high.max():.2f}%",
-                    transform=ax.transAxes,
-                    ha="left",
-                    va="bottom",
-                    color="#AE5068" if high.max() > 100 else "#333333",
-                )
-                ax.set(
-                    ylim=(-5, 145), yticks=(0, 50, 100), ylabel="Current / limit (%)"
-                )
-        locations = (
-            ("Common PCC",) * 3,
-            ("632-A (upstream)", "675-A (downstream)", "680-A (downstream)"),
-            ("Case30 bus 7", "Case30 bus 21", "Case30 bus 30"),
-        )[column]
-        for row, location in enumerate(locations):
-            heading = f"{title}\n{location}" if row == 0 else location
-            axes[row, column].set_title(heading, pad=3)
-        for row in range(5):
-            if row < 3:
-                axes[row, column].axhline(0, color="#999999", linewidth=0.65)
-            axes[row, column].set(xlim=(0, 24), xticks=(0, 6, 12, 18, 24))
-            if row < 4:
-                axes[row, column].tick_params(labelbottom=False)
-            if column == 0 and row < 3:
-                axes[row, column].set_ylabel(f"Battery {'ABC'[row]} (kW)")
-        axes[4, column].set_xlabel("Time (h)")
-        network_key = fig.add_subplot(grid[5, column])
-        network_key.set_axis_off()
-        if column == 0:
-            handles = [Line2D([], [], color="#777777", linestyle="--")]
-            labels = ["Substation limits"]
-        else:
-            handles, labels = axes[4, column].get_legend_handles_labels()
-            if column == 1:
-                labels = ["A", "B", "C"]
-        network_key.legend(
-            handles, labels, loc="center", ncols=len(labels), frameon=False,
-            title="Voltage phase" if column == 1 else None,
-            handlelength=1, columnspacing=0.55,
+    plt.rcParams.update({
+        "font.size": 7.6, "axes.linewidth": 0.5, "xtick.labelsize": 7,
+        "ytick.labelsize": 7, "axes.edgecolor": "#383838", "text.color": "#1b1b1b",
+        "axes.unicode_minus": True,
+    })
+    width, height = 234, 301  # Points, with panel positions measured from the top left.
+    fig = plt.figure(figsize=(width / 72, height / 72))
+    hours = np.arange(25)
+    grey, teal, limit_colour = "#727880", "#26796b", "#242424"
+    dashed, dotted = (0, (3.4, 1.9)), (0, (1, 1.55))
+
+    def label(left, top, text, **style):
+        fig.text(left / width, 1 - top / height, text, ha="center", va="center", **style)
+
+    def panel(left, top, w, h, limits, ticks, *, show_time=False):
+        ax = fig.add_axes([0, 0, 1, 1])
+        place_panel(ax, left, top, w, h)
+        ax.set(xlim=(0, 24), xticks=(0, 6, 12, 18, 24), ylim=limits, yticks=ticks)
+        ax.tick_params(width=0.45, length=1.8, pad=1.4, labelbottom=show_time)
+        return ax
+
+    def plot_trace(ax, samples, with_penalty, linewidth=0.83):
+        ax.stairs(
+            samples, hours, baseline=None, color=teal if with_penalty else grey,
+            linewidth=linewidth if with_penalty else 0.93 * linewidth,
+            linestyle="-" if with_penalty else dashed, zorder=3 if with_penalty else 4,
         )
-    battery_key = fig.add_subplot(grid[1, :])
-    battery_key.set_axis_off()
-    battery_key.legend(
-        [Line2D([], [], color="#438679"), Line2D([], [], color="#777777", linestyle="--")],
-        ["With grid penalty", "Without grid penalty"],
-        loc="center", ncols=2, frameon=False,
+
+    def shade_excess(ax, excess, limit):
+        ax.stairs(
+            excess, hours, baseline=limit, fill=True, facecolor="#c65252",
+            edgecolor="none", alpha=0.37, zorder=1,
+        )
+
+    def plot_range(ax, low, high, with_penalty, linewidth):
+        ax.stairs(
+            high, hours, baseline=low, fill=True, facecolor=teal if with_penalty else grey,
+            alpha=0.08, edgecolor="none",
+        )
+        for edge in (low, high):
+            plot_trace(ax, edge, with_penalty, linewidth)
+
+    def plot_limits(ax, *limits):
+        for limit in limits:
+            ax.axhline(limit, color=limit_colour, lw=0.6, ls=dotted, zorder=5)
+
+    tariff = panel(32, 4, 197, 26, (0, 0.46), (0.2, 0.4), show_time=True)
+    with np.load(output / "hems_limited.npz") as prices:
+        for name, colour in (("import", "#222222"), ("export", grey)):
+            tariff.stairs(
+                prices[f"{name}_price_GBP_per_kWh"][:, 0], hours,
+                baseline=None, color=colour, lw=0.88,
+            )
+    tariff.text(10.9, 0.208, "Import", ha="center", va="bottom", color="#222222")
+    tariff.text(18.95, 0.18, "Export", ha="center", va="top", color="#626973")
+    tariff.set_ylabel("GBP/kWh", labelpad=1, fontsize=7.3)
+    fig.legend(
+        [Line2D([], [], lw=1, color=teal),
+         Line2D([], [], lw=0.95, color=grey, ls=dashed),
+         Line2D([], [], lw=0.7, color=limit_colour, ls=dotted)],
+        ["With grid penalty", "Without grid penalty", "Grid limits"],
+        ncol=3, loc="center", bbox_to_anchor=(0.5, 1 - 48 / height),
+        borderaxespad=0, frameon=False, handlelength=1.65, columnspacing=1.25,
+        handletextpad=0.46, fontsize=7.6,
     )
+
+    label(5, 129, "Battery power (kW)", rotation=90, fontsize=7.6)
+    locations = (
+        ("", "", ""),
+        ("Upstream", "Downstream", "Downstream"),
+        ("Bus 7", "Bus 21", "Bus 30"),
+    )
+    network_titles = ("PCC power (kW)", "Phase voltage (pu)", "Current / limit (%)")
+    for column, (environment, title) in enumerate(zip(ENVIRONMENTS, TITLES)):
+        left = 34 + 71 * column
+        centre = left + 26.5
+        label(centre, 61, title, weight="bold", fontsize=7.7)
+        label(centre, 194, network_titles[column], fontsize=7.35)
+        with (
+            np.load(output / f"{environment}_ignored.npz") as ignored,
+            np.load(output / f"{environment}_limited.npz") as limited,
+        ):
+            policies = ((False, ignored), (True, limited))
+            for row, battery in enumerate(BATTERIES):
+                top = 77 + 39 * row
+                ax = panel(left, top, 53, 28, (-320, 320), (-250, 0, 250))
+                ax.tick_params(labelleft=column == 0)
+                ax.axhline(0, color="#b7b7b7", lw=0.44)
+                if column == 0:
+                    label(13, top + 14, "ABC"[row], weight="bold")
+                label(centre, top - 5, locations[column][row], fontsize=7.3)
+                for with_penalty, trace in policies:
+                    plot_trace(ax, trace["device_action_power_kW"][:, battery], with_penalty)
+
+            if environment == "hems":
+                ax = panel(left, 204, 53, 74, (-1550, 1180), (-1500, -600, 0, 800), show_time=True)
+                for with_penalty, trace in policies:
+                    power = trace["substation_power_kW"]
+                    shade_excess(ax, np.minimum(power, -600), -600)
+                    shade_excess(ax, np.maximum(power, 800), 800)
+                    plot_trace(ax, power, with_penalty)
+                plot_limits(ax, -600, 800)
+            elif environment == "distribution":
+                for row, phase in enumerate("ABC"):
+                    ax = panel(
+                        left, 204 + 26 * row, 53, 22, (0.916, 1.084), (0.95, 1.05),
+                        show_time=row == 2,
+                    )
+                    ax.tick_params(axis="y", labelsize=6.4)
+                    ax.text(
+                        -0.168, 0.5, phase, va="center", ha="center",
+                        transform=ax.transAxes, fontsize=6.5, weight="bold",
+                    )
+                    for with_penalty, trace in policies:
+                        low = trace[f"v_min_{phase}_pu"]
+                        high = trace[f"v_max_{phase}_pu"]
+                        shade_excess(ax, np.minimum(low, 0.95), 0.95)
+                        shade_excess(ax, np.maximum(high, 1.05), 1.05)
+                        plot_range(ax, low, high, with_penalty, 0.6)
+                    plot_limits(ax, 0.95, 1.05)
+            else:
+                ax = panel(left, 204, 53, 74, (-5, 132), (0, 50, 100), show_time=True)
+                for with_penalty, trace in policies:
+                    loading = 100 * trace["transmission_line_loading"]
+                    low, high = loading.min(axis=(1, 2)), loading.max(axis=(1, 2))
+                    shade_excess(ax, np.maximum(high, 100), 100)
+                    plot_range(ax, low, high, with_penalty, 0.83)
+                plot_limits(ax, 100)
+
+    label(131, 295, "Time (h)", fontsize=7.7)
     if save_figure:
-        save(fig, output, "dispatch")
+        save_column(fig, output, "dispatch")
     return fig
 
 
