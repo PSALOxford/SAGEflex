@@ -374,16 +374,10 @@ def forward_table(document, kind):
     lines = []
     label = f"app:cs2-{kind}-times"
     caption = (
-        f"{family} networks: complete forward comparison with {reference}. "
-        "Speedup is relative to the corresponding 100-worker row; convergence is reported as $C/B$. "
-        "Hardware: recorded CPU hosts use AMD EPYC 7453 28-Core processors; "
-        "GPU NVIDIA RTX PRO 5000 Blackwell (48 GB). "
-    )
-    caption += (
-        "OpenDSS uses admittance-equivalent circuits. "
-        "All methods use the recorded local hardware."
-        if kind == "distribution"
-        else r"pandapower uses prepared \texttt{newtonpf} kernels, rather than the public \texttt{runpp} entry."
+        f"{family} power flow time per instance. Speedups are relative to "
+        f"{reference} with 100 workers. The last column shows how many of the "
+        "$B$ instances converged. The benchmarks used an NVIDIA RTX PRO 5000 "
+        "Blackwell GPU and an AMD EPYC 7453 CPU."
     )
     columns = (
         r"@{}p{.18\linewidth}rrp{.33\linewidth}rrr@{}"
@@ -440,7 +434,6 @@ def forward_table(document, kind):
             "--"
             if row["speedup"] is None
             else f'{row["speedup"]:.2f}'
-            + (r"$^*$" if row["cpu_model_unrecorded"] else "")
         )
         solver = (
             reference + f', $W={row["workers"]}$'

@@ -76,6 +76,16 @@ def prepare(case, method, inputs_directory):
                 np.stack((np.asarray(feeder.base_sw), np.asarray(feeder.base_sd)))
             )
         operating_loads = multipliers * nominal
+        # With no base loads, use the PR's real and reactive wye perturbations.
+        if case == "bmatrixVal":
+            slots = (np.zeros(2 * len(rows), np.int32), np.tile(rows, 2))
+            operating_loads = np.broadcast_to(
+                np.repeat([1.0 + 0j, 1j], len(rows)), (len(powers), 2 * len(rows))
+            )
+    elif setup["mode"] == "matpower":
+        slots = (setup["load_rows"],)
+        operating_loads = -multipliers * nominal / (1000 * network.base_mva)
+        normalization = float(max(np.abs(np.asarray(network.fixed_p_load_pu)).sum() * network.base_mva * 1000, 1.0))
     else:
         source = setup["network"]
         to_solve = dict(
@@ -194,8 +204,18 @@ def measure_gradients(case, method, widths, folder, repeats, inputs_directory):
     jax.block_until_ready(network)
     common.update(metadata, preparation_s=time.perf_counter() - started)
     baseline = np.load(ref, mmap_mode="r")
-    forward = jax.jit(jax.vmap(loss))
-    joint = jax.jit(jax.vmap(jax.value_and_grad(loss, has_aux=True)))
+    starts = ()
+    if metadata["kind"] == "transmission":
+        starts = (network.solver.V_mag_base, network.solver.Theta_base)
+        base_loss = loss
+        solve = base_loss.keywords["solve"]
+
+        def loss(x, power, loads, mag, angle, state):
+            return base_loss(x, power, loads, state, solve=partial(solve, start=(mag, angle)))
+
+    axes = (0, 0, 0) + (None,) * len(starts) + (0,)
+    forward = jax.jit(jax.vmap(loss, in_axes=axes))
+    joint = jax.jit(jax.vmap(jax.value_and_grad(loss, has_aux=True), in_axes=axes))
     for width in widths:
         record = dict(common, batch=width, phase="forward_compile")
         path = folder / f"b{width}.json"
@@ -213,11 +233,11 @@ def measure_gradients(case, method, widths, folder, repeats, inputs_directory):
         executable = None
         try:
             start = time.perf_counter()
-            executable = forward.lower(scales, batch, load_batch, state).compile()
+            executable = forward.lower(scales, batch, load_batch, *starts, state).compile()
             record["forward_compile_s"] = time.perf_counter() - start
             record_phase(record, path, progress, "forward_sanity")
             val, flow = jax.block_until_ready(
-                executable(scales, batch, load_batch, state)
+                executable(scales, batch, load_batch, *starts, state)
             )
             state = flow.solver_state
             voltage = np.asarray(flow.measurements.bus_voltage_pu)
@@ -242,7 +262,7 @@ def measure_gradients(case, method, widths, folder, repeats, inputs_directory):
         try:
             record_phase(record, path, progress, "joint_compile")
             start = time.perf_counter()
-            compiled = joint.lower(scales, batch, load_batch, state).compile()
+            compiled = joint.lower(scales, batch, load_batch, *starts, state).compile()
             record["joint_compile_s"] = time.perf_counter() - start
             memory = compiled.memory_analysis()
             record["xla_temporary_bytes"] = memory.temp_size_in_bytes
@@ -250,7 +270,7 @@ def measure_gradients(case, method, widths, folder, repeats, inputs_directory):
             record_phase(record, path, progress, "joint_first_execution")
             start = time.perf_counter()
             ((val, flow), grad) = jax.block_until_ready(
-                compiled(scales, batch, load_batch, state)
+                compiled(scales, batch, load_batch, *starts, state)
             )
             record["first_execution_s"] = time.perf_counter() - start
             state = flow.solver_state
@@ -260,7 +280,7 @@ def measure_gradients(case, method, widths, folder, repeats, inputs_directory):
             for repeat in range(repeats):
                 start = time.perf_counter()
                 ((val, flow), grad) = jax.block_until_ready(
-                    compiled(scales, batch, load_batch, state)
+                    compiled(scales, batch, load_batch, *starts, state)
                 )
                 times.append(time.perf_counter() - start)
                 state = flow.solver_state
@@ -298,7 +318,7 @@ def measure_gradients(case, method, widths, folder, repeats, inputs_directory):
                     for shift in (STEP, -STEP):
                         val, flow = jax.block_until_ready(
                             executable(
-                                scales + shift * direction, batch, load_batch, state
+                                scales + shift * direction, batch, load_batch, *starts, state
                             )
                         )
                         values.append(np.asarray(val, dtype=np.float64))

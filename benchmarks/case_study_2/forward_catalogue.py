@@ -30,18 +30,12 @@ def prepare_reference(setup, ready):
         )
 
         _reference = PandapowerBatchReference(setup)
-        reference_lookup = _reference.network._pd2ppc_lookups["bus"]
-        _load_bus_rows = reference_lookup[
-            _reference.network.load.bus.to_numpy()[setup["active_loads"]]
-        ]
-        # Full lookups include auxiliary transformer buses, not only source buses.
-        solve_lookup = setup["solve_bus_lookup"]
-        active = (solve_lookup >= 0) & (solve_lookup < setup["num_solve_buses"])
-        _voltage_rows = np.empty(setup["num_solve_buses"], dtype=int)
-        _voltage_rows[solve_lookup[active]] = reference_lookup[active]
+        _load_bus_rows = _reference.load_rows
+        _voltage_rows = _reference.voltage_rows
     # Compile Numba and exercise the selected reference before declaring readiness.
     solve_scenarios(np.ones((1, len(setup["nominal_load_kVA"]))))
-    ready.put(os.getpid())
+    if ready is not None:
+        ready.put(os.getpid())
 
 
 def warm_reference(ready):
@@ -89,8 +83,16 @@ def measure_batches(network, solve_one, powers, args):
     """Time whole-output synchronization, with device-resident inputs and factors."""
     import jax
 
-    solve_batch = jax.jit(jax.vmap(solve_one))
-    measurements, voltages = [], []
+    if args.kind == "transmission":
+        starts = (network.solver.V_mag_base, network.solver.Theta_base)
+
+        def solve(power, mag, angle, state):
+            return solve_one(power, state, start=(mag, angle))
+
+        solve_batch = jax.jit(jax.vmap(solve, in_axes=(0, None, None, 0)))
+    else:
+        starts = ()
+        solve_batch = jax.jit(jax.vmap(solve_one))
     for batch_size in args.batch_sizes:
         start = time.perf_counter()
         batch = jax.block_until_ready(jax.device_put(powers[:batch_size]))
@@ -101,45 +103,42 @@ def measure_batches(network, solve_one, powers, args):
         )
         states = jax.block_until_ready(states)
         start = time.perf_counter()
-        compiled = solve_batch.lower(batch, states).compile()
-        solved = jax.block_until_ready(compiled(batch, states))
+        compiled = solve_batch.lower(batch, *starts, states).compile()
+        solved = jax.block_until_ready(compiled(batch, *starts, states))
         compile_first_seconds = time.perf_counter() - start
         for _ in range(args.warmups):
-            solved = jax.block_until_ready(compiled(batch, solved.solver_state))
+            solved = jax.block_until_ready(compiled(batch, *starts, solved.solver_state))
         seconds, voltage_transfers, batch_voltages, statuses = [], [], [], []
         for _ in range(args.repeats):
             start = time.perf_counter()
-            solved = jax.block_until_ready(compiled(batch, solved.solver_state))
+            solved = jax.block_until_ready(compiled(batch, *starts, solved.solver_state))
             seconds.append(time.perf_counter() - start)
             start = time.perf_counter()
             batch_voltages.append(np.asarray(solved.measurements.bus_voltage_pu).copy())
             voltage_transfers.append(time.perf_counter() - start)
             statuses.append(jax.device_get(solved.status))
-        voltages.append(np.stack(batch_voltages))
         median = float(np.median(seconds))
-        measurements.append(
-            {
-                "batch_size": batch_size,
-                "seconds": seconds,
-                "median_seconds": median,
-                "solves_per_second": batch_size / median,
-                "compile_first_seconds": compile_first_seconds,
-                "input_transfer_seconds": transfer_seconds,
-                "voltage_transfer_seconds": voltage_transfers,
-                "converged_count": int(
-                    np.all([status.converged for status in statuses], axis=0).sum()
-                ),
-                "max_residual": float(np.max([status.residual for status in statuses])),
-                "iterations_min": int(
-                    np.min([status.iterations for status in statuses])
-                ),
-                "iterations_max": int(
-                    np.max([status.iterations for status in statuses])
-                ),
-            }
-        )
+        measurement = {
+            "batch_size": batch_size,
+            "seconds": seconds,
+            "median_seconds": median,
+            "solves_per_second": batch_size / median,
+            "compile_first_seconds": compile_first_seconds,
+            "input_transfer_seconds": transfer_seconds,
+            "voltage_transfer_seconds": voltage_transfers,
+            "converged_count": int(
+                np.all([status.converged for status in statuses], axis=0).sum()
+            ),
+            "max_residual": float(np.max([status.residual for status in statuses])),
+            "iterations_min": int(
+                np.min([status.iterations for status in statuses])
+            ),
+            "iterations_max": int(
+                np.max([status.iterations for status in statuses])
+            ),
+        }
         print(f"JAX B={batch_size}: {1000 * median:.3f} ms", flush=True)
-    return measurements, voltages
+        yield measurement, np.stack(batch_voltages)
 
 
 def measure_external(inputs_directory, output, settings):
@@ -151,14 +150,18 @@ def measure_external(inputs_directory, output, settings):
         setup = pickle.load(stream)
     with np.load(inputs_directory / "inputs.npz") as archive:
         multipliers = archive["multipliers"]
-    compact = setup.get("representation") == "compact"
+    compact = setup.get("representation") == "compact" or setup.get("mode") == "matpower"
     if compact:
         assert (
             "jax" not in sys.modules
             and len(list(Path("/proc/self/task").iterdir())) == 1
         )
         _setup = setup
-        _reference = CompactOpenDSSReference(setup)
+        if setup.get("mode") == "matpower":
+            # Share the prepared sparse matrix and compiled Numba kernels across workers.
+            prepare_reference(setup, None)
+        else:
+            _reference = CompactOpenDSSReference(setup)
     context = mp.get_context("fork" if compact else "spawn")
     rows = []
     output.mkdir(parents=True, exist_ok=True)
@@ -225,13 +228,13 @@ def measure_native(inputs_directory, output, option, settings):
         "native_direct_gpu": "native_lu",
         "native_direct_cpu": "native_lu",
     }[option]
-    representation = "explicit_zbus" if option == "native_gpu" else "implicit_zbus"
+    representation = "newton"
+    if case["kind"] == "distribution":
+        representation = "explicit_zbus" if option == "native_gpu" else "implicit_zbus"
     output.mkdir(parents=True, exist_ok=True)
-    if (
-        case["kind"] == "distribution"
-        and representation == "explicit_zbus"
-        and 16 * case["nodes"] ** 2 > 32 * 1024**3
-    ):
+    # Both auxiliary solvers form a dense complex matrix (Z or Y). GMRES
+    # also keeps three dense real preconditioner blocks on the GPU.
+    if option == "native_gpu" and 16 * case["nodes"] ** 2 > 32 * 1024**3:
         report = dict(
             status="dense_memory_budget", rows=[], case=case["case"], option=option
         )
@@ -255,136 +258,130 @@ def measure_native(inputs_directory, output, option, settings):
         np.testing.assert_array_equal(multipliers, archive["multipliers"])
     jax.block_until_ready(network)
     preparation = time.perf_counter() - started
-    rows, voltage = measure_batches(network, solve, powers, settings)
-    for row, measured in zip(rows, voltage, strict=True):
-        np.save(output / f"b{row['batch_size']}-voltage.npy", measured)
-        if not np.isfinite(row["max_residual"]):
-            row["max_residual"] = None
+    settings.kind = case["kind"]
     report = dict(
-        status="complete",
+        status="partial",
         case=case["case"],
         option=option,
         solver=solver,
         representation=representation,
         preparation_s=preparation,
-        rows=rows,
+        rows=[],
         device=str(jax.devices()[0]),
         device_kind=jax.devices()[0].device_kind,
     )
-    (output / "report.json").write_text(
-        json.dumps(report, indent=2, allow_nan=False) + "\n"
-    )
+    for row, measured in measure_batches(network, solve, powers, settings):
+        if case["kind"] == "transmission":
+            assert "_fixed_start" not in vars(network.solver)
+        np.save(output / f"b{row['batch_size']}-voltage.npy", measured)
+        if not np.isfinite(row["max_residual"]):
+            row["max_residual"] = None
+        report["rows"].append(row)
+        if len(report["rows"]) == len(settings.batch_sizes):
+            report["status"] = "complete"
+        (output / "report.json").write_text(
+            json.dumps(report, indent=2, allow_nan=False) + "\n"
+        )
     return report
 
 
-def collect_forward(root, cases, options):
-    """Keep failed rows visible and report speedups only for matched complete batches."""
+def external_times(root, case, published):
+    """Use measured worker times or an explicitly selected catalogue of CPU runs."""
+    directory = root / "external-forward" / case
+    if (directory / "report.json").exists():
+        measurements = json.loads((directory / "report.json").read_text())
+        return {
+            (r["batch_size"], r["processes"]): (
+                r["median_seconds"], r["converged_count"], r["finite_voltage"]
+            ) for r in measurements
+        }
+    return published[case]
+
+
+def forward_measurements(root, case, kind, width, trace, pooled):
+    """Yield the time for a full batch, convergence and voltage magnitudes."""
+    suffix = " (impY)" if kind == "distribution" else ""
+    names = {
+        "native_gpu": ("native_direct_gpu", "SAGEflex native direct GPU" + suffix),
+        "cudss_gpu": ("cudss_gpu", "SAGEflex cuDSS GPU" + suffix),
+        "sim-cudss": ("sim-cudss", "gpusim2grid cuDSS"),
+        "sim-own_lu": ("sim-own_lu", r"gpusim2grid own\_lu"),
+    }
+    directory = root / "interleaved" / f"{case}-b{width}"
+    for method, timing in trace["forward"]["methods"].items():
+        with np.load(directory / f"forward-{method}.npz") as arrays:
+            ms = pooled.get((case, width, "forward", method), timing["ms_per_instance"] * width)
+            yield (*names[method], ms / 1000,
+                   timing["converged"], arrays["voltage"])
+    for option, label in (
+        ("native_gpu", "SAGEflex native Z GPU" if kind == "distribution" else "SAGEflex native indirect GPU"),
+        ("cpu_direct", "SAGEflex KLU direct CPU" + suffix),
+        ("native_direct_cpu", "SAGEflex native direct CPU" + suffix),
+    ):
+        folder = root / "forward" / option / case
+        report = json.loads((folder / "report.json").read_text())
+        recorded = next((r for r in report["rows"] if r["batch_size"] == width), None)
+        if recorded is None:
+            yield option, label, None, None, None
+        else:
+            voltage = np.load(folder / f"b{width}-voltage.npy", mmap_mode="r")
+            yield option, label, recorded["median_seconds"], recorded["converged_count"], voltage
+
+
+def collect_forward(root, cases, reference_catalogue=None, pooled=None):
+    """Only report speedups on complete batches with matching voltages."""
+    from collections import defaultdict
+
+    published = defaultdict(dict)
+    if reference_catalogue is not None:
+        for row in json.loads(reference_catalogue.read_text())["rows"]:
+            if row["workers"] is not None:
+                published[row["network"]][row["batch_size"], row["workers"]] = (
+                    row["seconds"], row["converged_count"], row["speedup"] is not None
+                )
     rows = []
     for case in cases:
         settings = json.loads((root / "inputs" / case / "case.json").read_text())
+        kind = settings["kind"]
         rated = np.asarray(settings["contract"]["voltage_rows"])
-        external = json.loads(
-            (root / "external-forward" / case / "report.json").read_text()
-        )
-        reports = {
-            option: json.loads(
-                (root / "forward" / option / case / "report.json").read_text()
-            )
-            for option in options
-        }
+        reference = "OpenDSS" if kind == "distribution" else "pandapower"
+        times = external_times(root, case, published)
         for width in (1, 100):
-            reference_rows = [r for r in external if r["batch_size"] == width]
-            reference = next(r for r in reference_rows if r["processes"] == 100)
-            serial = next(r for r in reference_rows if r["processes"] == 1)
-            reference_complete = (
-                reference["converged_count"] == width and reference["finite_voltage"]
-            )
-            serial_complete = (
-                serial["converged_count"] == width and serial["finite_voltage"]
-            )
-            voltage = np.load(
-                root / "external-forward" / case / f"w1-b{width}-voltage.npy",
-                mmap_mode="r",
-            )
-            common = dict(
-                network=case,
-                kind=settings["kind"],
-                nodes=settings["nodes"],
-                batch_size=width,
-                cpu_model_unrecorded=False,
-            )
-            for row in reference_rows:
-                complete = row["converged_count"] == width and row["finite_voltage"]
-                rows.append(
-                    dict(
-                        common,
-                        option=f"reference_{row['processes']}",
-                        workers=row["processes"],
-                        solver=(
-                            "OpenDSS"
-                            if settings["kind"] == "distribution"
-                            else "pandapower"
-                        ),
-                        seconds=row["median_seconds"],
-                        converged_count=row["converged_count"],
-                        status="complete",
-                        speedup=(
-                            reference["median_seconds"] / row["median_seconds"]
-                            if complete and reference_complete
-                            else None
-                        ),
-                    )
-                )
-            for option, report in reports.items():
-                measured = next(
-                    (r for r in report["rows"] if r["batch_size"] == width), None
-                )
-                error, matched = None, False
-                if measured is not None:
-                    actual = np.load(
-                        root / "forward" / option / case / f"b{width}-voltage.npy",
-                        mmap_mode="r",
-                    )
-                    error = float(
-                        np.max(np.abs(actual[..., rated] - voltage[:, rated]))
-                    )
-                    matched = (
-                        measured["converged_count"] == width
-                        and reference_complete
-                        and serial_complete
-                        and np.isfinite(error)
-                        and error <= 2e-5
-                    )
-                rows.append(
-                    dict(
-                        common,
-                        option=option,
-                        workers=None,
-                        solver=report.get("solver", option),
-                        seconds=(
-                            None if measured is None else measured["median_seconds"]
-                        ),
-                        status=report["status"],
-                        converged_count=(
-                            None if measured is None else measured["converged_count"]
-                        ),
-                        max_voltage_error_pu=(
-                            error if error is not None and np.isfinite(error) else None
-                        ),
-                        speedup=(
-                            reference["median_seconds"] / measured["median_seconds"]
-                            if matched
-                            else None
-                        ),
-                    )
-                )
-    rows.sort(
-        key=lambda row: (row["kind"], row["nodes"], row["network"], row["batch_size"])
-    )
+            series = root / "interleaved" / f"{case}-b{width}"
+            trace = json.loads((series / "trace.json").read_text())
+            common = dict(network=case, kind=kind, nodes=settings["nodes"], batch_size=width)
+            seconds_100, n, finite = times[width, 100]
+            complete = n == width and finite
+            for workers in (1, 100):
+                seconds, count, finite = times[width, workers]
+                matched = complete and count == width and finite
+                rows.append(dict(common, option=f"reference_{workers}", solver=reference,
+                                 workers=workers, seconds=seconds, converged_count=count,
+                                 speedup=seconds_100 / seconds if matched else None))
+            path = root / "external-forward" / case / f"w1-b{width}-voltage.npy"
+            if not path.exists():
+                path = root / "external" / case / "external-voltage.npy"
+            baseline = np.load(path, mmap_mode="r")[:width]
+            complete = complete and times[width, 1][1:] == (width, True)
+            for option, label, seconds, count, voltage in forward_measurements(
+                root, case, kind, width, trace, pooled or {}
+            ):
+                error = None
+                if voltage is not None and complete and count == width:
+                    # CPU and indirect measurements retain all five voltage arrays.
+                    repeats = voltage if voltage.ndim == 3 else (voltage,)
+                    error = float(np.max([
+                        np.max(np.abs(actual[rated] - expected[rated]))
+                        for repeat in repeats for actual, expected in zip(repeat, baseline, strict=True)
+                    ]))
+                    if not np.isfinite(error):
+                        error = None
+                rows.append(dict(common, option=option, solver=label, workers=None,
+                                 seconds=seconds, converged_count=count, max_voltage_error_pu=error,
+                                 speedup=seconds_100 / seconds if error is not None and error <= 2e-5 else None))
+    rows.sort(key=lambda r: (r["kind"], r["nodes"], r["network"], r["batch_size"]))
     document = dict(rows=rows, includes_native_lu=True, has_native_direct=True)
-    (root / "comparison.json").write_text(
-        json.dumps(document, indent=2, allow_nan=False) + "\n"
-    )
+    (root / "comparison.json").write_text(json.dumps(document, indent=2, allow_nan=False) + "\n")
     return document
 
 
@@ -394,14 +391,16 @@ def plot_catalogue(document, output):
     from benchmarks.paper_style import STYLE, save_figure
 
     methods = [
-        ("reference_1", "External CPU: 1 worker", "#9b5265", "o"),
-        ("reference_100", "External CPU: 100 workers", "#b18462", "s"),
+        ("reference_1", "CPU (1 worker)", "#9b5265", "o"),
+        ("reference_100", "CPU (100 workers)", "#b18462", "s"),
         ("cudss_gpu", "SAGEflex cuDSS GPU", "#448779", "D"),
     ]
     if document.get("includes_native_lu"):
         methods.append(
-            ("native_direct_gpu", "SAGEflex JAX native direct GPU", "#326b9e", "^")
+            ("native_direct_gpu", "SAGEflex JAX native GPU", "#326b9e", "^")
         )
+    if any(row["option"] == "sim-cudss" for row in document["rows"]):
+        methods.append(("sim-cudss", "gpusim2grid", "#78528a", "v"))
     plotted = [
         row
         for row in document["rows"]
@@ -488,11 +487,13 @@ def plot_catalogue(document, output):
         ]
         figure.legend(
             handles=handles,
-            ncol=len(methods),
+            ncol=3 if len(methods) == 5 else len(methods),
             loc="outside upper center",
             frameon=False,
             columnspacing=0.8,
             handletextpad=0.3,
         )
+        if output is None:
+            return figure
         save_figure(figure, output, "forward_catalogue")
         plt.close(figure)

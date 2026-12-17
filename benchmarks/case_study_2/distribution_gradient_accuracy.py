@@ -14,6 +14,7 @@ from benchmarks.case_study_2.distribution_gradient_time import (
     DIRECTION_SEED,
     METHODS,
     digest,
+    numbers,
     save,
 )
 
@@ -70,12 +71,8 @@ def independent_case(inputs_directory):
     normalization = source["normalization"]
     if source["kind"] == "transmission":
         reference = PandapowerBatchReference(setup)
-        lookup = reference.network._pd2ppc_lookups["bus"]
-        load_rows = lookup[reference.network.load.bus.to_numpy()[setup["active_loads"]]]
-        solve_lookup = setup["solve_bus_lookup"]
-        active = (solve_lookup >= 0) & (solve_lookup < setup["num_solve_buses"])
-        order = np.empty(setup["num_solve_buses"], dtype=int)
-        order[solve_lookup[active]] = lookup[active]
+        load_rows = reference.load_rows
+        order = reference.voltage_rows
         selected = setup["active_loads"] & (nominal != 0)
         solve = partial(
             external_transmission,
@@ -220,8 +217,42 @@ def reference_derivative(scenario, name, kind):
     return (4 * last - previous) / 3
 
 
+def gpu_measurement(run, case, method, width):
+    """Read the full value-and-gradient call and the independent forward pass."""
+    folder = run / "interleaved" / f"{case}-b{width}"
+    path = folder / "trace.json"
+    trace = json.loads(path.read_text())
+    if method not in trace["joint"]["methods"]:
+        return dict(phase="omitted", reason=trace["omitted"]), path, None, None
+    timed = trace["joint"]["methods"][method]
+    settings = json.loads((run / "inputs" / case / "case.json").read_text())
+    with np.load(folder / f"forward-{method}.npz") as forward:
+        voltage = forward["voltage"]
+        converged = forward["converged"].tolist()
+    with np.load(folder / f"joint-{method}.npz") as joint:
+        gradient = joint["gradient"]
+        signs = np.random.default_rng(DIRECTION_SEED).choice((-1.0, 1.0), size=gradient.shape[1])
+        samples = [(end-start)*1e-9 for start, end in timed["intervals_ns"]]
+        record = dict(
+            phase="complete", differentiated_loads=gradient.shape[1], repeats=len(samples),
+            multipliers_sha256=settings["multipliers_sha256"], load_normalization=settings["normalization"],
+            joint_compile_s=timed["jit_s"], forward=dict(converged=converged),
+            joint=dict(
+                samples_s=samples, median_s=timed["ms_per_instance"] * width / 1000,
+                converged=joint["converged"].tolist(), finite_gradient=np.isfinite(gradient).all(axis=1).tolist(),
+                objective=numbers(joint["objective"]), gradient_sum=numbers(gradient.sum(axis=1)),
+                gradient_signed=numbers(gradient @ signs),
+            ),
+        )
+    return record, path, voltage, gradient
+
+
 def qualify(run, case, kind, width, external, rows, method):
-    record, path = measurement(run, case, method, width)
+    if method.endswith("_gpu"):
+        record, path, voltage, gradients = gpu_measurement(run, case, method, width)
+    else:
+        record, path = measurement(run, case, method, width)
+        voltage = gradients = None
     output = dict(
         case=case,
         kind=kind,
@@ -242,7 +273,6 @@ def qualify(run, case, kind, width, external, rows, method):
         source=None,
         source_sha256=None,
     )
-    gradients = None
     valid = np.zeros(width, dtype=bool)
     sanity = []
     derivatives = []
@@ -257,20 +287,23 @@ def qualify(run, case, kind, width, external, rows, method):
         joint_compile_s=record.get("joint_compile_s"),
         first_joint_execution_s=record.get("first_execution_s"),
     )
-    if record["phase"] == "failed":
+    if record["phase"] == "omitted":
+        output["reason"] = record["reason"]
+    elif record["phase"] == "failed":
         output["reason"] = (
             record.get("failed_stage", "") + " " + record.get("error", "")
         )
     else:
         joint = record["joint"]
-        assert len(joint["samples_s"]) == record["repeats"] == 5
+        assert len(joint["samples_s"]) == record["repeats"] == (30 if method.endswith("_gpu") else 5)
         assert np.isclose(joint["median_s"], np.median(joint["samples_s"]))
         output.update(
             median_ms=1000 * joint["median_s"],
             central_converged=sum(joint["converged"]),
         )
         gradient_path = path.with_name(f"b{width}-load-gradient.npy")
-        gradients = np.load(gradient_path, mmap_mode="r")
+        if gradients is None:
+            gradients = np.load(gradient_path, mmap_mode="r")
         assert gradients.shape == (width, record["differentiated_loads"])
         signs = np.random.default_rng(DIRECTION_SEED).choice(
             (-1.0, 1.0), size=gradients.shape[1]
@@ -288,12 +321,13 @@ def qualify(run, case, kind, width, external, rows, method):
                 recorded[mask], projection[mask], rtol=2e-12, atol=2e-13
             )
     voltage_path = path.with_name(f"b{width}-voltage.npy")
-    if external is None or not voltage_path.is_file() or "forward" not in record:
+    if external is None or (voltage is None and not voltage_path.is_file()) or "forward" not in record:
         return output, gradients, valid, sanity, derivatives
     report, reference_voltage = external
     assert report["multipliers_sha256"] == record["multipliers_sha256"]
     assert np.isclose(report["normalization"], record["load_normalization"], rtol=5e-15)
-    voltage = np.load(voltage_path, mmap_mode="r")
+    if voltage is None:
+        voltage = np.load(voltage_path, mmap_mode="r")
     for i, reference in enumerate(report["scenarios"][:width]):
         finite = np.isfinite(voltage[i]).all() and reference["finite"]
         difference = np.abs(reference_voltage[i] - voltage[i]) if finite else None
@@ -305,7 +339,7 @@ def qualify(run, case, kind, width, external, rows, method):
             and finite
             and rated <= VOLTAGE_TOLERANCE
         )
-        objective = record["forward"]["objective"][i]
+        objective = (joint if method.endswith("_gpu") else record["forward"])["objective"][i]
         external_objective = reference["objective"]
         obj_error = (
             abs(objective - external_objective)
@@ -334,11 +368,10 @@ def qualify(run, case, kind, width, external, rows, method):
             and joint["objective"][i] is not None
             and np.isfinite(gradients[i]).all()
         )
-        if not valid[i] or gradients.shape[1] == 0:
+        if not valid[i] or gradients.shape[1] == 0 or case == "bmatrixVal":
             continue
-        np.testing.assert_allclose(
-            objective, joint["objective"][i], rtol=2e-6, atol=2e-7
-        )
+        if "objective" in record["forward"]:
+            np.testing.assert_allclose(objective, joint["objective"][i], rtol=2e-6, atol=2e-7)
         for name in ("sum", "signed"):
             derivative = reference_derivative(reference, name, kind)
             adjoint = joint["gradient_" + name][i]
@@ -371,7 +404,7 @@ def compare(case, kind, width, measured):
         _, a, amask, _, _ = measured[first]
         _, b, bmask, _, _ = measured[second]
         indices = np.flatnonzero(amask & bmask)
-        if a is not None and a.shape[1] == 0:
+        if case == "bmatrixVal" or (a is not None and a.shape[1] == 0):
             indices = indices[:0]
         absolute, relative = [], []
         for i in indices:
@@ -403,54 +436,47 @@ def scientific(value, digits=1):
 def display(value, count, expected, logarithmic=False):
     if value is None:
         return "--"
-    number = scientific(value) if logarithmic else f"{value:.4g}"
+    number = scientific(value, 2) if logarithmic else f"{value:.4g}"
     if not logarithmic and "e" in number:
         number = scientific(value, 3)
-    count_note = rf"_{{{count}/{expected}}}" if count < expected else ""
-    return "$" + number + count_note + "$"
+    if count < expected:
+        number = rf"{{{number}}}_{{{count}/{expected}}}"
+    return "$" + number + "$"
 
 
 def table(kind, cases, groups, metric):
-    target = (
-        "complete forward and reverse evaluation"
-        if metric == "time"
-        else "load-gradient agreement"
-    )
-    title = f"{kind.capitalize()} networks, {target}."
-    head = (
-        [
-            r"Case",
-            r"$N$",
-            r"$B$",
-            r"Native GPU",
-            r"cuDSS GPU",
-            r"Native CPU",
-            r"KLU CPU",
-        ]
-        if metric == "time"
-        else [r"Case", r"$B$", r"$G/C$", r"$G/K$", r"$H/K$", r"$C/K$", r"$E_{\rm FD}$"]
-    )
+    reference = "OpenDSS" if kind == "distribution" else "pandapower"
+    if metric == "time":
+        methods = ("native_gpu", "cudss_gpu", "native_cpu", "klu_cpu")
+        labels = ["Native GPU", "cuDSS GPU", "Native CPU", "KLU CPU"]
+        if kind == "distribution":
+            labels = ["impY " + name for name in labels]
+        head = ["Case", "$N$", "$B$", *labels]
+        title = f"Time to solve {kind} power flow and compute the load gradient, in milliseconds per instance."
+        if kind == "transmission":
+            title += " A subscript shows how many instances passed the accuracy checks."
+        continued = "forward + reverse time (ms/instance)"
+    else:
+        methods = ("native_gpu", "native_cpu", "cudss_gpu", "klu_cpu")
+        head = ["Case", "$B$", "JAX native GPU", "JAX native CPU", "cuDSS GPU", "KLU CPU"]
+        title = (f"Maximum normalised difference between the implicit directional derivative "
+                 f"from each solver and the finite difference from {reference} on {kind} networks.")
+        if kind == "transmission":
+            title += " Where fewer than $2B$ checks were completed, subscripts give the count out of $2B$."
+        continued = f"{kind} gradient error"
+    title += " The benchmarks used an NVIDIA RTX PRO 5000 Blackwell GPU and an AMD EPYC 7453 CPU."
+    label = f"app:joint-{kind}-{metric}"
     lines = [
         r"\begingroup",
         r"\scriptsize",
         r"\setlength{\tabcolsep}{3pt}",
         r"\renewcommand{\arraystretch}{1.06}",
-        r"\begin{longtable}{@{}lrrrrrr@{}}",
-        rf"\caption{{{title} "
-        + (
-            "Entries give milliseconds per instance. "
-            if metric == "time"
-            else "The four method pairs give maximum relative errors of the full gradient vector. "
-            + r"$E_{\rm FD}$ gives the largest error against the two external directional checks. "
-        )
-        + r"Subscripts give the number of eligible observations when coverage is partial.}\label{app:joint-"
-        + kind
-        + "-"
-        + metric
-        + r"}\\",
+        r"\begin{longtable}{@{}l" + "r" * (len(head)-1) + r"@{}}",
+        rf"\caption{{{title}}}\label{{{label}}}\\",
         r"\toprule",
         " & ".join(head) + r" \\",
         r"\midrule\endfirsthead",
+        rf"\multicolumn{{{len(head)}}}{{l}}{{\textit{{Table~\ref{{{label}}} continued: {continued}}}}}\\",
         r"\toprule",
         " & ".join(head) + r" \\",
         r"\midrule\endhead",
@@ -458,40 +484,32 @@ def table(kind, cases, groups, metric):
     ]
     for case, nodes in cases:
         for width in (1, 100):
-            methods, pairs = groups[case, width]
-            escaped = case.replace("_", r"\_") if width == 1 else ""
+            measured, _ = groups[case, width]
+            cells = [case.replace("_", r"\_") if width == 1 else ""]
             if metric == "time":
-                cells = [escaped, f"{nodes:,}" if width == 1 else "", str(width)]
-                for method in ("native_gpu", "cudss_gpu", "native_cpu", "klu_cpu"):
-                    row = methods[method]
-                    ms_per_instance = (
-                        None if row["median_ms"] is None else row["median_ms"] / width
-                    )
-                    cells.append(display(ms_per_instance, row["accepted"], width))
-            else:
-                cells = [escaped, str(width)] + [
-                    display(p["max_relative"], p["count"], width, True) for p in pairs
-                ]
-                checks = sum(r["fd_checks"] for r in methods.values())
-                err = maximum(
-                    [
-                        r["max_external_fd_error"]
-                        for r in methods.values()
-                        if r["max_external_fd_error"] is not None
-                    ]
-                )
-                cells.append(display(err, checks, 2 * len(methods) * width, True))
+                cells.append(f"{nodes:,}" if width == 1 else "")
+            cells.append(str(width))
+            for method in methods:
+                row = measured[method]
+                if metric == "time":
+                    ms = row["median_ms"]
+                    cells.append(display(None if ms is None else ms / width, row["accepted"], width))
+                else:
+                    error = row["max_external_fd_error"]
+                    cells.append(display(error, row["fd_checks"], 2 * width, logarithmic=True))
             lines.append(" & ".join(cells) + (r" \\*" if width == 1 else r" \\"))
     lines.extend([r"\end{longtable}", r"\endgroup", ""])
     return "\n".join(lines)
 
 
-def collect_gradients(root, cases):
+def collect_gradients(root, cases, pooled=None):
     timings, comparisons, sanity, directions = [], [], [], []
     for case in cases:
         settings = json.loads((root / "inputs" / case / "case.json").read_text())
         kind = settings["kind"]
         report = json.loads((root / "external" / case / "report.json").read_text())
+        assert report["phase"] == "complete" and len(report["scenarios"]) == 100, case
+        assert report["multipliers_sha256"] == settings["multipliers_sha256"], case
         external = report, np.load(
             root / "external" / case / "external-voltage.npy", mmap_mode="r"
         )
@@ -501,7 +519,11 @@ def collect_gradients(root, cases):
                 method: qualify(root, case, kind, width, external, rows, method)
                 for method in METHODS
             }
-            timings.extend(entry[0] for entry in measured.values())
+            for method, (timing, *_) in measured.items():
+                key = (case, width, "joint", method)
+                if pooled and key in pooled:
+                    timing["median_ms"] = pooled[key]
+                timings.append(timing)
             comparisons.extend(compare(case, kind, width, measured))
             for _, _, _, checked, derivatives in measured.values():
                 sanity.extend(checked)

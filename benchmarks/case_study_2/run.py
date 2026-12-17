@@ -93,16 +93,10 @@ CASES = {
         "case2869pegase",
         "case3120sp",
         "case9241pegase",
+        "ACTIVSg25k",
+        "ACTIVSg70k",
     ),
 }
-FORWARD_OPTIONS = (
-    "native_gpu",
-    "cpu_direct",
-    "cudss_gpu",
-    "native_direct_gpu",
-    "native_direct_cpu",
-)
-GRADIENT_OPTIONS = ("native_gpu", "native_cpu", "cudss_gpu", "klu_cpu")
 BATCH_SIZES = (1, 100)
 WORKERS = (1, 100)
 SEED = 0
@@ -197,7 +191,9 @@ def execute_job(job):
         )
 
 
-def render(output, cases):
+def write_tables(forward, gradients, figures):
+    """Use the same six tables for a fresh run and the paper records."""
+    from benchmarks.case_study_2.large_networks import paper_statistics
     from benchmarks.case_study_2 import distribution_forward, transmission_forward
     from benchmarks.case_study_2 import (
         distribution_gradient_time,
@@ -207,6 +203,20 @@ def render(output, cases):
         distribution_gradient_accuracy,
         transmission_gradient_accuracy,
     )
+    distribution_forward.write_table(forward, figures)
+    transmission_forward.write_table(forward, figures)
+    distribution_gradient_time.write_table(gradients, figures)
+    transmission_gradient_time.write_table(gradients, figures)
+    distribution_gradient_accuracy.write_table(gradients, figures)
+    transmission_gradient_accuracy.write_table(gradients, figures)
+    (figures / "paper-summary.json").write_text(
+        json.dumps(paper_statistics(forward, gradients), indent=2, allow_nan=False) + "\n"
+    )
+
+
+def render(output, cases, reference_catalogue=None, rechecks=()):
+    from benchmarks.case_study_2.compare_pr import pooled_times
+    from benchmarks.case_study_2.distribution_gradient_accuracy import collect_gradients
     from benchmarks.case_study_2.forward_catalogue import (
         collect_forward,
         plot_catalogue,
@@ -215,19 +225,15 @@ def render(output, cases):
 
     figures = output / "figures"
     figures.mkdir(exist_ok=True)
-    forward = collect_forward(output, cases, FORWARD_OPTIONS)
+    pooled = pooled_times(output, rechecks)
+    forward = collect_forward(output, cases, reference_catalogue, pooled)
     plot_catalogue(forward, figures)
     plot_large_networks(forward, figures)
-    distribution_forward.write_table(forward, figures)
-    transmission_forward.write_table(forward, figures)
-    gradients = distribution_gradient_accuracy.collect_gradients(output, cases)
-    distribution_gradient_time.write_table(gradients, figures)
-    transmission_gradient_time.write_table(gradients, figures)
-    distribution_gradient_accuracy.write_table(gradients, figures)
-    transmission_gradient_accuracy.write_table(gradients, figures)
+    gradients = collect_gradients(output, cases, pooled)
+    write_tables(forward, gradients, figures)
 
 
-def run_experiments(output, cases, stage, gpu, timeout):
+def run_experiments(output, cases, stage, gpu, timeout, omit_cudss_joint=()):
     output.mkdir(parents=True, exist_ok=True)
     source_files = [
         *sorted((ROOT / "src/sageflex").rglob("*.py")),
@@ -250,6 +256,7 @@ def run_experiments(output, cases, stage, gpu, timeout):
         seed=SEED,
         repeats=REPEATS,
         warmups=WARMUPS,
+        alternating_gpu=dict(repeats=30, warmups=6, omit_cudss_joint=omit_cudss_joint),
         source_sha256=hashes,
         python=sys.version,
         platform=platform.platform(),
@@ -276,21 +283,19 @@ def run_experiments(output, cases, stage, gpu, timeout):
         },
         timestamp=datetime.now(timezone.utc).isoformat(),
     )
-    (output / "protocol.json").write_text(json.dumps(specification, indent=2) + "\n")
-    roles = (
-        ("inputs", "external-forward", "forward", "external-gradient", "gradients")
-        if stage == "all"
-        else (stage,)
-    )
+    (output / f"protocol-{stage}.json").write_text(json.dumps(specification, indent=2) + "\n")
+    campaigns = {
+        "cpu": (("forward", ("cpu_direct", "native_direct_cpu")),
+                ("gradients", ("native_cpu", "klu_cpu"))),
+        "auxiliary": (("forward", ("native_gpu",)),),
+        "inputs": (("inputs", (None,)),),
+        "external-forward": (("external-forward", (None,)),),
+        "external-gradient": (("external-gradient", (None,)),),
+    }
+    stages = ("inputs", "external-forward", "external-gradient", "cpu", "auxiliary") if stage == "all" else (stage,)
     for case in cases:
         kind = next(kind for kind, names in CASES.items() if case in names)
-        for role in roles:
-            if role == "forward":
-                options = FORWARD_OPTIONS
-            elif role == "gradients":
-                options = GRADIENT_OPTIONS
-            else:
-                options = (None,)
+        for role, options in (entry for name in stages for entry in campaigns[name]):
             for option in options:
                 name = f"{case}-{role}" + (f"-{option}" if option else "")
                 job = dict(
@@ -299,6 +304,10 @@ def run_experiments(output, cases, stage, gpu, timeout):
                 path = output / "jobs" / f"{name}.json"
                 path.parent.mkdir(exist_ok=True)
                 path.write_text(json.dumps(job, indent=2) + "\n")
+                if role == "forward":
+                    report_path = output / role / option / case / "report.json"
+                    report_path.parent.mkdir(parents=True, exist_ok=True)
+                    report_path.write_text(json.dumps(dict(case=case, option=option, rows=[], status="running")) + "\n")
                 environment = dict(
                     os.environ,
                     CUDA_VISIBLE_DEVICES=str(gpu),
@@ -306,6 +315,7 @@ def run_experiments(output, cases, stage, gpu, timeout):
                         "cuda" if option and option.endswith("gpu") else "cpu"
                     ),
                     XLA_PYTHON_CLIENT_PREALLOCATE="false",
+                    JAX_ENABLE_X64="1",
                     JAX_ENABLE_COMPILATION_CACHE="false",
                     MPLCONFIGDIR="/tmp/sageflex-benchmark-matplotlib",
                 )
@@ -318,7 +328,10 @@ def run_experiments(output, cases, stage, gpu, timeout):
                     "NUMEXPR_NUM_THREADS",
                     "NUMBA_NUM_THREADS",
                 ):
-                    environment[variable] = "1"
+                    if role in ("gradients", "forward") and not option.endswith("gpu"):
+                        environment.pop(variable, None)
+                    else:
+                        environment[variable] = "1"
                 command = [
                     sys.executable,
                     "-m",
@@ -326,13 +339,6 @@ def run_experiments(output, cases, stage, gpu, timeout):
                     "--job",
                     str(path),
                 ]
-                if role in ("gradients", "forward") and not option.endswith("gpu"):
-                    command = [
-                        "taskset",
-                        "-c",
-                        str(min(os.sched_getaffinity(0))),
-                        *command,
-                    ]
                 print(name, flush=True)
                 with path.with_suffix(".log").open("w") as log:
                     job_process = subprocess.Popen(
@@ -356,16 +362,10 @@ def run_experiments(output, cases, stage, gpu, timeout):
                 if code != 0:
                     # A solver failure is a measured catalogue outcome, not a successful timing.
                     if role == "forward":
-                        target = output / role / option / case
-                        target.mkdir(parents=True, exist_ok=True)
-                        (target / "report.json").write_text(
-                            json.dumps(
-                                dict(
-                                    status=str(code), rows=[], case=case, option=option
-                                )
-                            )
-                            + "\n"
-                        )
+                        # A later batch can fail after an earlier one has finished.
+                        report = json.loads(report_path.read_text())
+                        report["status"] = str(code)
+                        report_path.write_text(json.dumps(report, indent=2) + "\n")
                     elif role == "gradients":
                         target = output / role / option / case
                         target.mkdir(parents=True, exist_ok=True)
@@ -388,6 +388,9 @@ def run_experiments(output, cases, stage, gpu, timeout):
                             f'{name} failed; inspect {path.with_suffix(".log")}'
                         )
     if stage == "all":
+        from benchmarks.case_study_2.interleaved import run_gpu
+
+        run_gpu(output, cases, gpu, BATCH_SIZES, omit_cudss_joint)
         render(output, cases)
 
 
@@ -404,23 +407,35 @@ if __name__ == "__main__":
         choices=(
             "all",
             "inputs",
+            "gpu",
+            "cpu",
             "external-forward",
-            "forward",
+            "auxiliary",
             "external-gradient",
-            "gradients",
             "plot",
         ),
         default="all",
     )
     parser.add_argument("--gpu", type=int, default=0)
+    parser.add_argument("--reference-catalogue", type=Path, help="Reuse published external worker times in --stage plot.")
+    parser.add_argument("--inputs", type=Path, help="Prepared inputs for --stage gpu.")
+    parser.add_argument("--rechecks", nargs="+", type=Path, default=(),
+                        help="Include every timed GPU call from these repeat runs in the medians.")
+    parser.add_argument("--batches", nargs="+", type=int, choices=BATCH_SIZES, default=BATCH_SIZES)
+    parser.add_argument("--omit-cudss-joint", nargs="+", default=(), metavar="NETWORK:B",
+                        help="Omit cuDSS value and gradient calls that exceed GPU memory.")
     parser.add_argument("--timeout", type=float, default=3600)
     parser.add_argument("--job", type=Path)
     args = parser.parse_args()
     if args.job:
         execute_job(json.loads(args.job.read_text()))
+    elif args.stage == "gpu":
+        from benchmarks.case_study_2.interleaved import run_gpu
+
+        run_gpu(args.output, args.cases, args.gpu, args.batches, args.omit_cudss_joint, args.inputs)
     elif args.stage == "plot":
-        render(args.output.resolve(), args.cases)
+        render(args.output.resolve(), args.cases, args.reference_catalogue, args.rechecks)
     else:
         run_experiments(
-            args.output.resolve(), args.cases, args.stage, args.gpu, args.timeout
+            args.output.resolve(), args.cases, args.stage, args.gpu, args.timeout, args.omit_cudss_joint
         )
