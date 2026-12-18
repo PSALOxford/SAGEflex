@@ -221,12 +221,15 @@ training metric is not a per-update cost and must not be paired with one day.
 :::{figure} /_static/gallery/transdistnet.gif
 :class: sf-paper
 :width: 100%
-:alt: Animation of feeder exchanges on case30 with three IEEE13 feeders, including device histories.
+:alt: Separate transmission and distribution node voltage ranges, line loading and device histories.
 
-A GradMAP policy on coupled feeders. The device traces show actual
-power before the transmission model scales each feeder’s exchange.
+A GradMAP policy on Case30 and three IEEE 13-bus distribution networks.
+The device totals show power before the transmission model applies its scaling factor.
 [Run details](reproducibility/policy-gallery.md#transmissiondistribution)
 :::
+
+The policy gallery and training tutorials use the same Matplotlib animation
+API. GIF export uses the existing Pillow writer and needs no external encoder.
 
 ```python
 import sageflex
@@ -236,7 +239,6 @@ animation = sageflex.animate_run(
     save_path="dispatch.gif",
     evaluation_seed=1001,
     episode_index=0,
-    show_device_history=True,  # Optional; defaults to False.
 )
 ```
 
@@ -246,28 +248,29 @@ If you passed `nominal_reset=True` to `sageflex.evaluate`, pass it to
 `sageflex.animate_run` too. This starts the animation from the same device states. See the
 {doc}`reproducibility/policy-gallery` for complete training examples.
 
-`show_device_history=True` adds a fixed bottom row to `animate_run`,
-`animate_rollout`, or `animate_rollout_grid`:
+The animation selects panels for the network, installed devices and
+available telemetry. The clock marks the start of
+each interval. The SOC and temperature markers show the state at its end.
+The faint curves show the rest of the recorded day. Set `peak_hours=(16, 19)`
+to shade an interval on the price, heat pump and temperature plots.
 
-- Battery SOC: `100 × sum(stored energy) / sum(capacity)` (%).
-- Heat pumps: arithmetic mean indoor temperature (°C).
-- Generators: total electrical output (kW, positive generation).
+- **Total PCC power** sums signed power at the shared home connection.
+  Import is positive. Export is negative.
+- **Total heat pump power**, **Total generator output** and **Total solar output**
+  sum the corresponding devices at each step. Generation is positive.
+- **Mean battery SOC** is total stored energy divided by total battery
+  capacity, expressed as a percentage. **Mean indoor temperature** is
+  the arithmetic mean over heat pumps.
+- **Node voltage range** covers all energised phases, including the reference
+  node. **Peak line loading** is the highest loading relative to the branch
+  rating. Coupled systems report transmission (Tx) and distribution (Dx)
+  separately. The Dx chart shows limit lines when the networks share bounds.
+  The plotted range includes all nodes. Check the configured constraint
+  indices when assessing violations.
 
-Missing device types leave their panels blank. Other device types do not add
-panels. The default is `False`; the website gallery enables all three panels.
-These aggregate curves do not show individual devices' constraint compliance.
-
-For an existing `RolloutTrace`, use `animate_rollout(env, trace, ...)` instead.
-For grid animations, collect the trace with `include_grid_telemetry=True`.
-This option is available in `collect_rollout` and `collect_policy_rollout`;
-`animate_run` selects it automatically.
-The plot does not run a second simulation. It shows agent net power, device
-dispatch, and available network measurements. HEMS shows agent/device ownership;
-DistNet shows physical feeder connections; TransDistNet includes the transmission
-mesh and every feeder. Layout coordinates are schematic, not geographic.
-Grid plots use the tutorial style: bus color shows voltage, line color shows
-loading, and device color shows net power. HEMS uses ownership links and stored
-energy instead of voltage and line current.
+For a recorded `RolloutTrace`, use `animate_rollout`. Collect grid telemetry
+with `include_grid_telemetry=True` in `collect_rollout` or
+`collect_policy_rollout`. The saved-run entry point selects it automatically.
 
 ```python
 from sageflex.viz_tools import animate_rollout
@@ -275,14 +278,10 @@ from sageflex.viz_tools import animate_rollout
 animation = animate_rollout(env, trace, save_path="dispatch.gif", show=False)
 ```
 
-The complete trace sets the color and axis limits once. Histories appear up to
-the current transition; future samples remain hidden. Positive net power means
-import; negative means export.
-The agent sum excludes fixed network demand and network losses. The substation
-curve includes them, so these two curves need not coincide.
-Failed network solves leave gaps in the voltage history and show a warning in
-the corresponding frame. Neither a valid power-flow solve nor an animation
-proves constraint satisfaction.
+Network layouts are schematic. Node colour shows the worst phase voltage
+and line width shows loading. Failed solves leave missing measurements grey
+and display a warning. In coupled systems a failed transmission solve
+leaves valid distribution measurements visible.
 
 Custom environments can supply `AnimationTopology(positions, edges,
 agent_nodes, labels)`. `positions` is a finite `(nodes, 2)` NumPy array; `edges`

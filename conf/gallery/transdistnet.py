@@ -3,7 +3,7 @@
 from copy import deepcopy
 
 from hems import config as hems_config
-from sageflex.envs import TransDistNetEnv
+from clock_features import ClockCoupled
 from sageflex.envs.trans_distnet_env import DistributionFeeder, EnvironmentParameters
 from sageflex.agents.example_fleets import heterogeneous_grid_agent_configs
 
@@ -19,7 +19,12 @@ for name, bus in (("A", 7), ("B", 21), ("C", 30)):
 
 config = deepcopy(hems_config)
 config.update(
-    environment=TransDistNetEnv,
+    environment=ClockCoupled,
+    training_updates=400,
+    num_parallel_envs=64,
+    hidden_dims=(32, 32),
+    validation_interval_chunks=2,
+    checkpoint_interval_chunks=2,
     network_name="ieee13",
     run_name="gallery_transdistnet",
     agent_configs=agents,

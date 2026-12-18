@@ -4,28 +4,41 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from dataclasses import dataclass
+from functools import partial
 from itertools import zip_longest
 from pathlib import Path
-from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.animation import FFMpegWriter, FuncAnimation, PillowWriter
-from matplotlib.cm import ScalarMappable
+from matplotlib.animation import FuncAnimation
 from matplotlib.collections import LineCollection
-from matplotlib.colors import Normalize, to_rgb
+from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.lines import Line2D
-from matplotlib.transforms import Bbox, TransformedBbox
-from PIL import Image
+from matplotlib.patches import Circle, Rectangle
 
+from sageflex.evaluation.rollouts import RolloutTrace
 from sageflex.networks.distribution import DistributionNetwork
 from sageflex.networks.transmission_distribution import (
     TransmissionDistributionNetwork,
 )
+from sageflex.viz_tools.animation import (
+    DX,
+    GREEN,
+    INK,
+    MUTED,
+    ORANGE,
+    TX,
+    _animate_dispatch,
+    _battery,
+    _line,
+    _text,
+    _voltage_panel,
+)
 
-from sageflex.evaluation.rollouts import RolloutTrace
-from sageflex.viz_tools.network_series import substation_power_series
-
+VOLTAGE = LinearSegmentedColormap.from_list("voltage", ["#548ac1", "white", "#ce652e"]).with_extremes(
+    bad="#c6cdd1"
+)
+LOADING = LinearSegmentedColormap.from_list("loading", ["#a1b1bc", "#133653"]).with_extremes(bad="#a7adac")
 
 _RESOURCE_MARKERS = {"battery": "o", "heat_pump": "s", "gen": "^"}
 
@@ -71,50 +84,10 @@ class RolloutNetworkTrace:
     line_currents: np.ndarray
     max_line_current: np.ndarray
     line_loading_ratios: np.ndarray | None = None
-
-
-class _FixedPalettePillowWriter(PillowWriter):
-    """Encode every GIF frame with one palette so fixed legends do not flicker."""
-
-    def finish(self) -> None:
-        # Progressive histories are absent from frame zero. Reserve their line
-        # colors explicitly so GIF quantization cannot merge later curves.
-        line_colors = list(
-            dict.fromkeys(
-                tuple(round(channel * 255) for channel in to_rgb(line.get_color()))
-                for axis in self.fig.axes
-                for line in axis.lines
-            )
-        )[:64]
-        sampled_colors = 256 - len(line_colors)
-        palette = (
-            self._frames[0]
-            .convert("RGB")
-            .quantize(
-                colors=sampled_colors,
-                method=Image.Quantize.MEDIANCUT,
-                dither=Image.Dither.NONE,
-            )
-        )
-        palette.putpalette(
-            palette.getpalette()[: sampled_colors * 3]
-            + [channel for color in line_colors for channel in color]
-        )
-        frames = [
-            frame.convert("RGB").quantize(
-                palette=palette,
-                dither=Image.Dither.NONE,
-            )
-            for frame in self._frames
-        ]
-        frames[0].save(
-            self.outfile,
-            save_all=True,
-            append_images=frames[1:],
-            duration=int(1000 / self.fps),
-            loop=0,
-            optimize=False,
-        )
+    # Coupled traces retain the two physical layers for separate history axes.
+    transmission_line_count: int = 0
+    transmission_voltage_range: tuple[np.ndarray, np.ndarray] | None = None
+    distribution_voltage_range: tuple[np.ndarray, np.ndarray] | None = None
 
 
 def _distribution_network(env) -> DistributionNetwork:
@@ -872,45 +845,16 @@ def _build_coupled_trace(env, rollout) -> RolloutNetworkTrace:
         line_currents,
         finite_extreme(line_currents.T),
         np.concatenate(loading, axis=1),
+        transmission_line_count=loading[0].shape[1],
+        transmission_voltage_range=(voltage_min[0], voltage_max[0]),
+        distribution_voltage_range=(
+            finite_extreme(voltage_min[1:], minimum=True),
+            finite_extreme(voltage_max[1:]),
+        ),
     )
 
 
-def _device_marker(device_type: str, *, case_coordinates: bool = False) -> str:
-    if case_coordinates:
-        return _RESOURCE_MARKERS.get(device_type, "o")
-    if device_type == "battery":
-        return "s"
-    if device_type == "heat_pump":
-        return "D"
-    if device_type == "gen":
-        return "^"
-    return "o"
-
-
-def _save_animation(anim: FuncAnimation, save_path: Path, fps: int, dpi: int) -> None:
-    suffix = save_path.suffix.lower()
-    if suffix == ".gif":
-        writer = _FixedPalettePillowWriter(fps=fps)
-    elif suffix in {".mp4", ".m4v"}:
-        writer = FFMpegWriter(fps=fps)
-    else:
-        raise ValueError(
-            "Animation output must end with `.gif`, `.mp4`, or `.m4v` "
-            f"(got {save_path})."
-        )
-
-    save_path.parent.mkdir(parents=True, exist_ok=True)
-    anim.save(str(save_path), writer=writer, dpi=dpi)
-
-
-def _prepare_display_positions(
-    layout: GridLayout,
-) -> tuple[
-    np.ndarray,
-    np.ndarray,
-    tuple[tuple[tuple[float, float], tuple[float, float]], ...],
-    tuple[tuple[tuple[float, float], tuple[float, float]], ...],
-]:
+def _prepare_display_positions(layout: GridLayout) -> tuple[np.ndarray, np.ndarray]:
     bus_positions = np.array(layout.bus_positions, dtype=np.float32, copy=True)
     device_positions = np.array(layout.device_positions, dtype=np.float32, copy=True)
 
@@ -939,107 +883,328 @@ def _prepare_display_positions(
     bus_positions *= overall_scale
     device_positions *= overall_scale
 
-    line_segments = tuple(
-        (
-            tuple(bus_positions[from_bus_index]),
-            tuple(bus_positions[to_bus_index]),
-        )
-        for from_bus_index, to_bus_index in layout.line_bus_pairs
+    return bus_positions, device_positions
+
+
+# Fixed drawing coordinates apply only to the standard IEEE13 connectivity.
+_IEEE13 = {
+    "650": (125, 390),
+    "632": (290, 390),
+    "633": (474, 223),
+    "634": (673, 223),
+    "645": (474, 315),
+    "646": (673, 315),
+    "671": (474, 480),
+    "680": (673, 390),
+    "684": (673, 480),
+    "611": (844, 422),
+    "652": (844, 538),
+    "692": (673, 628),
+    "675": (844, 628),
+}
+_ROUTES = {
+    ("650", "632"): [],
+    ("632", "633"): [(378, 302), (378, 245), (400, 223)],
+    ("632", "645"): [(347, 390), (422, 315)],
+    ("645", "646"): [],
+    ("632", "671"): [(380, 480)],
+    ("671", "680"): [(564, 390)],
+    ("671", "684"): [],
+    ("684", "611"): [(731, 422)],
+    ("684", "652"): [(731, 538)],
+    ("671", "692"): [(560, 566), (560, 605), (583, 628)],
+    ("692", "675"): [],
+}
+
+
+def _uses_schematic(layout, kinds):
+    names = layout.bus_names
+    if len(names) != 13 or set(names) != set(_IEEE13) or set(kinds) - {"battery", "solar", "demand"}:
+        return False
+    lines = {frozenset((names[u], names[v])) for u, v in layout.line_bus_pairs}
+    meters = [names[k] for k in layout.device_bus_indices[kinds == "battery"]]
+    return (
+        lines == {frozenset(pair) for pair in _ROUTES}
+        and {frozenset((names[u], names[v])) for u, v in layout.transformer_bus_pairs}
+        == {frozenset(("633", "634"))}
+        and bool(meters)
+        and set(meters) <= {"632", "633", "634", "680", "671", "652", "692", "675"}
+        and all(meters.count(k) <= 2 for k in meters)
     )
-    transformer_segments = tuple(
-        (
-            tuple(bus_positions[from_bus_index]),
-            tuple(bus_positions[to_bus_index]),
-        )
-        for from_bus_index, to_bus_index in layout.transformer_bus_pairs
-    )
-    return bus_positions, device_positions, line_segments, transformer_segments
 
 
-def _history_clip(axis, artists):
-    """Reveal recorded history without changing its full-episode axis limits."""
-    axis.set_xlim(axis.get_xlim())
-    axis.set_ylim(axis.get_ylim())
-    left = axis.get_xlim()[0]
-    bounds = Bbox.from_extents(left, 0, left, 1)
-    clip = TransformedBbox(bounds, axis.get_xaxis_transform())
-    for artist in artists:
-        artist.set_clip_box(clip)
-    return bounds
+def _network_positions(ax, layout, devices, scale):
+    """Fit the actual grid coordinates into one area per network layer."""
+    buses, ports = _prepare_display_positions(layout)
+    names = layout.bus_names
+    n = len(names)
+    xy = np.vstack((buses, ports))
+
+    def place(indices, x, y, w, h):
+        points = xy[indices]
+        fraction = (points - points.min(axis=0)) / np.maximum(np.ptp(points, axis=0), 1e-7)
+        xy[indices] = [x, y + h] + fraction * [w, -h]
+
+    if scale is None:
+        place([*range(n), *(n + devices)], 62, 211, 787, 355)
+        _text(ax, 48, 170, "Distribution network", 22, bold=True)
+        _text(
+            ax,
+            863,
+            170,
+            f"{n} buses   ·   {len(layout.line_bus_pairs)} lines",
+            19,
+            MUTED,
+            align="right",
+        )
+    else:
+        _text(ax, 48, 170, "Transmission network", 21, bold=True)
+        _text(
+            ax,
+            863,
+            170,
+            f"Distribution network scaling ×{scale}",
+            18,
+            MUTED,
+            align="right",
+        )
+        tx = [i for i, name in enumerate(names) if ":" not in name]
+        place(tx, 68, 202, 771, 112)
+        ties = sorted(
+            ((u, v) for u, v in layout.transformer_bus_pairs if u in tx and v not in tx),
+            key=lambda pair: buses[pair[1], 0],
+        )
+        width = 840 / len(ties)
+        for col, (u, v) in enumerate(ties):
+            stem = names[v].split(":")[0]
+            members = [j for j, name in enumerate(names) if name.startswith(stem + ":")]
+            owned = [n + k for k in devices if layout.device_bus_indices[k] in members]
+            left = 38 + col * width
+            place(members + owned, left + 22, 431, width - 44, 145)
+            center = left + width / 2
+            ax.add_patch(Rectangle((left + 5, 351), width - 10, 59, ec="none", fc="white", zorder=2))
+            label = "Distribution network " + stem.removeprefix("feeder_")
+            _text(
+                ax,
+                center,
+                375,
+                label,
+                min(19, (width - 12) / (0.58 * len(label))),
+                align="center",
+                bold=True,
+            )
+            _text(
+                ax,
+                center,
+                399,
+                "Bus " + names[u].removeprefix("T"),
+                18,
+                MUTED,
+                align="center",
+            )
+    for u, v in layout.transformer_bus_pairs:
+        tie = (":" in names[u]) != (":" in names[v])
+        _line(ax, xy[[u, v]], dashed=tie)
+    for i in devices:
+        _line(ax, xy[[layout.device_bus_indices[i], n + i]], width=1.1, dashed=True)
+    return xy[:n], xy[n:], [xy[[u, v]] for u, v in layout.line_bus_pairs]
 
 
-def _add_device_history(fig, env, rollout, times):
-    """Add three fixed aggregate panels; absent device types leave blank panels."""
-    width, height = fig.get_size_inches()
-    scale = height / (height + 2.6)
-    legend_boxes = [
-        legend.get_bbox_to_anchor().transformed(fig.transFigure.inverted())
-        for legend in fig.legends
-    ]
-    fig.set_layout_engine(None)
-    fig.set_size_inches(width, height + 2.6)
-    for axis in fig.axes:
-        left, bottom, panel_width, panel_height = axis.get_position().bounds
-        axis.set_position(
-            (left, 1 - scale + bottom * scale, panel_width, panel_height * scale)
-        )
-    for text in fig.texts:
-        x, y = text.get_position()
-        text.set_position((x, 1 - scale + y * scale))
-    for legend, box in zip(fig.legends, legend_boxes, strict=True):
-        legend.set_bbox_to_anchor(
-            (box.x0, 1 - scale + box.y0 * scale, box.width, box.height * scale),
-            transform=fig.transFigure,
-        )
-    clips = []
-    kinds = np.asarray(getattr(env, "device_types_list", ()))
-    for column, (kind, title, unit) in enumerate(
-        (
-            ("battery", "Aggregate battery SOC", "SOC (%)"),
-            ("heat_pump", "Mean indoor temperature", "Temperature (°C)"),
-            ("gen", "Total generator output", "Power (kW)"),
-        )
-    ):
-        axis = fig.add_axes((0.07 + column * 0.31, 0.055, 0.26, 0.115))
-        axis.set_title(title, fontsize=12)
-        axis.spines[["top", "right"]].set_visible(False)
-        indices = np.flatnonzero(kinds == kind)
-        if not indices.size:
-            axis.set_xticks([])
-            axis.set_yticks([])
+def _schematic(ax, layout, devices):
+    names = layout.bus_names
+    buses = np.array([_IEEE13[name] for name in names])
+    ports = np.zeros_like(layout.device_positions)
+    segments = []
+    for u, v in layout.line_bus_pairs:
+        a, b = names[u], names[v]
+        if (a, b) not in _ROUTES:
+            a, b = b, a
+        segments.append([_IEEE13[a], *_ROUTES[a, b], _IEEE13[b]])
+    _line(ax, [(474, 223), (673, 223)], INK)
+    for x in (565, 581):
+        ax.add_patch(Circle((x, 223), 13, fc="white", ec=MUTED, lw=1.4, zorder=2))
+    ax.add_patch(Circle((65, 390), 21, fc="white", ec=INK, lw=1.5))
+    x = np.linspace(-13, 13, 26)
+    _line(ax, np.column_stack([65 + x, 390 + 7 * np.sin(x * np.pi / 13)]), INK, 2)
+    _line(ax, [(86, 390), (125, 390)], INK, 2)
+    for i, name in enumerate(names):
+        battery = devices[layout.device_bus_indices[devices] == i]
+        if not len(battery):
             continue
-        if kind == "battery":
-            capacity = np.asarray(env.capacity_list)[indices].sum()
-            series = (
-                100
-                * np.asarray(rollout.telemetry["soc_kWh"])[:, indices].sum(axis=1)
-                / capacity
-            )
-        elif kind == "heat_pump":
-            series = np.asarray(rollout.telemetry["indoor_temp_degC"])[:, indices].mean(
-                axis=1
-            )
+        x, y = buses[i]
+        right = name == "680"
+        bx = x + (95 if right else -26 if name == "671" else 0)
+        by = y + (
+            -60
+            if name in ("632", "633", "634", "652")
+            else (0 if len(battery) == 1 else -62)
+            if right
+            else 60
+        )
+        if len(battery) == 1:
+            ports[battery[0]] = bx, by
+            _line(ax, [(x, y), (bx, by)], dashed=True)
         else:
-            series = -np.asarray(rollout.telemetry["device_net_load_kW"])[
-                :, indices
-            ].sum(axis=1)
-        axis.plot(
-            times,
-            series,
-            color=("#2563eb", "#d97706", "#059669")[column],
-            linewidth=1.6,
+            mid = by + 30 if right else (y + by) / 2
+            _line(ax, [(x, y), (bx, y), (bx, mid)], dashed=True)
+            _line(
+                ax,
+                [(bx - 29, by), (bx - 29, mid), (bx + 29, mid), (bx + 29, by)],
+                dashed=True,
+            )
+            ports[battery] = [(bx - 29, by), (bx + 29, by)]
+    _text(ax, 48, 180, "Battery operation", 22, bold=True)
+    return buses, ports, segments
+
+
+def _grid(env, layout, trace, ratios, schematic, show_bus_labels, show_device_labels, ax):
+    kinds = np.asarray(env.device_types_list)
+    devices = np.flatnonzero(np.isin(kinds, ["battery", "gen", "heat_pump"]))
+    coupled = trace.transmission_line_count > 0
+    scale = None
+    if coupled:
+        scale = ", ".join(f"{v:g}" for v in np.unique(env.network.transmission.distribution_power_scale))
+    buses, ports, segments = (
+        _schematic(ax, layout, devices) if schematic else _network_positions(ax, layout, devices, scale)
+    )
+    lines = LineCollection(segments, zorder=1, capstyle="round")
+    ax.add_collection(lines)
+    slack = np.isin(np.arange(len(buses)), layout.slack_bus_indices)
+    radius = 11 if schematic else 6.2 if coupled else 3.5
+    nodes = []
+    for mask, symbol in [(slack, "s"), (~slack, "o")]:
+        nodes.append(
+            (
+                mask,
+                ax.scatter(
+                    *buses[mask].T,
+                    s=(1.44 * radius) ** 2,
+                    marker=symbol,
+                    ec=INK,
+                    lw=1.3 if schematic else 0.8,
+                    zorder=3,
+                ),
+            )
         )
-        axis.set(
-            xlabel="Time step"
-            if np.issubdtype(times.dtype, np.integer)
-            else "Episode time (h)",
-            ylabel=unit,
-            xlim=(times[0] - 0.01, times[-1] + 0.01),
+    if show_bus_labels:
+        for name, (x, y) in zip(layout.bus_names, buses, strict=True):
+            below = schematic and name in (
+                "650",
+                "632",
+                "633",
+                "634",
+                "645",
+                "646",
+                "684",
+                "680",
+                "652",
+            )
+            _text(
+                ax,
+                x - (37 if name == "652" else 13 if name == "671" else 0),
+                y + (-18 if name == "652" else 42 if below else -23 if schematic else -9),
+                name,
+                21 if schematic else 13,
+                align="center",
+            )
+    if show_device_labels:
+        for k in devices:
+            x, y = ports[k]
+            _text(ax, x, y - 15, str(env.device_display_names[k]), 13, align="center")
+    # A large generator should not make a smaller battery look idle.
+    peak_power = np.max(np.abs(trace.device_net_loads), axis=1, keepdims=True)
+    power = trace.device_net_loads / np.maximum(peak_power, 1e-8)
+    battery_icons = []
+    symbols = []
+    if set(kinds) & {"gen", "heat_pump"}:
+        for kind, marker, color in [
+            ("battery", "s", GREEN),
+            ("heat_pump", "D", "#91579b"),
+            ("gen", "^", "#806127"),
+        ]:
+            idx = np.flatnonzero(kinds == kind)
+            if not idx.size:
+                continue
+            points = ax.scatter(
+                *ports[idx].T,
+                marker=marker,
+                s=88 if coupled else 29,
+                ec=color,
+                lw=0.9,
+                zorder=4,
+            )
+            symbols.append((kind, idx, points, color))
+        for x, kind, label, marker, col in [
+            (59, "battery", "Charging", "s", GREEN),
+            (232, "battery", "Discharging", "s", ORANGE),
+            (446, "heat_pump", "Heat pumps", "D", "#91579b"),
+            (683, "gen", "Generators", "^", "#806127"),
+        ]:
+            if kind in kinds:
+                ax.scatter(x, 623, marker=marker, c=col, s=93)
+                _text(
+                    ax,
+                    x + 18,
+                    630,
+                    label if kind == "battery" else f"{label} ({sum(kinds == kind)})",
+                    18,
+                )
+    elif len(devices):
+        battery_icons = [(k, _battery(ax, *ports[k], 1 if schematic else 0.7)) for k in devices]
+        for i, (v, label) in enumerate([(1, "Charging"), (-1, "Discharging"), (0, "Near zero")]):
+            x, y = (66, 217 + 42 * i) if schematic else (80 + 274 * i, 622)
+            _battery(ax, x, y, 0.84)(v)
+            _text(ax, x + 38, y + 7, label, 20)
+    if schematic:
+        _text(ax, 48, 565, "Line maxima", 22, bold=True)
+        _line(ax, [(48, 582), (310, 582)])
+        _text(ax, 48, 614, "Loading", 21)
+        _text(ax, 48, 656, "Current", 21)
+        load = _text(ax, 308, 614, "", 21, align="right")
+        current = _text(ax, 308, 656, "", 21, align="right")
+    else:
+        _line(ax, [(48, 659), (864, 659)])
+        _text(ax, 48, 698, "Line maxima", 21, bold=True)
+        current = _text(ax, 260, 698, "", 21)
+        load = _text(ax, 583, 698, "", 21)
+    _line(ax, [(48, 732), (865, 732)])
+    _text(ax, 48, 772, "Node voltage (p.u.)", 21, bold=True)
+    _text(ax, 491, 772, "Line loading", 21, bold=True)
+    for i, t in enumerate([0.0, 0.5, 1.0]):
+        x = 61 + 122 * i
+        ax.add_patch(Circle((x, 810), 11, fc=VOLTAGE(t), ec=INK, lw=1.1))
+        _text(ax, x + 22, 817, f"{0.9 + 0.2 * t:.2f}", 20)
+        x = 493 + 125 * i
+        _line(ax, [(x, 810), (x + 36, 810)], LOADING(t**0.7), 1.8 + 3.8 * t)
+        _text(ax, x + 51, 817, f"{100 * t:.0f}%", 20)
+
+    def update(i):
+        for mask, artist in nodes:
+            artist.set_facecolors(VOLTAGE((trace.bus_voltages[i, mask] - 0.9) / 0.2))
+        ratio = ratios[i]
+        lines.set_color(LOADING(ratio**0.7))
+        lines.set_linewidths(0.72 * (1.8 + 3.8 * np.nan_to_num(ratio)))
+        for k, icon in battery_icons:
+            icon(power[k, i])
+        for kind, idx, points, color in symbols:
+            values = power[idx, i]
+            fill = np.where(
+                abs(values) < 0.015,
+                "#f0f2f2",
+                np.where(values < 0, ORANGE, GREEN) if kind == "battery" else color,
+            )
+            points.set_facecolor(fill)
+            if kind == "battery":
+                points.set_edgecolor(np.where(abs(values) < 0.015, MUTED, fill))
+        amps = trace.max_line_current[i]
+        peak = np.max(ratio[np.isfinite(ratio)], initial=-np.inf) * 100
+        current.set_text(
+            ("" if schematic else "Current   ") + (f"{amps:.1f} A" if np.isfinite(amps) else "—")
         )
-        axis.grid(alpha=0.2)
-        axis.tick_params(labelsize=9)
-        clips.append(_history_clip(axis, axis.lines))
-    return clips
+        reading = f"{peak:.1f}%" if 99 <= peak < 100 else f"{peak:.0f}%"
+        load.set_text(("" if schematic else "Loading   ") + (reading if np.isfinite(peak) else "—"))
+
+    return update
 
 
 def animate_rollout_grid(
@@ -1050,11 +1215,11 @@ def animate_rollout_grid(
     dpi: int = 140,
     interval: int | None = None,
     show: bool = True,
-    show_bus_labels: bool = True,
+    show_bus_labels: bool | None = None,
     show_device_labels: bool = False,
     frame_stride: int = 1,
-    title: str = "Rollout Grid Animation",
-    show_device_history: bool = False,
+    title: str = "Policy dispatch",
+    peak_hours: tuple[float, float] | None = None,
 ) -> FuncAnimation:
     """
     Animate physical distribution or coupled-grid state over a rollout.
@@ -1063,476 +1228,108 @@ def animate_rollout_grid(
     update only the elements that show time-dependent values.
     ``frame_stride`` skips display frames, not simulation steps. Transmission
     lines use their configured current or apparent-power loading limits.
-    ``show_device_history`` adds capacity-weighted battery SOC, mean heat-pump
-    indoor temperature, and total generator output. Missing types stay blank.
+    Coupled systems show voltage ranges and peak loading for each layer.
+    By default, bus labels appear on networks with at most 30 buses.
     """
     layout = build_grid_layout(env)
     trace = build_network_trace(env, rollout)
-    (
-        bus_positions,
-        device_positions,
-        display_line_segments,
-        display_transformer_segments,
-    ) = _prepare_display_positions(layout)
-    timesteps = np.arange(trace.bus_voltages.shape[0], dtype=np.int32)
-    line_current_limits = np.maximum(
-        layout.line_current_limits.astype(np.float32), 1e-6
-    )
-    line_loading_ratios = trace.line_loading_ratios
-    if line_loading_ratios is None:
-        line_loading_ratios = (
-            np.max(trace.line_currents, axis=2) / line_current_limits[None, :]
-        )
-    valid_line_ratios = line_loading_ratios[np.isfinite(line_loading_ratios)]
-    line_ratio_max = float(valid_line_ratios.max(initial=1.0))
-    max_line_loading_ratio = (
-        np.max(
-            np.where(np.isfinite(line_loading_ratios), line_loading_ratios, -np.inf),
-            axis=1,
-        )
-        if line_loading_ratios.size
-        else np.zeros((len(timesteps),), dtype=np.float32)
-    )
-    max_line_loading_ratio = np.where(
-        np.isfinite(max_line_loading_ratio), max_line_loading_ratio, np.nan
-    )
-    interval = int(
-        interval if interval is not None else max(1, int(round(1000 / max(fps, 1))))
+    if show_bus_labels is None:
+        show_bus_labels = len(layout.bus_names) <= 30
+    kinds = np.asarray(env.device_types_list)
+    right = []
+    schematic = _uses_schematic(layout, kinds)
+    ratios = trace.line_loading_ratios
+    if ratios is None:
+        ratios = np.max(trace.line_currents, axis=2) / np.maximum(layout.line_current_limits, 1e-6)
+    draw_map = partial(
+        _grid,
+        env,
+        layout,
+        trace,
+        ratios,
+        schematic,
+        show_bus_labels,
+        show_device_labels,
     )
 
-    # With no valid solves, only the color scale uses the configured limits.
-    # Failed bus/line values stay masked and are rendered in neutral gray.
-    valid_voltages = trace.bus_voltages[np.isfinite(trace.bus_voltages)]
-    voltage_min = float(
-        valid_voltages.min(initial=min(bound[1] for bound in layout.voltage_bounds))
-    )
-    voltage_max = float(
-        valid_voltages.max(initial=max(bound[2] for bound in layout.voltage_bounds))
-    )
-    bus_cmap = plt.get_cmap("coolwarm").with_extremes(bad="#cbd5e1")
-    line_cmap = plt.get_cmap("RdYlGn_r").with_extremes(bad="#9ca3af")
-    power_abs_max = float(
-        max(
-            np.max(np.abs(trace.device_net_loads))
-            if trace.device_net_loads.size
-            else 1.0,
-            1.0,
-        )
-    )
-    power_norm = Normalize(vmin=-power_abs_max, vmax=power_abs_max)
-    line_norm = Normalize(vmin=0.0, vmax=line_ratio_max)
+    def peak(values):
+        peaks = np.fmax.reduce(values, axis=1, initial=np.nan)
+        return peaks * 100
 
-    fig = plt.figure(figsize=(15.5, 9.2), facecolor="white")
-    ax_grid = fig.add_axes((0.06, 0.40, 0.88, 0.43))
-    ax_voltage = fig.add_axes((0.07, 0.085, 0.39, 0.15))
-    ax_power = fig.add_axes((0.56, 0.085, 0.39, 0.15))
-    fig.suptitle(title, x=0.07, y=0.985, ha="left", fontsize=19)
-    slack_bus_mask = np.zeros(len(layout.bus_names), dtype=bool)
-    slack_bus_mask[list(layout.slack_bus_indices)] = True
-    other_bus_mask = ~slack_bus_mask
-    bus_norm = Normalize(vmin=voltage_min, vmax=voltage_max)
-    display_count = len(layout.bus_names) + int(env.num_devices)
-    marker_scale = max(0.18, 40.0 / display_count) if display_count > 80 else 1.0
-    marker_edge_width = 0.6 if marker_scale < 1.0 else 1.1
+    split = trace.transmission_line_count
+    if split:
+        heading = "Dispatch across transmission and distribution"
+        networks = env.network.distributions
+        network = (
+            f"{env.network.transmission.case_name.capitalize()} and {len(networks)} distribution networks"
+        )
+        if all(d.feeder.network_name == "ieee13" for d in networks):
+            network = network.replace("distribution networks", "IEEE 13-bus distribution networks")
 
-    line_collection = LineCollection(
-        display_line_segments,
-        linewidths=1.7 if marker_scale < 1.0 else 2.5,
-        alpha=0.95,
-        cmap=line_cmap,
-        norm=line_norm,
-        zorder=1,
-    )
-    if line_loading_ratios.size:
-        line_collection.set_array(line_loading_ratios[0])
-    ax_grid.add_collection(line_collection)
-
-    if display_transformer_segments:
-        transformer_collection = LineCollection(
-            display_transformer_segments,
-            colors="#9ca3af",
-            linewidths=2.0,
-            alpha=0.95,
-            zorder=2,
-        )
-        ax_grid.add_collection(transformer_collection)
-
-    connector_segments = [
-        (
-            tuple(bus_positions[int(layout.device_bus_indices[device_index])]),
-            tuple(device_positions[device_index]),
-        )
-        for device_index in range(int(env.num_devices))
-    ]
-    connector_collection = LineCollection(
-        connector_segments,
-        colors="#c9d1d9",
-        linewidths=1.4,
-        linestyles="dashed",
-        alpha=0.8,
-        zorder=1,
-    )
-    ax_grid.add_collection(connector_collection)
-
-    other_bus_scatter = ax_grid.scatter(
-        bus_positions[other_bus_mask, 0],
-        bus_positions[other_bus_mask, 1],
-        c=trace.bus_voltages[0, other_bus_mask],
-        cmap=bus_cmap,
-        plotnonfinite=True,
-        norm=bus_norm,
-        s=140 * marker_scale,
-        marker="o",
-        edgecolors="#1f2933",
-        linewidths=marker_edge_width,
-        zorder=3,
-    )
-    slack_bus_scatter = ax_grid.scatter(
-        bus_positions[slack_bus_mask, 0],
-        bus_positions[slack_bus_mask, 1],
-        c=trace.bus_voltages[0, slack_bus_mask],
-        cmap=bus_cmap,
-        plotnonfinite=True,
-        norm=bus_norm,
-        s=240 * marker_scale,
-        marker="*",
-        edgecolors="#0f172a",
-        linewidths=marker_edge_width,
-        zorder=4,
-    )
-
-    device_artists: dict[str, Any] = {}
-    device_masks: dict[str, np.ndarray] = {}
-    for device_type in sorted(set(env.device_types_list)):
-        type_mask = np.asarray(
-            [curr_type == device_type for curr_type in env.device_types_list],
-            dtype=bool,
-        )
-        if not np.any(type_mask):
-            continue
-        device_masks[device_type] = type_mask
-        device_artists[device_type] = ax_grid.scatter(
-            device_positions[type_mask, 0],
-            device_positions[type_mask, 1],
-            c=trace.device_net_loads[type_mask, 0],
-            cmap="PiYG_r",
-            norm=power_norm,
-            s=130 * marker_scale,
-            marker=_device_marker(device_type, case_coordinates=layout.has_case_coordinates),
-            edgecolors="#0f172a",
-            linewidths=0.55 if marker_scale < 1.0 else 0.9,
-            zorder=4,
-        )
-
-    if show_bus_labels:
-        for bus_index, bus_name in enumerate(layout.bus_names):
-            ax_grid.text(
-                bus_positions[bus_index, 0] + 0.16,
-                bus_positions[bus_index, 1] + 0.12,
-                bus_name,
-                fontsize=9,
-                color="#334155",
-                ha="left",
-                va="center",
-                fontweight="medium",
-            )
-
-    if show_device_labels:
-        for device_index, label in enumerate(env.device_display_names):
-            ax_grid.text(
-                device_positions[device_index, 0] + 0.08,
-                device_positions[device_index, 1] + 0.06,
-                label,
-                fontsize=7,
-                color="#475569",
-            )
-
-    ax_grid.set_aspect("auto")
-    ax_grid.set_axis_off()
-    if isinstance(env.network, TransmissionDistributionNetwork):
-        ax_grid.text(
-            0,
-            1.02,
-            "TRANSMISSION",
-            transform=ax_grid.transAxes,
-            fontsize=9,
-            color="#64748b",
-        )
-        for index in layout.slack_bus_indices:
-            if ":" in layout.bus_names[index]:
-                ax_grid.annotate(
-                    f"Feeder {layout.bus_names[index].split(':')[0]}",
-                    bus_positions[index],
-                    xytext=(0, 13),
-                    textcoords="offset points",
-                    ha="center",
-                    fontsize=9,
-                    color="#475569",
-                )
-    plotted_positions = (
-        np.vstack([bus_positions, device_positions])
-        if device_positions.size
-        else bus_positions
-    )
-    x_min, y_min = np.min(plotted_positions, axis=0)
-    x_max, y_max = np.max(plotted_positions, axis=0)
-    x_pad = max(0.45, 0.06 * float(x_max - x_min))
-    y_pad = max(0.45, 0.06 * float(y_max - y_min))
-    ax_grid.set_xlim(float(x_min - x_pad), float(x_max + x_pad))
-    ax_grid.set_ylim(float(y_min - y_pad), float(y_max + y_pad))
-
-    bus_mappable = ScalarMappable(norm=bus_norm, cmap="coolwarm")
-    bus_mappable.set_array(np.array([], dtype=np.float32))
-    voltage_colorbar = fig.colorbar(
-        bus_mappable,
-        cax=fig.add_axes((0.08, 0.33, 0.23, 0.013)),
-        orientation="horizontal",
-    )
-    voltage_colorbar.set_label("Worst-phase bus voltage (p.u.)")
-    sample_device_artist = next(iter(device_artists.values()), None)
-    if sample_device_artist is not None:
-        power_mappable = ScalarMappable(norm=power_norm, cmap="PiYG_r")
-        power_mappable.set_array(np.array([], dtype=np.float32))
-        power_colorbar = fig.colorbar(
-            power_mappable,
-            cax=fig.add_axes((0.39, 0.33, 0.23, 0.013)),
-            orientation="horizontal",
-        )
-        power_colorbar.set_label("Device Net Load (kW)")
-    if line_loading_ratios.size:
-        line_mappable = ScalarMappable(norm=line_norm, cmap="RdYlGn_r")
-        line_mappable.set_array(np.array([], dtype=np.float32))
-        line_colorbar = fig.colorbar(
-            line_mappable,
-            cax=fig.add_axes((0.70, 0.33, 0.23, 0.013)),
-            orientation="horizontal",
-        )
-        mixed_limits = (
-            isinstance(env.network, TransmissionDistributionNetwork)
-            and env.network.transmission.line_constraint == "mva"
-        )
-        line_colorbar.set_label(
-            "Line loading (I/I_max; transmission S/S_max)"
-            if mixed_limits
-            else "Line Loading (I / I_max)"
-        )
-
-    bus_voltage_min = trace.phase_voltage_min
-    bus_voltage_max = trace.phase_voltage_max
-    ax_voltage.fill_between(
-        timesteps,
-        bus_voltage_min,
-        bus_voltage_max,
-        color="#93c5fd",
-        alpha=0.5,
-        label="Bus voltage span",
-    )
-    valid_voltage_steps = np.flatnonzero(np.isfinite(bus_voltage_min))
-    if valid_voltage_steps.size == 1:
-        sample_index = int(valid_voltage_steps[0])
-        ax_voltage.plot(
-            [timesteps[sample_index]] * 2,
-            [bus_voltage_min[sample_index], bus_voltage_max[sample_index]],
-            "o-",
-            color="#93c5fd",
-            markersize=3,
-        )
-    voltage_history = [*ax_voltage.collections, *ax_voltage.lines]
-    unique_bounds = sorted(
-        {(lower, upper) for _, lower, upper in layout.voltage_bounds}
-    )
-    for lower, upper in unique_bounds:
-        names = ", ".join(
-            name for name, lo, hi in layout.voltage_bounds if (lo, hi) == (lower, upper)
-        )
-        ax_voltage.axhline(
-            lower,
-            color="#dc2626",
-            linestyle="--",
-            linewidth=1.0,
-            label=f"{names} limits" if len(unique_bounds) > 1 else None,
-        )
-        ax_voltage.axhline(upper, color="#dc2626", linestyle="--", linewidth=1.0)
-    ax_voltage.set_title("Voltage Envelope")
-    ax_voltage.set_xlabel("Time step")
-    ax_voltage.set_ylabel("Voltage (p.u.)")
-    ax_voltage.set_xlim(-0.5, len(timesteps) - 0.5)
-    ax_voltage.grid(True, alpha=0.25)
-    ax_voltage.legend(loc="lower right")
-
-    network_converged = np.asarray(
-        rollout.telemetry["network_solver_converged"],
-        dtype=bool,
-    )
-    substation_hist = substation_power_series(rollout.telemetry).reshape(-1)
-    current_label = (
-        "Max recorded line current"
-        if isinstance(env.network, TransmissionDistributionNetwork)
-        and "transmission_line_current_A" not in rollout.telemetry
-        else "Max line current"
-    )
-    ax_power.plot(
-        timesteps,
-        substation_hist,
-        color="#2563eb",
-        linewidth=1.7,
-        marker="o" if np.count_nonzero(np.isfinite(substation_hist)) == 1 else None,
-        markersize=3,
-        label="Substation power",
-    )
-    ax_power.plot(
-        timesteps,
-        trace.max_line_current,
-        color="#f97316",
-        linewidth=1.4,
-        marker="o" if valid_voltage_steps.size == 1 else None,
-        markersize=3,
-        label=current_label,
-    )
-    ax_power.set_title("Global Network Load")
-    ax_power.set_xlabel("Time step")
-    ax_power.set_ylabel("kW / A")
-    ax_power.set_xlim(-0.5, len(timesteps) - 0.5)
-    ax_power.grid(True, alpha=0.25)
-    ax_power.legend(loc="upper right")
-    voltage_clip = _history_clip(ax_voltage, voltage_history)
-    power_clip = _history_clip(ax_power, ax_power.lines)
-
-    legend_handles = [
-        Line2D(
-            [0],
-            [0],
-            marker="*",
-            color="w",
-            markerfacecolor="#cbd5e1",
-            markeredgecolor="#0f172a",
-            markeredgewidth=1.2,
-            markersize=12,
-            linewidth=0,
-            label="Slack Bus",
-        ),
-        Line2D(
-            [0],
-            [0],
-            marker="o",
-            color="w",
-            markerfacecolor="#cbd5e1",
-            markeredgecolor="#1f2933",
-            markeredgewidth=1.1,
-            markersize=9,
-            linewidth=0,
-            label="Other Bus",
-        ),
-    ]
-    legend_handles.extend(
-        Line2D(
-            [0],
-            [0],
-            marker=_device_marker(device_type, case_coordinates=layout.has_case_coordinates),
-            color="w",
-            markerfacecolor="#94a3b8",
-            markeredgecolor="#0f172a",
-            markersize=9,
-            linewidth=0,
-            label=device_type.replace("_", " ").title(),
-        )
-        for device_type in sorted(set(env.device_types_list))
-    )
-    if isinstance(env.network, TransmissionDistributionNetwork) and (
-        env.network.transmission.line_constraint == "mva"
-        and env.network.transmission.line_mva_limit <= 0
-    ):
-        legend_handles.append(
-            Line2D(
-                [0],
-                [0],
-                color="#9ca3af",
-                linewidth=2.5,
-                label="Transmission loading: no limit set",
+        right.append(
+            _voltage_panel(
+                "Node voltage range (Tx)",
+                trace.transmission_voltage_range,
+                TX,
+                layout.voltage_bounds[0][1:],
             )
         )
-    if legend_handles:
-        fig.legend(
-            handles=legend_handles,
-            loc="upper center",
-            bbox_to_anchor=(0.5, 0.875),
-            ncol=len(legend_handles),
-            frameon=False,
-            fontsize=9,
-            columnspacing=1.5,
-        )
-
-    title_text = fig.text(0.95, 0.965, "", ha="right", va="center", fontsize=11)
-    metrics_text = fig.text(
-        0.07, 0.925, "", ha="left", va="center", fontsize=10, color="#475569"
-    )
-    for axis in (ax_voltage, ax_power):
-        axis.spines[["top", "right"]].set_visible(False)
-        axis.tick_params(labelsize=9)
-    device_history_clips = (
-        _add_device_history(fig, env, rollout, timesteps) if show_device_history else []
-    )
-
-    def _update(frame_index: int):
-        if np.any(other_bus_mask):
-            other_bus_scatter.set_array(trace.bus_voltages[frame_index, other_bus_mask])
-        if np.any(slack_bus_mask):
-            slack_bus_scatter.set_array(trace.bus_voltages[frame_index, slack_bus_mask])
-        if line_loading_ratios.size:
-            line_collection.set_array(line_loading_ratios[frame_index])
-        for device_type, device_artist in device_artists.items():
-            type_mask = device_masks[device_type]
-            device_artist.set_array(trace.device_net_loads[type_mask, frame_index])
-
-        voltage_clip.x1 = frame_index
-        power_clip.x1 = frame_index
-        for clip in device_history_clips:
-            clip.x1 = frame_index
-
-        title_text.set_text(
-            f"Data Day {rollout.episode_index} | Step {frame_index + 1}/{len(timesteps)}"
-        )
-        if network_converged[frame_index]:
-            metrics_text.set_text(
-                "Bus V range "
-                f"[{bus_voltage_min[frame_index]:.3f}, {bus_voltage_max[frame_index]:.3f}] p.u. | "
-                f"Substation {substation_hist[frame_index]:.2f} kW | "
-                f"{current_label} {trace.max_line_current[frame_index]:.2f} A | "
-                f"Max loading {max_line_loading_ratio[frame_index]:.2f}x"
+        # The extrema can belong to different networks at each step.
+        # A shared limit is meaningful only when every network agrees.
+        dx_bounds = {tuple(bound[1:]) for bound in layout.voltage_bounds[1:]}
+        right.append(
+            _voltage_panel(
+                "Node voltage range (Dx)",
+                trace.distribution_voltage_range,
+                DX,
+                next(iter(dx_bounds)) if len(dx_bounds) == 1 else (),
             )
-            metrics_text.set_color("#334155")
-        else:
-            metrics_text.set_text(
-                "Power flow did not converge; failed network values omitted."
-            )
-            metrics_text.set_color("#b91c1c")
-        artists = [
-            other_bus_scatter,
-            slack_bus_scatter,
-            line_collection,
-            title_text,
-            metrics_text,
+        )
+        loading = [
+            (peak(ratios[:, :split]), TX, "Tx "),
+            (peak(ratios[:, split:]), DX, "Dx "),
         ]
-        artists.extend(device_artists.values())
-        return artists
-
-    anim = FuncAnimation(
-        fig,
-        _update,
-        frames=sorted(
-            set(range(0, len(timesteps), frame_stride)) | {len(timesteps) - 1}
-        ),
-        interval=interval,
-        blit=False,
-        repeat=True,
+    else:
+        heading = (
+            "Battery dispatch on the IEEE 13-bus distribution network"
+            if schematic
+            else "Distribution network dispatch"
+        )
+        network = "" if schematic else env.network.feeder.network_name.upper()
+        if network == "IEEE123":
+            heading = "Dispatch on the IEEE 123-bus distribution network"
+        right.append(
+            _voltage_panel(
+                "Node voltage range",
+                (trace.phase_voltage_min, trace.phase_voltage_max),
+                "#515d72",
+                layout.voltage_bounds[0][1:],
+            )
+        )
+        loading = [(peak(ratios), ORANGE, "")]
+    top = 10 * np.ceil(np.fmax.reduce(ratios.ravel(), initial=1.1) * 10)
+    right.append(
+        (
+            "Peak line loading",
+            loading,
+            "%",
+            (0, top),
+            {"ticks": [0, 50, 100], "limits": [100]},
+        )
     )
-
-    if save_path is not None:
-        save_path = Path(save_path)
-        _save_animation(anim, save_path, fps=fps, dpi=dpi)
-        print(f"\nGrid rollout animation saved to {save_path}")
-
-    if show:
-        plt.show()
-
-    return anim
+    return _animate_dispatch(
+        env,
+        rollout,
+        draw_map,
+        right,
+        heading=heading,
+        network=network,
+        title=title,
+        peak_hours=peak_hours,
+        save_path=save_path,
+        fps=fps,
+        frame_stride=frame_stride,
+        dpi=dpi,
+        show=show,
+        interval=interval,
+    )
