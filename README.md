@@ -82,10 +82,10 @@ GH200 GPUs, excluding setup, compilation and warm-up.
 *All 120 IEEE8500 feeders share one high-voltage bus. The rings show the
 layout, not electrical connections.*
 
-![GradMAP cost relative to the naive controller, voltage violations and terminal state violations by environment steps and elapsed update time](docs/_static/gallery/million_agents_training.png)
+<!-- ![GradMAP cost relative to the naive controller, voltage violations and terminal state violations by environment steps and elapsed update time](docs/_static/gallery/million_agents_training.png)
 
 *Each point represents one batch. Negative cost differences favour GradMAP.
-The time axis sums update intervals and excludes checkpoint writes.*
+The time axis sums update intervals and excludes checkpoint writes.* -->
 
 Across 31 held-out days, GradMAP reduced mean daily cost by **12.63%** and
 the sum of normalised constraint violations by **87.68%** relative to the
@@ -154,12 +154,27 @@ policy, evaluation metrics and dispatch plots.
 
 ## Policy visualisation
 
-Watch a trained GradMAP policy control ten battery sites on IEEE13.
-Bus colours show the worst phase voltage. Line colours show current loading.
+Watch GradMAP control ten battery sites on the IEEE 13-bus distribution network.
+Node colours show the worst phase voltage. Line width shows loading relative
+to the current rating. Follow the node voltage range, peak line loading,
+tariff and capacity-weighted mean battery SOC over one selected test day.
 
-![IEEE13 battery dispatch and feeder voltages over the first test day](docs/_static/gallery/ieee13.gif)
+![IEEE13 battery dispatch, node voltage range, peak line loading, tariff and mean battery SOC](docs/_static/gallery/ieee13.gif)
 
-[More policy animations](docs/reproducibility/policy-gallery.md)
+[HEMS](docs/_static/gallery/hems.gif) ·
+[IEEE123](docs/_static/gallery/ieee123.gif) ·
+[Transmission and distribution](docs/_static/gallery/transdistnet.gif) ·
+[Gallery settings and interpretation](docs/reproducibility/policy-gallery.md) ·
+[Render a dispatch GIF](docs/evaluation.md#animate-a-saved-policy)
+
+The training tutorials and gallery use the same SAGEflex animation API.
+For a compatible run, use
+
+```python
+import sageflex
+
+animation = sageflex.animate_run("runs/<run>", save_path="dispatch.gif")
+```
 
 ## Tutorials
 

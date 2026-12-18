@@ -22,6 +22,16 @@ Create a package with `sageflex.init_data()`. Inspect the time axis, units and s
 
 Select an environment and a learner. Each notebook prepares its data, trains a policy, selects a checkpoint on validation days and evaluates it on test days. The final cells plot the learning curves and dispatch, then replay one day as an animation.
 
+The saved GIFs use the first test day with a nominal reset. Each frame shows
+one hour. Compare the tariff with mean battery SOC and either total PCC
+power at home or the node voltage range and peak line loading on the
+network. Coupled networks report Tx and Dx separately.
+
+The final cell calls [sageflex.animate_run](../evaluation.md#animate-a-saved-policy).
+It selects panels from the network and installed devices. Matplotlib and
+Pillow render the GIF directly.
+Viewing the saved outputs requires no installation.
+
 | Environment | IPPO | MAPPO | QMIX | GradMAP |
 | --- | --- | --- | --- | --- |
 | HEMS | [IPPO](2_01_training_hems_ippo.ipynb) | [MAPPO](2_02_training_hems_mappo.ipynb) | [QMIX](2_03_training_hems_qmix.ipynb) | [GradMAP](2_04_training_hems_gradmap.ipynb) |
@@ -31,14 +41,18 @@ Select an environment and a learner. Each notebook prepares its data, trains a p
 Compare two policies on the same physical network. Only one has a penalty
 for the selected grid limit. In HEMS, look at the shared import and export
 limit. In DistNetEnv, compare upstream and downstream voltages. In
-TransDistNetEnv, follow the line current as the feeders exchange power.
+TransDistNetEnv, follow the line current as power flows between networks.
 
 The GradMAP settings come from `conf/tutorials/figure4.py`. The other
 learners use the same sites, profiles and sampling budget. These short
 series illustrate a daily pattern, not seasonal variation.
 For a smaller run, use the [CPU quickstart](../quickstart.md).
 
-[Compare three MAPPO policies on the same feeder](2_09_training_distnet_mappo_heterogeneous.ipynb). First, give each site one battery. Then split the battery at site C into two smaller batteries. Keep the total power and capacity fixed. Finally, let sites A and B share weights. Check which agents can run together and which ones use the same parameters.
+[Compare three MAPPO policies on the same distribution network](2_09_training_distnet_mappo_heterogeneous.ipynb). First, give each site one battery. Then split the battery at site C into two smaller batteries. Keep the total power and capacity fixed. Finally, let sites A and B share weights. Check which agents can run together and which ones use the same parameters.
+
+For a short example without training, [watch six hours of random actions](../_static/tutorials/distnet-rollout.gif)
+on IEEE13. Run `uv run python -m docs.examples.distnet_rollout` from the
+repository root to generate it with `animate_rollout`.
 
 ## 3. Tune hyperparameters
 

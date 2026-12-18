@@ -653,10 +653,11 @@ def test_distnet_valid_rollout_plot_and_animation_use_network(
         show=False,
     )
     animation._func(0)
-    if not converged:
-        assert any(
-            "did not converge" in text.get_text() for text in animation._fig.texts
-        )
+    labels = {text.get_text() for text in animation._fig.axes[0].texts}
+    assert {"Node voltage range", "Peak line loading"} <= labels
+    assert "Total PCC power" not in labels
+    assert "Substation power" not in labels
+    assert ("SOLVER FAILED" in labels) == (not converged)
     animation._draw_was_started = True
     plt.close(animation._fig)
 

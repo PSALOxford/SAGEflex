@@ -94,19 +94,19 @@ Devices behind a shared connection have a common import and export limit.
 
 ::::{container} sf-study
 :::{container} sf-findings
-Follow a GradMAP policy through a test day on IEEE13.
-The bus colours show the worst phase voltage. The lines show how
-much current each branch carries relative to its rating.
+Follow GradMAP through a selected test day on IEEE13. Node colours
+show the worst phase voltage. Line width shows how much current each
+branch carries relative to its rating.
 
-Compare the device power with the voltage pattern as solar output
-rises and falls.
+Compare mean battery SOC with the tariff, node voltage range and
+peak line loading as the batteries charge and discharge.
 
 [Replay a saved policy](evaluation.md#animate-a-saved-policy) ·
 [More animations](reproducibility/policy-gallery.md)
 :::
 
 :::{figure} /_static/gallery/ieee13.gif
-:alt: Animated IEEE13 feeder showing battery dispatch, bus voltages and line loading during a held-out day.
+:alt: IEEE13 battery dispatch, node voltage range and peak line loading on a held-out day.
 :width: 100%
 
 [IEEE13 with battery storage, demand and solar](reproducibility/policy-gallery.md#ieee13)

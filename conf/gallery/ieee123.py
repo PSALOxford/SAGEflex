@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from ieee13 import config as ieee13_config
+from clock_features import ClockDistribution
 from sageflex.envs.distnet_env import EnvironmentParameters
 from sageflex.agents.example_fleets import heterogeneous_grid_agent_configs
 
@@ -14,6 +15,12 @@ for group in range(20):
 
 config = deepcopy(ieee13_config)
 config.update(
+    environment=ClockDistribution,
+    training_updates=400,
+    num_parallel_envs=64,
+    hidden_dims=(32, 32),
+    validation_interval_chunks=2,
+    checkpoint_interval_chunks=2,
     network_name="ieee123",
     run_name="gallery_ieee123",
     agent_configs=agents,

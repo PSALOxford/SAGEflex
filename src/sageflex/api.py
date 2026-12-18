@@ -654,7 +654,7 @@ def animate_run(
     frame_stride: int = 1,
     dpi: int = 110,
     show: bool = False,
-    show_device_history: bool = False,
+    peak_hours: tuple[float, float] | None = None,
 ) -> FuncAnimation:
     """Replay a saved policy deterministically and export one dispatch animation.
 
@@ -681,9 +681,8 @@ def animate_run(
         Export resolution in dots per inch.
     show : bool, default False
         Display the Matplotlib figure interactively.
-    show_device_history : bool, default False
-        Add capacity-weighted battery SOC (%), mean indoor temperature (deg C)
-        and total generator power (kW). Missing types leave blank panels.
+    peak_hours : tuple of float, optional
+        Shade the indicated start and end hours on price and heat plots.
 
     Returns
     -------
@@ -692,6 +691,9 @@ def animate_run(
 
     Notes
     -----
+    Panels follow the network and installed devices. Battery SOC is
+    capacity-weighted. Indoor temperature is the mean across heat pumps.
+
     Reads the run/data, checks saved identities, replays physics and writes
     the animation on the host. No prior evaluation report is required. This
     single episode is not an aggregate evaluation or a policy-selection step.
@@ -733,8 +735,8 @@ def animate_run(
             env,
             next(rollouts),
             topology=topology,
-            title=runtime.config.environment.__name__,
-            show_device_history=show_device_history,
+            title=runtime.algorithm_definition.name.upper().replace("GRADMAP", "GradMAP"),
+            peak_hours=peak_hours,
             save_path=save_path,
             fps=fps,
             frame_stride=frame_stride,

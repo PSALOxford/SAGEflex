@@ -642,6 +642,7 @@ def test_transmission_failure_keeps_distribution_power_in_plots(tmp_path):
 
     from sageflex.viz_tools.dispatch import plot_dispatch
     from sageflex.viz_tools.grid import animate_rollout_grid
+    from sageflex.viz_tools.network_series import substation_power_series
 
     env = _env()
     _force_solver_status(
@@ -663,16 +664,24 @@ def test_transmission_failure_keeps_distribution_power_in_plots(tmp_path):
     assert not np.any(rollout.telemetry["network_solver_converged"])
     assert np.all(rollout.telemetry["distribution_power_flow_converged"])
 
+    np.testing.assert_array_equal(substation_power_series(rollout.telemetry), expected_power)
     animation = animate_rollout_grid(env, rollout, show=False)
     try:
-        power_curve = next(
-            line
-            for axis in animation._fig.axes
-            for line in axis.lines
-            if line.get_label() == "Substation power"
-        )
-        np.testing.assert_array_equal(power_curve.get_ydata(), expected_power)
-        assert power_curve.get_marker() == "o"
+        animation._func(0)
+        labels = [t.get_text() for t in animation._fig.axes[0].texts]
+        assert "Node voltage range (Tx)" in labels
+        assert "Node voltage range (Dx)" in labels
+        assert "SOLVER FAILED" in labels
+        assert "Substation power" not in labels
+        assert "Total PCC power" not in labels
+        assert "Peak line loading" in labels
+        for layer, valid in (("Tx", False), ("Dx", True)):
+            limits = [
+                line.get_ydata() for axis in animation._fig.axes for line in axis.lines
+                if line.get_label() == f"Node voltage range ({layer})"
+            ]
+            assert len(limits) == 2
+            assert all(np.all(np.isfinite(curve) == valid) for curve in limits)
     finally:
         animation._draw_was_started = True
         plt.close(animation._fig)
