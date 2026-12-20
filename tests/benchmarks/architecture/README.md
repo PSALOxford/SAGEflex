@@ -6,4 +6,4 @@ experiments. Their source commits and commands are recorded in each result.
 
 The development runners have been retired. Retrieve them from the recorded
 source revision to reproduce those measurements. For maintained paper runs,
-use [PAPER.md](../PAPER.md).
+use [PAPER.md](../../../demonstration_projects/PAPER.md).
