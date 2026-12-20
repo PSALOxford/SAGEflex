@@ -2,7 +2,7 @@
 
 from sageflex.algorithms.ippo import IPPO
 
-from research_hems import StartupLockoutHEMS
+from envs.research_hems import StartupLockoutHEMS
 
 
 config = dict(

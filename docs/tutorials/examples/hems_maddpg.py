@@ -2,7 +2,7 @@
 
 from sageflex.envs import HEMS
 
-from maddpg import MADDPG
+from algorithms.maddpg import MADDPG
 
 config = dict(
     # Prepare this package with init-data and verify-data before training.
@@ -23,7 +23,7 @@ config = dict(
     # return over these three fixed environment seeds.
     selection_strategy="validation",
     validation_seeds=(101, 202, 303),
-    # Match conf/hems/ippo.py: 24 hours at 15-minute resolution.
+    # Match the discrete IPPO example with 24 hours at 15-minute resolution.
     hours=24,
     dt=0.25,
     # Vectorized environment width. One learner update runs 64 environments
@@ -101,7 +101,7 @@ config = dict(
         },
         "assignment_seed": 42,
     },
-    # The fleet is intentionally identical to conf/hems/ippo.py.
+    # Use the same fleet as the discrete IPPO example.
     agent_configs=[
         dict(
             agent_name="home_0",

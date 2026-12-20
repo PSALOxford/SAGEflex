@@ -57,10 +57,12 @@ class ResearchHEMS(HEMS):
 
 ## Minimal controllable example
 
-Download {download}`ideal_storage.py <../tutorials/examples/ideal_storage.py>`
-and {download}`ideal_storage_experiment.py
-<../tutorials/examples/ideal_storage_experiment.py>` into the same local
-directory, for example `projects/storage/`. This lossless storage example
+Create a project with `sageflex init my-project`. Save
+{download}`ideal_storage.py <../tutorials/examples/ideal_storage.py>` in
+`my-project/devices/` and {download}`ideal_storage_experiment.py
+<../tutorials/examples/ideal_storage_experiment.py>` in `my-project/conf/`.
+The config uses `from devices.ideal_storage import StorageHEMS`.
+This lossless storage example
 uses one continuous action and one scalar energy state; it has no degradation,
 terminal target, or learning-signal constraints. Use it to check how to add a
 device. Do not use it as a replacement for the built-in battery model or as a
@@ -100,13 +102,14 @@ memory belongs in environment `user_state`. A genuinely new first-class
 physical state layout requires an environment/transition extension, not merely
 an arbitrary `state_field` string.
 
-Run from the repository root after saving both files:
+After saving both files, check the device and train the policy.
 
 ```shell
-JAX_PLATFORMS=cpu uv run python projects/storage/ideal_storage.py
-uv run sageflex init-data --config projects/storage/ideal_storage_experiment.py
-uv run sageflex verify-data data/ideal-storage --config projects/storage/ideal_storage_experiment.py
-JAX_PLATFORMS=cpu uv run sageflex train projects/storage/ideal_storage_experiment.py
+cd my-project
+JAX_PLATFORMS=cpu uv run python -m devices.ideal_storage
+uv run sageflex init-data --config conf/ideal_storage_experiment.py
+uv run sageflex verify-data data/ideal-storage --config conf/ideal_storage_experiment.py
+JAX_PLATFORMS=cpu uv run sageflex train conf/ideal_storage_experiment.py
 ```
 
 In `init-data`, request **1 hour**, **15 minutes**, **8 episodes**, and answer

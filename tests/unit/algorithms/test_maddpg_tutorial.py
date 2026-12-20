@@ -36,8 +36,12 @@ def tutorial_learner(request, tmp_path):
         "devices": [{"type": "battery", "device_name": "battery"}],
     }]
     root = Path(__file__).resolve().parents[3]
-    shutil.copy(root / "demonstration_projects/ev_charging/algorithms/maddpg.py", tmp_path)
-    path = shutil.copy(root / "docs/tutorials/examples/hems_maddpg.py", tmp_path)
+    (tmp_path / "pyproject.toml").write_text("[tool.sageflex]\n")
+    (tmp_path / "algorithms").mkdir()
+    (tmp_path / "algorithms/__init__.py").touch()
+    (tmp_path / "conf").mkdir()
+    shutil.copy(root / "demonstration_projects/ev_charging/algorithms/maddpg.py", tmp_path / "algorithms")
+    path = shutil.copy(root / "docs/tutorials/examples/hems_maddpg.py", tmp_path / "conf")
     config = replace(
         load_config(path), agent_configs=agents, num_parallel_envs=2,
         hours=4, dt=1, steps_per_environment_per_update=4, total_updates=2,

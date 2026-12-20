@@ -53,8 +53,11 @@ departure with the first hour after departure.
 
 Open `algorithms/maddpg.py`. Each actor uses its own observation. During
 training, the critics use observations and actions from both sites.
-The configuration imports the physical settings from `conf/mappo.py`
-so you can compare the two learners on the same visits.
+
+Open `conf/maddpg.py`. The line `from conf.mappo import config as charging`
+imports the physical settings from `conf/mappo.py` so both learners use the
+same visits. The import starts at the project root even though both configs
+are in `conf/`.
 
 ```{literalinclude} ../../demonstration_projects/ev_charging/conf/maddpg.py
 :language: python

@@ -10,11 +10,11 @@ Download the implementation:
 {download}`Download maddpg.py <../../demonstration_projects/ev_charging/algorithms/maddpg.py>`
 
 The default experiment runs 500 updates. It
-matches the maintained HEMS IPPO experiment's fleet, physical horizon,
+matches the [discrete HEMS example](configure-experiment.md) in fleet, physical horizon,
 chronological split proportions, and validation protocol wherever the
 algorithms permit.
 
-MADDPG requires continuous actions, while `conf/hems/ippo.py` currently uses
+MADDPG requires continuous actions, while `conf/ippo.py` currently uses
 five-bin discrete actions. Their scores are therefore **not** a controlled
 algorithm comparison. The matched physical protocol helps you interpret the
 dispatch results. It does not make the action spaces or sample budgets identical.
@@ -284,7 +284,7 @@ Therefore the declared experiment performs:
   {math}`53.3` samples per newly collected transition;
 - full 24-hour rollouts at 15-minute resolution;
 - validation checkpoint selection every five 10-update chunks (50 runner
-  updates), matching `conf/hems/ippo.py`.
+  updates), matching `conf/ippo.py`.
 
 The replay capacity is {math}`262{,}144`, which exceeds one
 {math}`64\times96=6{,}144`-transition collection. The collection batch is
@@ -320,12 +320,14 @@ they do not implement the algorithm's loop or losses.
 
 ## 8. Download the algorithm module
 
-Use the `maddpg.py` download at the top of this page and save it as
-`projects/maddpg/maddpg.py`.
+Create a project and save the `maddpg.py` download at the top of this page
+as `my-project/algorithms/maddpg.py`.
 
-`projects/` is a Git-ignored local workspace. The tutorial files do not become
-part of the SAGEflex source tree, but a training run still captures their exact
-contents in its `local_source/` bundle.
+```shell
+sageflex init my-project
+cd my-project
+uv sync --locked
+```
 
 Read that file in mathematical order:
 
@@ -338,20 +340,20 @@ Read that file in mathematical order:
 
 ## 9. Create the experiment config
 
-Download {download}`hems_maddpg.py <../../docs/tutorials/examples/hems_maddpg.py>` and
-save it as `projects/maddpg/experiment.py`.
+Download {download}`hems_maddpg.py <../tutorials/examples/hems_maddpg.py>` and
+save it as `conf/hems_maddpg.py` in your project.
 
-The downloaded config imports `MADDPG` and assigns it directly as
-`algorithm`. Its stable artifact name is `tutorial_maddpg`. It also contains
+The config uses `from algorithms.maddpg import MADDPG` and assigns
+`MADDPG` to `algorithm`. Its stable artifact name is `tutorial_maddpg`. It also contains
 the complete three-home fleet, data assignment, 500-update training protocol,
 and validation settings described above.
 
-Check both files before preparing data:
+Start Python with `uv run python` in the project root and check both files.
 
 ```python
 import sageflex
 
-config = sageflex.load_config('projects/maddpg/experiment.py')
+config = sageflex.load_config('conf/hems_maddpg.py')
 print(
     type(config).__name__, config.algorithm_name,
     config.episode_length, config.total_updates,
@@ -406,7 +408,7 @@ mathematical meaning defined above: it controls the Bellman return horizon,
 not how many runner updates execute.
 
 If you only want to check that your local implementation compiles and runs,
-manually reduce these fields in `experiment.py`:
+manually reduce these fields in `conf/hems_maddpg.py`:
 
 ```python
 total_updates=5,
@@ -440,13 +442,13 @@ Interpret performance using validation/test episode return, economic cost, and
 constraint violations together. Actor loss, critic loss, and Q magnitudes are
 optimization diagnostics; they are not physical performance metrics.
 
-The run bundle captures `maddpg.py` under `local_source/`. Resume and
-evaluation therefore reconstruct the algorithm bytes that produced the
-policy, not whichever copy remains in `projects/maddpg/` later.
+Evaluation loads the copy saved in `local_source/algorithms/maddpg.py`.
+When you resume training, SAGEflex loads the config you supply and checks
+its settings and source against the saved run.
 
 ## 13. What is and is not comparable to IPPO
 
-The supplied MADDPG and `conf/hems/ippo.py` configs align:
+The supplied MADDPG and `conf/ippo.py` configs align:
 
 - three-home device fleet and physical parameters;
 - 24-hour episodes and 15-minute timestep;

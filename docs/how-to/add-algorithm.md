@@ -32,18 +32,17 @@ Inference policies still accept public `TimeStep` dictionaries. See the
 
 ## Complete MADDPG example
 
-Download {download}`maddpg.py <../../demonstration_projects/ev_charging/algorithms/maddpg.py>` and
-{download}`hems_maddpg.py <../../docs/tutorials/examples/hems_maddpg.py>`.
-Copy them into `projects/maddpg/`, then initialise data, verify it, and train:
+Create a project with `sageflex init my-project`. Save
+{download}`maddpg.py <../../demonstration_projects/ev_charging/algorithms/maddpg.py>` in
+`my-project/algorithms/` and
+{download}`hems_maddpg.py <../tutorials/examples/hems_maddpg.py>` in
+`my-project/conf/`. The config uses `from algorithms.maddpg import MADDPG`.
 
 ```shell
-mkdir -p projects/maddpg
-cp demonstration_projects/ev_charging/algorithms/maddpg.py projects/maddpg/maddpg.py
-cp docs/tutorials/examples/hems_maddpg.py projects/maddpg/experiment.py
-uv run sageflex init-data --config projects/maddpg/experiment.py
-uv run sageflex verify-data data/tutorial_maddpg_24h \
-  --config projects/maddpg/experiment.py
-uv run sageflex train projects/maddpg/experiment.py
+cd my-project
+uv run sageflex init-data --config conf/hems_maddpg.py
+uv run sageflex verify-data data/tutorial_maddpg_24h --config conf/hems_maddpg.py
+uv run sageflex train conf/hems_maddpg.py
 ```
 
 Test the real boundaries: one eager update, one jitted update, policy artifact

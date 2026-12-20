@@ -157,28 +157,26 @@ episode_provider=provider)` constructs `config.environment` directly.
 `network_name` then selects the topology used by that environment. There is no
 environment name lookup or fallback.
 
-A project-local environment uses the same path as a built-in. Put the class in
-one normal Python file and reference it directly from each experiment config
-that uses it:
+Keep a custom environment in `envs/` and import it from each experiment
+config that uses it. For example, two learners can share one environment.
 
 ```text
-conf/myenv/
-├── env.py
-├── ippo.py
-└── mappo.py                 # optional; reuses the same env.py
+my-project/
+├── envs/
+│   └── my_environment.py
+└── conf/
+    ├── ippo.py
+    └── mappo.py
 ```
 
-Ordinary local imports work at module scope or inside methods, for example
-`from local_network import MyNetwork` inside `build_network()`. Each config load
-retains its own local modules, so two projects can use the same filenames without
-sharing their module objects. Packages and relative imports work too. These
-static dependencies are captured with the run even when imported only later.
-
-For portable runs, use ordinary `import` statements rather than dynamically
-constructing module names for `importlib.import_module`.
+Start imports at the project root. For example, a method that needs a model
+from `networks/local_network.py` can use
+`from networks.local_network import MyNetwork` inside `build_network()`.
+SAGEflex captures ordinary imports with the run, including imports inside
+methods. Keep module names explicit so SAGEflex can save their source.
 
 ```python
-# conf/myenv/env.py
+# envs/my_environment.py
 from sageflex.envs import HEMS
 
 
@@ -209,8 +207,8 @@ class MyEnvironment(HEMS):
 ```
 
 ```python
-# conf/myenv/ippo.py
-from env import MyEnvironment
+# conf/ippo.py
+from envs.my_environment import MyEnvironment
 from sageflex.algorithms.ippo import IPPO
 
 
@@ -224,7 +222,7 @@ config = dict(
 Run the config through the unchanged CLI:
 
 ```bash
-sageflex train conf/myenv/ippo.py
+sageflex train conf/ippo.py
 ```
 
 `environment` must be a module-level `GridEnv` subclass. Selection
@@ -240,11 +238,6 @@ factory. A subclass inherits its parent's `agent_spec`, `device_specs`, and
 requirements. A genuinely new network family must implement the build-time
 method explicitly:
 
-If this config is used as a sweep base, SAGEflex copies its imported
-config-local modules into the generated config directory. The generated child
-therefore resolves the same `env.py`; the user does not copy or register it a
-second time.
-
 ```python
 class MyEnvironment(GridEnv):
     @classmethod
@@ -258,10 +251,10 @@ runs before environment construction and must not read episode rows. An
 explicit `NetworkBlock` continues to supply its own exact
 `profile_requirements` tuple.
 
-The config, environment class, source hash, and imported config-local Python
-modules are recorded in the run bundle. Evaluation therefore reconstructs the
-same class without a global registry or a separately maintained environment
-specification.
+The run bundle records the config, environment class, source hash and imported
+project modules. A sweep also copies the base config's imports into
+`local_source/` beside the generated configs. Both evaluation and sweep
+children can import the saved `envs/my_environment.py` with the original name.
 
 ## Runtime construction and provider ownership
 
@@ -512,9 +505,8 @@ The transition does not use a plugin registry, behavior DSL, optional callback,
 or runtime fallback.
 
 The run bundle records the environment class, device catalogue, and network
-source. Module-level definitions alongside the experiment config may remain in
-the ignored `projects/` directory: their source is copied into the run's
-`local_source/` and reconstructed during evaluation. Source in the installed
+source. The run's `local_source/` preserves project module paths such as
+`envs/my_environment.py` for evaluation. Source in the installed
 package or recorded checkout is identified separately. Closures, lambdas, and
 other callables without reconstructable source are not supported.
 
@@ -1021,7 +1013,7 @@ Run:
 
 ```bash
 uv run pytest tests/unit/envs -q
-sageflex train conf/myenv/ippo.py
+sageflex train conf/ippo.py
 ```
 
 See the [Dataset Authoring Guide](how-to/dataset-authoring.md).
