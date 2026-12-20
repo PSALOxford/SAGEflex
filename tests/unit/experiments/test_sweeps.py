@@ -59,7 +59,7 @@ def test_sweep_parent_uses_the_effective_provider_mapping(tmp_path, monkeypatch)
 
 def _spec(tmp_path, **changes):
     path = tmp_path / "config.py"
-    path.write_text("config = {}\n")
+    path.write_text(Path("tests/configs/hems/ippo_smoke_2node.py").read_text())
     spec = sweeps.SweepSpec(
         base_config_path=str(path),
         parameters={"learning_rate": sweeps.Grid((0.001, 0.01))},
@@ -115,7 +115,7 @@ def test_sweep_selection_and_seed_tail(tmp_path, monkeypatch, mode):
 
     monkeypatch.setattr(sweeps, "_train_seed_group", train)
     monkeypatch.setattr(sweeps, "_write_compilation_report", lambda _: None)
-    monkeypatch.setattr(sweeps, "_sweep_source_and_dataset", lambda _: {})
+    monkeypatch.setattr(sweeps, "_sweep_source_and_dataset", lambda spec, resolved: {})
     selection = sweeps.run_sweep(tmp_path / "sweep", spec, final_evaluation=False)
     assert selection.overrides == {"learning_rate": 0.01}
     assert [seeds for _, seeds in calls] == [(3, 7), (11,), (3, 7), (11,)]
@@ -144,7 +144,7 @@ def test_random_candidates_are_reproducible_and_duplicates_train_once(
 
     monkeypatch.setattr(sweeps, "_train_seed_group", train)
     monkeypatch.setattr(sweeps, "_write_compilation_report", lambda _: None)
-    monkeypatch.setattr(sweeps, "_sweep_source_and_dataset", lambda _: {})
+    monkeypatch.setattr(sweeps, "_sweep_source_and_dataset", lambda spec, resolved: {})
     first = sweeps.run_sweep(tmp_path / "first", spec, final_evaluation=False)
     second = sweeps.run_sweep(tmp_path / "second", spec, final_evaluation=False)
     assert first == second

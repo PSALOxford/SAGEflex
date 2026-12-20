@@ -17,9 +17,6 @@ from sageflex.algorithm_tools.artifacts import (
     fingerprint_json,
 )
 from sageflex.algorithm_tools.provenance import resolved_config_document
-from sageflex.algorithm_tools.sweeps import (
-    _write_generated_config,
-)
 from sageflex.algorithm_tools.sweeps import Grid, SweepSpec, run_sweep
 from sageflex.algorithm_tools.configuration import load_config
 
@@ -133,132 +130,41 @@ def test_sweep_stays_in_the_project_that_owns_its_base_config(tmp_path):
         sweep(spec)
 
 
-def test_generated_child_config_round_trips_overrides_and_selection(tmp_path):
-    path = _write_generated_config(
-        tmp_path / "sweep",
-        BASE_CONFIG,
-        {
-            "algorithm.learning_rate": 0.0125,
-            "constraint_penalties.soc_step": 7.0,
+def test_notebook_sweep_replays_edited_nested_device_settings(tmp_path, monkeypatch):
+    import sageflex
+    from sageflex.algorithms.ippo import IPPO
+    from sageflex.algorithm_tools.artifacts import RunBundle
+    from sageflex.envs import HEMS
+    from sageflex.evaluation.runs import open_evaluation_runtime
+    from sageflex.examples import three_site_dispatch
+
+    monkeypatch.chdir(tmp_path)
+    base = three_site_dispatch(HEMS, IPPO, training_updates=1, num_parallel_envs=2)
+    base.agent_configs[0]["devices"][0]["capacity"] = 1600.0
+    spec = SweepSpec(
+        base_config=base,
+        parameters={
+            "algorithm.learning_rate": Grid((0.0125,)),
+            "constraint_penalties.soc_step": Grid((7.0,)),
+            "agent_configs.1.devices.0.capacity": Grid((1800.0,)),
         },
-        13,
-        stage="selection",
-        candidate_id=None,
+        train_seeds=(13,), seed_aggregation="mean", candidate_count=1,
+        sampler_seed=0, execution="sequential",
     )
-
-    config = load_config(str(path))
-    assert config.learning_rate == 0.0125
-    assert config.constraint_penalties["soc_step"] == 7.0
-    assert config.validation_fraction == 0.25
-    assert config.selection_strategy == "validation"
-    assert config.validation_seeds == (11, 23, 47)
-    assert config.seed == 13
-    assert config.constraint_mode == "soft"
-    assert config.config_source_path == str(path.resolve())
-    assert config.runs_directory == str((tmp_path / "sweep" / "runs").resolve())
-
-
-def test_generated_config_copies_a_config_local_environment(tmp_path):
-    project_directory = tmp_path / "project"
-    project_directory.mkdir()
-    environment_source = project_directory / "env.py"
-    environment_source.write_text(
-        "from sageflex.envs.hems import HEMS\n\nclass ProjectHEMS(HEMS):\n    pass\n",
-        encoding="utf-8",
-    )
-    base_config = project_directory / "ippo.py"
-    base_config.write_text(
-        BASE_CONFIG.read_text(encoding="utf-8").rstrip()
-        + "\n\nfrom env import ProjectHEMS\n"
-        + "config['environment'] = ProjectHEMS\n",
-        encoding="utf-8",
-    )
-
-    generated_path = _write_generated_config(
-        tmp_path / "sweep",
-        base_config,
-        {},
-        13,
-        stage="selection",
-        candidate_id=None,
-    )
-
-    copied_source = generated_path.parent / "local_source" / "env.py"
-    assert copied_source.read_bytes() == environment_source.read_bytes()
-    generated_config = load_config(str(generated_path))
-    assert generated_config.environment.__name__ == "ProjectHEMS"
-
-
-def test_generated_config_copies_a_project_local_algorithm(tmp_path):
-    project_directory = tmp_path / "project"
-    project_directory.mkdir()
-    algorithm_source = project_directory / "algorithm.py"
-    algorithm_source.write_text(
-        "from dataclasses import dataclass\n"
-        "from sageflex.algorithms import AlgorithmDefinition\n"
-        "from sageflex.algorithms.ippo import TrainingConfig as IPPOConfig, learn\n\n"
-        "@dataclass(frozen=True)\n"
-        "class ProjectConfig(IPPOConfig):\n"
-        "    pass\n\n"
-        "def build(config, env):\n"
-        "    raise NotImplementedError\n\n"
-        "def load_policy(artifact, metadata):\n"
-        "    raise NotImplementedError\n\n"
-        "def decode_policy_config(type_name, fields):\n"
-        "    raise NotImplementedError\n\n"
-        "DEFINITION = AlgorithmDefinition(\n"
-        "    name='project_ippo',\n"
-        "    config_class=ProjectConfig,\n"
-        "    learn=learn,\n"
-        "    build_learner=build,\n"
-        "    load_policy=load_policy,\n"
-        "    decode_policy_config=decode_policy_config,\n"
-        "    constraint_mode='soft',\n"
-        ")\n",
-        encoding="utf-8",
-    )
-    base_config = project_directory / "experiment.py"
-    base_config.write_text(
-        BASE_CONFIG.read_text(encoding="utf-8")
-        .replace(
-            "from sageflex.algorithms.ippo import IPPO",
-            "from algorithm import DEFINITION",
-            1,
-        )
-        .replace("algorithm=IPPO", "algorithm=DEFINITION", 1),
-        encoding="utf-8",
-    )
-
-    generated_path = _write_generated_config(
-        tmp_path / "sweep",
-        base_config,
-        {},
-        13,
-        stage="selection",
-        candidate_id=None,
-    )
-
-    copied_source = generated_path.parent / "local_source" / "algorithm.py"
-    assert copied_source.read_bytes() == algorithm_source.read_bytes()
-    generated_config = load_config(str(generated_path))
-    assert generated_config.algorithm.name == "project_ippo"
-    assert generated_config.algorithm_name == "project_ippo"
-
-
-@pytest.mark.parametrize("prefix", ("", "algorithm."))
-def test_generated_config_allows_profile_assignment_sweep_paths(tmp_path, prefix):
-    path = _write_generated_config(
-        tmp_path / "sweep",
-        BASE_CONFIG,
-        {f"{prefix}profile_assignments.assignment.agents": "unique"},
-        3,
-        stage="selection",
-        candidate_id=None,
-    )
-
-    assert (
-        load_config(str(path)).profile_assignments["assignment"]["agents"] == "unique"
-    )
+    selected = sageflex.sweep(spec, output_directory=tmp_path / "sweep")
+    initial = sageflex.load_config(tmp_path / "sweep/config.py")
+    child, = (tmp_path / "sweep/runs").glob("*/config.py")
+    assert initial.agent_configs[1]["devices"][0]["capacity"] == 1200.0
+    assert sageflex.load_config(child).agent_configs[1]["devices"][0]["capacity"] == 1800.0
+    assert base.constraint_penalties["soc_step"] != 7.0
+    assert base.agent_configs[1]["devices"][0]["capacity"] == 1200.0
+    with open_evaluation_runtime(RunBundle.open(selected.final_run_directory)) as runtime:
+        assert runtime.config.learning_rate == 0.0125
+        assert runtime.config.constraint_penalties["soc_step"] == 7.0
+        assert runtime.config.seed == 13
+        batteries = runtime.environment.all_device_instances
+        assert batteries[0].battery_capacity == 1600.0
+        assert batteries[3].battery_capacity == 1800.0
 
 
 def _completed_child_record(run_directory: Path) -> dict:
@@ -406,18 +312,27 @@ def test_compilation_signature_separates_compile_runtime_contracts(
     assert sweep_runner._compilation_signature(highest_precision) != signature
 
 
+@pytest.mark.parametrize("large_fleet", (False, True))
 def test_official_two_seed_sweep_normalizes_only_the_training_seed(
-    tmp_path,
-    monkeypatch,
+    tmp_path, monkeypatch, large_fleet,
 ):
     sweep = tmp_path / "sweep"
     base_config = _write_preflight_config(
         tmp_path / "base-checkout",
         ROOT / "src" / "sageflex" / "examples" / "datasets" / "example_device",
     )
+    parameters = {"learning_rate": Grid((0.001,))}
+    if large_fleet:
+        with base_config.open("a", encoding="utf-8") as stream:
+            stream.write(
+                "from copy import deepcopy\n"
+                "config['agent_configs'] = [dict(deepcopy(config['agent_configs'][0]), "
+                "agent_name=f'home_{i}') for i in range(2048)]\n"
+            )
+        parameters["agent_configs.0.devices.0.capacity"] = Grid((15.0,))
     spec = SweepSpec(
         base_config_path=str(base_config),
-        parameters={"learning_rate": Grid((0.001,))},
+        parameters=parameters,
         train_seeds=(3, 7),
         constraint_mode="soft",
         feasibility_tolerance=None,
@@ -482,7 +397,13 @@ def test_official_two_seed_sweep_normalizes_only_the_training_seed(
         selection["candidate_config_fingerprint"]
         == candidate["candidate_config_fingerprint"]
     )
-    assert len({child["base_config_fingerprint"] for child in children}) == 1
+    parent = json.loads((sweep / "sweep.json").read_text())["context_identity"]["parent_lock"]
+    assert {child["base_config_fingerprint"] for child in children} == {
+        parent["base_resolved_config_fingerprint"]
+    }
+    if large_fleet:
+        initial = load_config(sweep / "config.py")
+        assert initial.agent_configs[0]["devices"][0]["capacity"] == 8.0
 
 
 def _write_preflight_config(
@@ -558,15 +479,8 @@ def _write_locked_final_fixture(
     sweep.mkdir()
     selected_run.mkdir()
     overrides = {"learning_rate": 0.001}
-    selected_path = _write_generated_config(
-        sweep,
-        base_config,
-        overrides,
-        3,
-        stage="selection",
-        candidate_id=None,
-    )
-    selected_config = resolved_config_document(load_config(str(selected_path)))
+    child, _ = sweep_runner._child_config(load_config(base_config), sweep, overrides, 3)
+    selected_config = resolved_config_document(child)
     selected_scientific = _identity_config_document(selected_config)
     assert selected_scientific.pop("seed") == 3
     selected_base = dict(selected_scientific)
@@ -706,15 +620,8 @@ def test_final_adapter_opens_test_only_after_locked_selection(
     sweep.mkdir()
     run.mkdir()
     overrides = {"learning_rate": 0.001}
-    selected_config_path = _write_generated_config(
-        sweep,
-        base_config,
-        overrides,
-        3,
-        stage="selection",
-        candidate_id=None,
-    )
-    selected_config = resolved_config_document(load_config(str(selected_config_path)))
+    child, _ = sweep_runner._child_config(load_config(base_config), sweep, overrides, 3)
+    selected_config = resolved_config_document(child)
     selected_scientific = _identity_config_document(selected_config)
     assert selected_scientific.pop("seed") == 3
     selected_base = dict(selected_scientific)

@@ -91,23 +91,25 @@ def test_tutorial_sweep_changes_only_learning_rate(monkeypatch):
     assert spec.execution == "sequential"
 
 
-def test_notebook_sweep_derives_selection_from_relative_mappo_config(tmp_path, monkeypatch):
+def test_notebook_sweep_derives_selection_from_edited_mappo_config(tmp_path, monkeypatch):
     from sageflex.algorithms.mappo import MAPPO
     from sageflex.envs import DistNetEnv
     from sageflex.examples import three_site_dispatch
 
     monkeypatch.chdir(tmp_path)
     base = three_site_dispatch(DistNetEnv, MAPPO)
-    config_path = Path(base.config_source_path)
+    base.num_parallel_envs = 32
     grid = SweepSpec(
-        base_config_path=str(config_path.relative_to(tmp_path)),
+        base_config=base,
         parameters={"learning_rate": Grid((0.0005, 0.002))},
         train_seeds=(48,), seed_aggregation="mean",
         candidate_count=2, sampler_seed=42, execution="sequential",
     )
     spec = load_sweep_spec(grid)
 
-    assert Path(spec.base_config_path) == config_path
+    base.num_parallel_envs = 64
+    assert spec.base_config.num_parallel_envs == 32
+    assert spec.base_config_path is None
     assert spec.validation_objective == "validation/episode_return_mean"
     assert spec.direction == "maximize"
 
