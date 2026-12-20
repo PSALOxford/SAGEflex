@@ -2,8 +2,8 @@
 
 from copy import deepcopy
 
-from hems import config as hems_config
-from clock_features import ClockCoupled
+from sageflex.examples.gallery_hems import config as hems_config
+from sageflex.examples.gallery_clock_features import ClockCoupled
 from sageflex.envs.trans_distnet_env import DistributionFeeder, EnvironmentParameters
 from sageflex.agents.example_fleets import heterogeneous_grid_agent_configs
 

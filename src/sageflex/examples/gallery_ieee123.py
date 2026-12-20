@@ -2,8 +2,8 @@
 
 from copy import deepcopy
 
-from ieee13 import config as ieee13_config
-from clock_features import ClockDistribution
+from sageflex.examples.gallery_ieee13 import config as ieee13_config
+from sageflex.examples.gallery_clock_features import ClockDistribution
 from sageflex.envs.distnet_env import EnvironmentParameters
 from sageflex.agents.example_fleets import heterogeneous_grid_agent_configs
 

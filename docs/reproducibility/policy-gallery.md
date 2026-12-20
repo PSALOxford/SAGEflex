@@ -119,21 +119,22 @@ checkpoint. Both use Matplotlib and Pillow. The figures use Arial and Times
 New Roman where installed.
 
 Use the [installation guide](../installation.md) for CPU or GPU support.
-The standard installation includes PYPOWER for Case30. For the shared data
+The four GradMAP configurations ship in `sageflex.examples`. Run the commands
+from the repository root to use the gallery script. For the shared data
 package, choose 24 hours, 15-minute resolution, 365 episodes and no custom
 data. The chronological split has 219 training, 73 validation and 73 test
 days. See {doc}`../reference/data` for source years and alignment limitations.
 
 ```bash
-uv run sageflex init-data --config conf/gallery/transdistnet.py
-uv run sageflex verify-data data/policy_gallery --config conf/gallery/transdistnet.py
-uv run python -m docs.examples.policy_gallery --config conf/gallery/hems.py --output results/hems.gif
-uv run python -m docs.examples.policy_gallery --config conf/gallery/ieee13.py --output results/ieee13.gif
-uv run python -m docs.examples.policy_gallery --config conf/gallery/ieee123.py --output results/ieee123.gif
-uv run python -m docs.examples.policy_gallery --config conf/gallery/transdistnet.py --output results/transdistnet.gif
+uv run sageflex init-data --config src/sageflex/examples/gallery_transdistnet.py
+uv run sageflex verify-data data/policy_gallery --config src/sageflex/examples/gallery_transdistnet.py
+uv run python -m docs.examples.policy_gallery --config src/sageflex/examples/gallery_hems.py --output results/hems.gif
+uv run python -m docs.examples.policy_gallery --config src/sageflex/examples/gallery_ieee13.py --output results/ieee13.gif
+uv run python -m docs.examples.policy_gallery --config src/sageflex/examples/gallery_ieee123.py --output results/ieee123.gif
+uv run python -m docs.examples.policy_gallery --config src/sageflex/examples/gallery_transdistnet.py --output results/transdistnet.gif
 ```
 
-Replace `--config CONFIG` with `--run runs/RUN` to reuse a compatible
+Replace `--config CONFIG` with `--run results/runs/RUN` to reuse a compatible
 checkpoint and its recorded dataset. The script writes the GIF, a PNG
 still and a JSON record. Saved runs require the original source identity,
 including the visualization modules. An older checkpoint requires its

@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 
-from hems import config as hems_config
+from sageflex.examples.gallery_hems import config as hems_config
 from sageflex.envs import DistNetEnv
 from sageflex.envs.distnet_env import EnvironmentParameters
 
