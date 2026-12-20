@@ -26,6 +26,7 @@ import jax
 import numpy as np
 
 from sageflex.algorithms.api import EnvironmentMetadata
+from sageflex.project import source_root as config_import_root
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.data.profile_schema import profile_plan_manifest
 from sageflex.algorithm_tools.configuration import CONFIG_MODULE_NAME
@@ -416,7 +417,7 @@ def _capture_callable_provenance(
             relative_source = "config.py"
         elif (
             resolved_config_path is not None
-            and _is_relative_to(config_source_path, resolved_config_path.parent)
+            and _is_relative_to(config_source_path, config_import_root(resolved_config_path))
             and module != "sageflex"
             and not module.startswith("sageflex.")
         ):
@@ -435,7 +436,7 @@ def _capture_callable_provenance(
             except ValueError:
                 captured_path = _captured_module_path(module, config_source_path)
                 config_directory = (
-                    resolved_config_path.parent
+                    config_import_root(resolved_config_path)
                     if resolved_config_path is not None
                     else None
                 )
@@ -473,7 +474,7 @@ def _capture_callable_provenance(
                 elif not relative_source.startswith("sageflex/"):
                     captured_path = _captured_module_path(module, config_source_path)
                     config_directory = (
-                        resolved_config_path.parent
+                        config_import_root(resolved_config_path)
                         if resolved_config_path is not None
                         else None
                     )
@@ -513,11 +514,10 @@ def _config_local_definition_source(
     if module == CONFIG_MODULE_NAME:
         config_source_path = config_path
     else:
-        bundled_source = config_path.parent / "local_source"
-        local_source = bundled_source if bundled_source.is_dir() else config_path.parent
-        config_source_path = _module_source_path(module, local_source=local_source)
-    if config_source_path is None or not _is_relative_to(
-        config_source_path, config_path.parent
+        config_source_path = _module_source_path(module, local_source=config_import_root(config_path))
+    if config_source_path is None or (
+        config_source_path != config_path
+        and not _is_relative_to(config_source_path, config_import_root(config_path))
     ):
         return None
 
@@ -657,10 +657,7 @@ def _capture_config_local_modules(
     visited: set[str] = set()
     captured: dict[str, bytes] = {}
     package_root = Path(__file__).resolve().parents[1]
-    bundled_source = config_file.parent / "local_source"
-    config_source_root = (
-        bundled_source if bundled_source.is_dir() else config_file.parent
-    )
+    config_source_root = config_import_root(config_file)
 
     while pending:
         module_name = pending.pop()
@@ -691,8 +688,8 @@ def _capture_config_local_modules(
             continue
 
         in_source_tree = _is_relative_to(config_source_path, source_root)
-        beside_config = _is_relative_to(config_source_path, config_file.parent)
-        if not in_source_tree and not beside_config:
+        in_project = _is_relative_to(config_source_path, config_source_root)
+        if not in_source_tree and not in_project:
             # Standard-library and installed dependency versions are recorded
             # by runtime/lock provenance rather than copied into each run.
             continue

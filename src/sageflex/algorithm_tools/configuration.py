@@ -17,6 +17,7 @@ from threading import RLock
 from types import CodeType, ModuleType
 from typing import TYPE_CHECKING, Any
 
+from sageflex.project import source_root
 
 if TYPE_CHECKING:
     from sageflex.algorithms.config import BaseTrainingConfig
@@ -65,14 +66,13 @@ class ProjectImports(MetaPathFinder):
         self.root = root
         self.modules: dict[str, ModuleType] = {}
         self.loaded_source_hashes: dict[str, str] = {}
-        self.module_names = {CONFIG_MODULE_NAME}
-        for path in root.rglob("*.py"):
-            parts = path.relative_to(root).parts[:-1]
-            if path.name != "__init__.py":
-                parts = (*parts, path.stem)
-            for length in range(1, len(parts) + 1):
-                self.module_names.add(".".join(parts[:length]))
-        self.top_level_names = {name.split(".", 1)[0] for name in self.module_names}
+        # Inspect only importable names. A project can contain a large .venv and runs.
+        self.top_level_names = {CONFIG_MODULE_NAME}
+        self.top_level_names.update(path.stem for path in root.glob("*.py"))
+        self.top_level_names.update(
+            path.name for path in root.iterdir()
+            if path.name.isidentifier() and (path / "__init__.py").is_file()
+        )
 
     def find_spec(
         self,
@@ -80,7 +80,7 @@ class ProjectImports(MetaPathFinder):
         path: Sequence[str] | None = None,
         target: ModuleType | None = None,
     ) -> ModuleSpec | None:
-        if fullname not in self.module_names:
+        if fullname.partition(".")[0] not in self.top_level_names:
             return None
         spec = PathFinder.find_spec(fullname, path, target)
         if (
@@ -192,9 +192,7 @@ def _load_config_source(
     config_path: str,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     path = Path(config_path).resolve()
-    local_source = path.parent / "local_source"
-    import_root = local_source if local_source.is_dir() else path.parent
-    project = ProjectImports(import_root)
+    project = ProjectImports(source_root(path))
     config_module = project.load_config(path)
     return dict(config_module.config), project.loaded_source_hashes
 
