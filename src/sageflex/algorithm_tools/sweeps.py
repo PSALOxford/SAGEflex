@@ -21,6 +21,7 @@ from typing import Any, Literal, TypeAlias, cast
 import numpy as np
 
 from sageflex.data.profile_manifest import resolve_config_data_path
+from sageflex.project import project_root, source_root
 from sageflex.algorithm_tools.configuration import ProjectImports
 from .artifacts import (
     RunBundle,
@@ -432,7 +433,7 @@ def load_sweep_spec(path: str | Path | SweepSpec) -> SweepSpec:
     else:
         source = Path(path).resolve()
         base_directory = source.parent
-        sweep = ProjectImports(base_directory).load_config(source).sweep
+        sweep = ProjectImports(source_root(source)).load_config(source).sweep
     if sweep.constraint_mode is not None or sweep.feasibility_tolerance is not None:
         raise ValueError(
             "SweepSpec constraint_mode and feasibility_tolerance are derived "
@@ -459,7 +460,7 @@ def run_sweep_file(
     if output_directory is None:
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
         source = spec.base_config_path if isinstance(spec_path, SweepSpec) else spec_path
-        output_directory = Path("sweeps") / f"{timestamp}_{Path(source).stem}"
+        output_directory = project_root(source) / "results/runs" / f"{timestamp}_{Path(source).stem}_sweep"
     selection = run_sweep(output_directory, spec, final_evaluation=final_evaluation)
     print(
         f"Sweep completed | candidate={selection.candidate_id} | validation={selection.aggregate_validation_value:.6g}"
@@ -1026,7 +1027,7 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 def _atomic_write_bytes(path: Path, payload: bytes) -> None:
     descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+        prefix=".sf-", suffix=".tmp", dir=path.parent
     )
     temporary = Path(temporary_name)
     try:

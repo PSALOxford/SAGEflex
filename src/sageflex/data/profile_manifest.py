@@ -8,6 +8,8 @@ from numbers import Real
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TypedDict
 
+from sageflex.project import project_root
+
 from .profile_schema import (
     ProfileRequirement,
     require_non_empty_string,
@@ -82,29 +84,8 @@ def require_episode_within_profile_segment(
         )
 
 
-def _repository_root(config_path: str | Path | None) -> Path:
-    """Find the SAGEflex checkout that owns the repository data directory."""
-    anchors = []
-    if config_path is not None:
-        anchors.append(Path(config_path).expanduser().resolve())
-    anchors.append(Path.cwd())
-    anchors.append(Path(__file__).resolve())
-    for anchor in anchors:
-        start = anchor if anchor.is_dir() else anchor.parent
-        for candidate in (start, *start.parents):
-            if (
-                (candidate / "pyproject.toml").is_file()
-                and (candidate / "src" / "sageflex").is_dir()
-            ):
-                return candidate
-    raise ValueError(
-        "Could not find the SAGEflex repository root. Keep the config inside "
-        "the checkout, or run the command from that checkout."
-    )
-
-
 def require_data_subpath(data_path: Any) -> Path:
-    """Validate the config spelling of one path below repository ``data/``."""
+    """Validate the config spelling of one path below project ``data/``."""
     if not isinstance(data_path, str) or not data_path.strip():
         raise TypeError("config.data_path must be a non-empty string.")
     if data_path != data_path.strip():
@@ -115,26 +96,20 @@ def require_data_subpath(data_path: Any) -> Path:
     windows_subpath = PureWindowsPath(data_path)
     if portable_subpath.is_absolute() or windows_subpath.drive:
         raise ValueError(
-            "config.data_path must be a subpath below repository data/, not an "
+            "config.data_path must be a subpath below project data/, not an "
             "absolute path."
         )
     if not portable_subpath.parts or any(
         part in {".", ".."} for part in portable_subpath.parts
     ):
         raise ValueError(
-            "config.data_path must be a direct subpath below repository data/ "
+            "config.data_path must be a direct subpath below project data/ "
             "and cannot contain '.' or '..'."
         )
     if portable_subpath.parts[0] == "data":
-        suggested = (
-            PurePosixPath(*portable_subpath.parts[1:]).as_posix()
-            if len(portable_subpath.parts) > 1
-            else "hems"
-        )
-        raise ValueError(
-            "config.data_path is already relative to repository data/; write "
-            f"{suggested!r} instead of {data_path!r}."
-        )
+        if len(portable_subpath.parts) == 1:
+            raise ValueError("config.data_path must name a package inside data/.")
+        return Path(*portable_subpath.parts[1:])
     return Path(*portable_subpath.parts)
 
 
@@ -143,12 +118,12 @@ def resolve_config_data_path(
     *,
     config_path: str | Path | None,
 ) -> Path:
-    """Resolve a config subpath under the checkout's single ``data/`` root."""
+    """Resolve a config subpath under the project's ``data/`` root."""
     subpath = require_data_subpath(data_path)
-    data_root = (_repository_root(config_path) / "data").resolve()
+    data_root = (project_root(config_path) / "data").resolve()
     dataset_root = (data_root / subpath).resolve()
     if not dataset_root.is_relative_to(data_root):
-        raise ValueError("config.data_path must remain inside repository data/.")
+        raise ValueError("config.data_path must remain inside project data/.")
     return dataset_root
 
 

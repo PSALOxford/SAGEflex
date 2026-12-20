@@ -25,10 +25,10 @@ class BaseTrainingConfig:
     """Direct algorithm definition selected by the Python config."""
 
     data_path: str | None = None
-    """Required package subpath below the repository ``data/`` directory.
+    """Required package subpath below the project ``data/`` directory.
 
-    For example, ``"hems"`` resolves to ``<repository>/data/hems``. Absolute
-    paths, ``data/`` prefixes, and parent traversal are not accepted.
+    For example, ``"hems"`` and ``"data/hems"`` resolve to the same package.
+    Absolute paths and parent traversal are not accepted.
     """
 
     action_type: str = "continuous"
@@ -168,7 +168,7 @@ class BaseTrainingConfig:
     imports this factory again for resume and evaluation. ``None`` uses Grain.
     """
 
-    runs_directory: str = "runs"
+    runs_directory: str = "results/runs"
     """Directory containing authoritative versioned run bundles."""
 
     run_name: str | None = None

@@ -24,6 +24,7 @@ from sageflex.algorithms.api import (
     TrainingResult,
 )
 from sageflex.data.providers import EpisodeBatchIterator
+from sageflex.project import project_root
 from sageflex.algorithm_tools.configuration import load_config
 
 from sageflex.algorithm_tools.artifacts import (
@@ -878,7 +879,7 @@ def _build_run_documents(runtime: ExperimentRuntime) -> _RunDocuments:
         config_path=runtime.config_path,
     )
     runtime_document = capture_runtime_provenance()
-    runtime_document["lockfile"] = lockfile_record(repository)
+    runtime_document["lockfile"] = lockfile_record(project_root(runtime.config_path))
     return _RunDocuments(
         environment=environment_document(
             runtime.environment_metadata,
@@ -920,7 +921,7 @@ def _create_bundle(
         f"{config.algorithm_name}_{config.environment.__name__}"
     )
     path = (
-        Path(config.runs_directory) / f"{timestamp}_{label}"
+        project_root(runtime.config_path) / config.runs_directory / f"{timestamp}_{label}"
         if output_directory is None
         else Path(output_directory)
     )
