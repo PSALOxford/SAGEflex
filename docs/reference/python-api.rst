@@ -56,7 +56,7 @@ Sweep
 Returned objects
 ----------------
 
-These pre-1.0 result types are provisional. The saved run directory is the
+These result types are provisional. The saved run directory is the
 persistent experiment record.
 
 .. autoclass:: sageflex.api.ExperimentRuntime

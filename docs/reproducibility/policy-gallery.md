@@ -119,13 +119,12 @@ checkpoint. Both use Matplotlib and Pillow. The figures use Arial and Times
 New Roman where installed.
 
 Use the [installation guide](../installation.md) for CPU or GPU support.
-The benchmarks extra supplies PYPOWER for Case30. For the shared data
+The standard installation includes PYPOWER for Case30. For the shared data
 package, choose 24 hours, 15-minute resolution, 365 episodes and no custom
 data. The chronological split has 219 training, 73 validation and 73 test
 days. See {doc}`../reference/data` for source years and alignment limitations.
 
 ```bash
-uv sync --extra benchmarks
 uv run sageflex init-data --config conf/gallery/transdistnet.py
 uv run sageflex verify-data data/policy_gallery --config conf/gallery/transdistnet.py
 uv run python -m docs.examples.policy_gallery --config conf/gallery/hems.py --output results/hems.gif

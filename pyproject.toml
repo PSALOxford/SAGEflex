@@ -1,6 +1,6 @@
 [project]
 name = "sageflex"
-version = "0.1.0"
+version = "1.0.0"
 description = "SAGEflex: A Platform for Scalable Agent-based Grid-Edge Flexibility"
 readme = "README.md"
 license = "Apache-2.0"
@@ -20,6 +20,8 @@ dependencies = [
     "matplotlib>=3.10.6",
     "optax>=0.2.1",
     "pandas>=2.3.3",
+    "pandapower>=3.5.6,<4",
+    "pypower>=5.1.19,<6",
     "xlrd>=2.0.1,<3",
     "platformdirs>=4.3",
     "pymetis>=2025.2.2; (sys_platform == 'linux' and platform_machine == 'x86_64') or sys_platform == 'darwin'",
@@ -41,11 +43,8 @@ cuda13-spineax = [
 ]
 tpu = ["jax[tpu]==0.11.*"]
 tracking = ["wandb>=0.22.1"]
-power-flow = ["pandapower>=3.5.6,<4", "pypower>=5.1.19,<6"]
 benchmarks = [
     "gymnasium>=1.2.1",
-    "pypower>=5.1.19,<6",
-    "pandapower>=3.5.6,<4",
     "OpenDSSDirect.py>=0.9,<0.10",
     "numba>=0.63,<1",
 ]

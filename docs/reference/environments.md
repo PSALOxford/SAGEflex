@@ -183,7 +183,7 @@ The constructor also accepts static network-build arguments through
 
 | Field | Default | Meaning |
 | --- | ---: | --- |
-| `transmission_case` | `"case14"` | `case14` is bundled; `case30`, `case118`, `case300` retain PYPOWER data. Other names use zero-argument pandapower factories (`power-flow` extra). |
+| `transmission_case` | `"case14"` | SAGEflex bundles `case14` and uses PYPOWER data for `case30`, `case118` and `case300`. Other names use zero-argument pandapower factories. |
 | `transmission_connection_bus` | `10` | Bus where feeder active power is embedded. |
 | `transmission_max_iterations` | `100` | Maximum Newton updates. The residual-controlled loop stops earlier when `transmission_tolerance` is met, and solver telemetry reports the actual count. |
 | `transmission_power_scale` | `None` | `None` derives a compatible scale from the coupled setup; otherwise an explicit positive multiplier. |

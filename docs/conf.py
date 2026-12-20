@@ -1,7 +1,7 @@
 project = "SAGEflex"
 copyright = "2026 University of Oxford"
 author = "Yihong Zhou, Dylan Cope, Hongtai Zeng, James Briant, Abhishek Dasgupta, Thomas Morstyn"
-release = "0.1.0"
+release = "1.0.0"
 
 extensions = [
     "myst_nb",
@@ -56,3 +56,13 @@ autosummary_generate = False
 # Keep mathematical documentation reproducible and available offline.  The SVG
 # component contains the TeX input processor, renderer, and default font paths.
 mathjax_path = "vendor/mathjax/tex-svg.js"
+
+
+def add_installation_selector(app, pagename, templatename, context, doctree):
+    """Let Sphinx resolve the script path for both HTML builders."""
+    if pagename == "installation":
+        app.add_js_file("installation.js", defer="defer")
+
+
+def setup(app):
+    app.connect("html-page-context", add_installation_selector)

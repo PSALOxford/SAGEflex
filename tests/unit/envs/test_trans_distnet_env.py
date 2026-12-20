@@ -722,11 +722,10 @@ def test_transmission_connection_bus_must_have_existing_load():
     ("case_name", "connection_bus"),
     (("case30", 10), ("case118", 103), ("case300", 319)),
 )
-def test_optional_transmission_cases_preserve_bus_ids_and_voltage_setpoints(
+def test_pypower_cases_preserve_bus_ids_and_voltage_setpoints(
     case_name,
     connection_bus,
 ):
-    pytest.importorskip("pypower")
     from sageflex.networks.transmission_nr_sparse import make_pv_connection_case
 
     case = make_pv_connection_case(case_name, connection_bus)

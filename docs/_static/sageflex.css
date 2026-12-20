@@ -137,6 +137,117 @@ html {
   min-width: 6rem;
 }
 
+/* Installation options use native radio groups for keyboard navigation. */
+.sf-install {
+  container-type: inline-size;
+}
+
+.sf-platforms {
+  margin: 1.25rem 0;
+}
+
+.sf-platforms fieldset:not([hidden]) {
+  display: flex;
+  gap: 0.4rem;
+  margin-bottom: 0.4rem;
+}
+
+.sf-platforms legend {
+  flex: 0 0 10rem;
+  margin: 0;
+  align-self: center;
+  color: var(--sf-ink);
+  font-size: 0.96rem;
+  font-weight: 600;
+}
+
+.sf-platforms label,
+.sf-copy-install {
+  cursor: pointer;
+  padding: 0.52rem 0.4rem;
+  border-radius: 4px;
+  border: 1px solid var(--sf-rule);
+  color: var(--sf-ink);
+  background: var(--sf-code);
+  font-size: 0.93rem;
+  text-align: center;
+  font-weight: 500;
+}
+
+.sf-platforms label {
+  position: relative;
+  flex: 1;
+  align-content: center;
+}
+
+.sf-platforms input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: inherit;
+}
+
+.sf-platforms label:has(:disabled) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sf-platforms label:hover:has(:enabled),
+.sf-copy-install:hover {
+  border-color: var(--pst-color-primary);
+}
+
+.sf-platforms label:has(:focus-visible) {
+  outline: 2px solid var(--pst-color-primary);
+  outline-offset: 2px;
+}
+
+.sf-platforms label:has(:checked) {
+  color: var(--pst-color-background);
+  background: var(--pst-color-primary);
+  border-color: var(--pst-color-primary);
+  font-weight: 600;
+}
+
+.sf-install .sf-recipe > p:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.65rem;
+}
+
+.sf-install .sf-recipe .highlight pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-bottom: 0;
+}
+
+.sf-copy-install {
+  padding: 0.3rem 0.8rem;
+  background: transparent;
+  color: var(--pst-color-primary);
+}
+
+@container (max-width: 42rem) {
+  .sf-platforms fieldset:not([hidden]) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-bottom: 0.85rem;
+  }
+  .sf-platforms legend {
+    grid-column: 1 / -1;
+    width: 100%;
+    margin-bottom: 0.25rem;
+  }
+  .sf-platforms label:last-child:nth-child(even) {
+    grid-column: 1 / -1;
+  }
+}
+
 .bd-article .admonition {
   box-shadow: none;
   border-radius: 0;

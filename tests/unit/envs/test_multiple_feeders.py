@@ -186,7 +186,6 @@ def test_exact_feeder_batches_preserve_independent_physics_and_meter_order(
 
 
 def test_branch_end_currents_match_independent_newton_solution_and_rating_units():
-    pytest.importorskip("pypower")
     from pypower.newtonpf import newtonpf
     from pypower.ppoption import ppoption
 

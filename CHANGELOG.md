@@ -1,6 +1,7 @@
 # Changelog
 
-Changes remain under `Unreleased` until a maintainer creates a versioned release.
+The first planned release is 1.0.0. Changes remain under `Unreleased`
+until a maintainer creates the release.
 
 ## Unreleased
 
@@ -16,6 +17,8 @@ Changes remain under `Unreleased` until a maintainer creates a versioned release
 
 ### Changed
 
+- The standard installation includes pandapower and PYPOWER. Remove
+  `--extra power-flow` from existing installation commands.
 - Consolidated experiment construction and environment transitions into
   explicit host-build and compiled-kernel boundaries.
 - Replaced legacy training, data, and compatibility paths with one documented
