@@ -6,11 +6,13 @@ html_theme.sidebar_secondary.remove: true
 
 ::::{container} sf-intro
 SAGEflex combines multi-agent learning with
-[differentiable sparse AC power flow in native JAX](concepts/sparse-power-flow.md), supporting large-scale learning-based power grid solution on different hardware platforms, including CPU, NVIDIA/AMD GPU, TPU, etc.
+[differentiable sparse AC power flow in native JAX](concepts/sparse-power-flow.md), so you can train grid controllers on CPUs, NVIDIA and AMD GPUs, or Google TPUs.
 
 :::{container} sf-actions
-[Quickstart](quickstart.md)
-[Browse tutorials](tutorials/index.md)
+[Install](installation.md)
+[Learn](tutorials/index.md)
+[Develop](reference/cli.md#research-projects)
+[Reproduce](reproducibility/index.md)
 :::
 ::::
 
@@ -50,19 +52,20 @@ print(flow.measurements.bus_voltage_pu)
 
 ::::{container} sf-example
 :::{container} sf-instructions
-[Install SAGEflex](installation.md) and [prepare the data](quickstart.md#2-initialise-and-verify-the-profiles).
-Then run this example from the repository root.
+[Install SAGEflex](installation.md) and run this example in an empty folder.
+It prepares three sites with a shared grid connection and trains an IPPO
+policy for two updates. Evaluate the saved policy on held-out days.
 
-It runs one IPPO update in a home energy management system (HEMS).
-Use the saved run directory to evaluate the policy on held-out data.
-
-[sageflex.train](reference/train.rst) · [Algorithms](reference/algorithms.md) · [API reference](reference/index.md)
+[CPU quickstart](quickstart.md) · [sageflex.train](reference/train.rst) · [Algorithms](reference/algorithms.md) · [API reference](reference/index.md)
 :::
 
 ```python
 import sageflex
+from sageflex.algorithms.ippo import IPPO
+from sageflex.envs import HEMS
+from sageflex.examples import three_site_dispatch
 
-config = sageflex.load_config("conf/hems/ippo_smoke_2node.py")
+config = three_site_dispatch(HEMS, IPPO, training_updates=2, num_parallel_envs=4)
 training = sageflex.train(config)
 sageflex.evaluate(training.run_directory)
 ```

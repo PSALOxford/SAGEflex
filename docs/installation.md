@@ -1,7 +1,8 @@
 # Installation
 
-SAGEflex requires Python 3.12 or later and [uv](https://docs.astral.sh/uv/getting-started/installation/).
-Start by cloning the repository.
+SAGEflex requires Python 3.12 or later. For this source release, clone the
+repository once. Choose [uv](https://docs.astral.sh/uv/getting-started/installation/)
+to use the lockfile or pip to install into an activated virtual environment.
 
 ```shell
 git clone https://github.com/PSALOxford/SAGEflex
@@ -10,8 +11,10 @@ cd SAGEflex
 
 ## Choose a backend
 
-Choose the hardware that will run SAGEflex. Run the commands from the
-repository root with any other virtual environment deactivated.
+Select the hardware and package manager. Run the commands from the repository
+root. With uv, deactivate any other virtual environment first. With pip,
+activate a fresh Python 3.12 environment first. Both options install this
+checkout in editable mode so `sageflex init --demo` can use local projects.
 
 <div class="sf-install">
 
@@ -19,9 +22,21 @@ repository root with any other virtual environment deactivated.
 
 **CPU · Linux x86-64**
 
+<div class="sf-uv">
+
 ```shell
-uv sync --locked --dev
+uv sync --locked --no-dev
 ```
+
+</div>
+
+<div class="sf-pip">
+
+```shell
+python -m pip install -e .
+```
+
+</div>
 
 </div>
 
@@ -31,9 +46,21 @@ uv sync --locked --dev
 
 The prebuilt `sparsax` package requires macOS 15 or later.
 
+<div class="sf-uv">
+
 ```shell
-uv sync --locked --dev
+uv sync --locked --no-dev
 ```
+
+</div>
+
+<div class="sf-pip">
+
+```shell
+python -m pip install -e .
+```
+
+</div>
 
 </div>
 
@@ -43,13 +70,28 @@ uv sync --locked --dev
 
 Install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
 with **Desktop development with C++** and the Windows SDK. These options
-let uv compile PyMetis from source with MSVC. JAX on Windows is experimental.
+let you compile PyMetis from source with MSVC. JAX on Windows is experimental.
+
+<div class="sf-uv">
 
 ```powershell
-uv sync --locked --dev --python 3.12 --extra metis `
+uv sync --locked --no-dev --python 3.12 --extra metis `
   --config-settings-package pymetis:setup-args=--vsenv `
   --config-settings-package 'pymetis:setup-args=-Dc_args=/DWIN32 /DUSE_GKREGEX /FImath.h /D__thread=__declspec(thread)'
 ```
+
+</div>
+
+<div class="sf-pip">
+
+```powershell
+python -m pip install "pymetis>=2025.2.2" `
+  --config-settings=setup-args=--vsenv `
+  --config-settings='setup-args=-Dc_args=/DWIN32 /DUSE_GKREGEX /FImath.h /D__thread=__declspec(thread)'
+python -m pip install -e ".[metis]"
+```
+
+</div>
 
 </div>
 
@@ -57,11 +99,23 @@ uv sync --locked --dev --python 3.12 --extra metis `
 
 **CPU · Linux ARM64**
 
-Install C and C++ compilers so uv can build PyMetis from source.
+Install C and C++ compilers to build PyMetis from source.
+
+<div class="sf-uv">
 
 ```shell
-uv sync --locked --dev --extra metis
+uv sync --locked --no-dev --extra metis
 ```
+
+</div>
+
+<div class="sf-pip">
+
+```shell
+python -m pip install -e ".[metis]"
+```
+
+</div>
 
 </div>
 
@@ -69,9 +123,21 @@ uv sync --locked --dev --extra metis
 
 **NVIDIA GPU · Linux x86-64 · CUDA 12**
 
+<div class="sf-uv">
+
 ```shell
-uv sync --locked --dev --extra cuda12
+uv sync --locked --no-dev --extra cuda12
 ```
+
+</div>
+
+<div class="sf-pip">
+
+```shell
+python -m pip install -e ".[cuda12]"
+```
+
+</div>
 
 </div>
 
@@ -81,9 +147,21 @@ uv sync --locked --dev --extra cuda12
 
 Install C and C++ compilers for PyMetis.
 
+<div class="sf-uv">
+
 ```shell
-uv sync --locked --dev --extra metis --extra cuda12
+uv sync --locked --no-dev --extra metis --extra cuda12
 ```
+
+</div>
+
+<div class="sf-pip">
+
+```shell
+python -m pip install -e ".[metis,cuda12]"
+```
+
+</div>
 
 </div>
 
@@ -91,10 +169,22 @@ uv sync --locked --dev --extra metis --extra cuda12
 
 **NVIDIA GPU · Linux x86-64 · CUDA 13**
 
+<div class="sf-uv">
+
 ```shell
-uv sync --locked --dev
+uv sync --locked --no-dev
 uv pip install "jax[cuda13]==0.11.1"
 ```
+
+</div>
+
+<div class="sf-pip">
+
+```shell
+python -m pip install -e . "jax[cuda13]==0.11.1"
+```
+
+</div>
 
 </div>
 
@@ -104,10 +194,22 @@ uv pip install "jax[cuda13]==0.11.1"
 
 Load C and C++ compilers for PyMetis on ARM64 hosts such as NVIDIA GH200.
 
+<div class="sf-uv">
+
 ```shell
-uv sync --locked --dev --extra metis
+uv sync --locked --no-dev --extra metis
 uv pip install "jax[cuda13]==0.11.1"
 ```
+
+</div>
+
+<div class="sf-pip">
+
+```shell
+python -m pip install -e ".[metis]" "jax[cuda13]==0.11.1"
+```
+
+</div>
 
 </div>
 
@@ -121,9 +223,21 @@ cuDSS, NVIDIA's GPU solver for sparse linear systems, through
 
 SpineAX requires an NVIDIA GPU of the Turing generation or newer.
 
+<div class="sf-uv">
+
 ```shell
-uv sync --locked --dev --extra cuda13-spineax
+uv sync --locked --no-dev --extra cuda13-spineax
 ```
+
+</div>
+
+<div class="sf-pip">
+
+```shell
+python -m pip install -e ".[cuda13-spineax]"
+```
+
+</div>
 
 To use cuDSS, change the linear solver from `native_lu` to `spineax_cudss`
 in your network configuration.
@@ -139,16 +253,30 @@ cuDSS, NVIDIA's GPU solver for sparse linear systems, through
 [SpineAX](https://github.com/johnviljoen/spineax).
 
 On ARM64 hosts such as GH200, load C and C++ compilers for PyMetis and SpineAX.
-The first command installs cuDSS and skips the x86-64 SpineAX wheel.
-The next two commands install the build tools and compile SpineAX from source.
+The commands install cuDSS and compile SpineAX from source for ARM64.
+
+<div class="sf-uv">
 
 ```shell
-uv sync --locked --dev --extra metis --extra cuda13-spineax \
+uv sync --locked --no-dev --extra metis --extra cuda13-spineax \
   --no-install-package spineax
 uv pip install "cmake>=3.26" ninja scikit-build-core nanobind
 uv pip install --no-build-isolation --no-deps \
   "spineax @ git+https://github.com/johnviljoen/spineax.git@v0.0.5"
 ```
+
+</div>
+
+<div class="sf-pip">
+
+```shell
+python -m pip install -e ".[metis]" "jax[cuda13]==0.11.1" nvidia-cudss-cu13 nvidia-cusparse
+python -m pip install "cmake>=3.26" ninja scikit-build-core nanobind
+python -m pip install --no-build-isolation \
+  "spineax @ git+https://github.com/johnviljoen/spineax.git@v0.0.5"
+```
+
+</div>
 
 To use cuDSS, change the linear solver from `native_lu` to `spineax_cudss`
 in your network configuration.
@@ -160,12 +288,24 @@ in your network configuration.
 **AMD GPU · Linux x86-64 · ROCm 7**
 
 Install [ROCm 7](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/)
-for your GPU first. The second command installs the matching JAX plugin.
+for your GPU first. The commands below install the matching JAX plugin.
+
+<div class="sf-uv">
 
 ```shell
-uv sync --locked --dev
+uv sync --locked --no-dev
 uv pip install "jax[rocm7-local]==0.11.1"
 ```
+
+</div>
+
+<div class="sf-pip">
+
+```shell
+python -m pip install -e . "jax[rocm7-local]==0.11.1"
+```
+
+</div>
 
 </div>
 
@@ -177,9 +317,21 @@ Run on a [Cloud TPU VM](https://docs.jax.dev/en/latest/installation.html#google-
 with glibc 2.31 or later. Check [double precision on TPU](concepts/sparse-power-flow.md#hardware-and-precision)
 before running AC power flow.
 
+<div class="sf-uv">
+
 ```shell
-uv sync --locked --dev --extra tpu
+uv sync --locked --no-dev --extra tpu
 ```
+
+</div>
+
+<div class="sf-pip">
+
+```shell
+python -m pip install -e ".[tpu]"
+```
+
+</div>
 
 </div>
 
@@ -187,17 +339,18 @@ uv sync --locked --dev --extra tpu
 
 ## Verify the installation
 
-Check that JAX lists the device you selected. If you see only `CpuDevice`
+With uv, activate the new environment or prefix the following commands with
+`uv run --no-sync`. Check that JAX lists the device you selected. If you see only `CpuDevice`
 on an accelerator host, check the [JAX platform requirements](https://docs.jax.dev/en/latest/installation.html)
 before running a benchmark.
 
 ```shell
-uv run --no-sync python -c "import jax, pymetis; print(jax.devices())"
+python -c "import jax, pymetis; print(jax.devices())"
 ```
 
 All options above include PyMetis for [sparse transmission ordering](reference/networks.md).
-On Windows or Linux ARM64 without a compiler, `uv sync --locked --dev` gives a
-CPU installation with greedy ordering. Omit `, pymetis` from the check in that case.
+On Windows or Linux ARM64 without a compiler, `uv sync --locked --no-dev` gives a
+CPU installation with greedy ordering. With pip, use `python -m pip install -e .`. Omit `, pymetis` from the check in that case.
 
 If your instructions include `uv pip install`, repeat those commands after
 `uv sync` to restore the selected packages.
@@ -208,7 +361,7 @@ The standard installation provides [46 distribution networks](tutorials/5_standa
 including IEEE13, IEEE123, IEEE8500 and EULV. To list their names, run
 
 ```shell
-uv run --no-sync python -c "from sageflex.networks import DistributionNetwork; print(DistributionNetwork.available_networks())"
+python -c "from sageflex.networks import DistributionNetwork; print(DistributionNetwork.available_networks())"
 ```
 
 For the [IEEE8500 reference case](reference/networks.md#ieee8500), set
@@ -222,11 +375,31 @@ or [import a balanced AC network from pandapower](how-to/solve-power-flow.md#use
 ## Command line and tracking
 
 ```shell
-uv run sageflex --help
+sageflex --help
 ```
 
 For optional W&B tracking, add `--extra tracking` to your selected
 `uv sync` command. Keep the platform options and rerun the full sequence.
+With pip, add `tracking` to the extras, for example `python -m pip install -e ".[tracking]"`.
+
+## Run a tutorial or start a project
+
+Install JupyterLab in the same environment with `uv pip install jupyterlab`
+or `python -m pip install jupyterlab`.
+[Download a notebook](tutorials/index.md) or get the complete notebook ZIP.
+Use the kernel where you installed SAGEflex. For a blank project or one
+with the two charging sites, run one of the following commands.
+
+```shell
+sageflex init my-project
+sageflex init my-ev-study --demo ev_charging
+```
+
+When using uv from the checkout, prefix these commands with `uv run --no-sync`.
+If you installed a wheel before the demo archives were published, set
+`SAGEFLEX_RESOURCES` to the local archive directory to use `--demo` or `--demos`.
+See the [CLI reference](reference/cli.md#research-projects) for all eight
+independent projects and the offline archives.
 
 ## Next steps
 

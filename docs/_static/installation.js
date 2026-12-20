@@ -35,6 +35,8 @@
     cuda12: "CUDA 12", cuda13: "CUDA 13", cudss: "CUDA 13 + cuDSS",
   });
 
+  const installer = choices("installer", "Package manager", { uv: "uv", pip: "pip" });
+
   const copy = document.createElement("button");
   copy.type = "button";
   copy.className = "sf-copy-install";
@@ -60,12 +62,14 @@
     if (os.value !== "linux") target = os.value;
     active = panel.querySelector(".sf-" + target);
     for (const recipe of recipes) recipe.hidden = recipe !== active;
+    active.querySelector(".sf-uv").hidden = installer.value !== "uv";
+    active.querySelector(".sf-pip").hidden = installer.value !== "pip";
     active.querySelector("p").append(copy);
     copy.textContent = "Copy commands";
   }
 
   copy.addEventListener("click", async () => {
-    const code = active.querySelector("pre");
+    const code = active.querySelector(".sf-" + installer.value + " pre");
     try {
       await navigator.clipboard.writeText(code.textContent.trim());
       copy.textContent = "Copied";
@@ -78,6 +82,7 @@
   os.value = "linux";
   arch.value = "x86";
   cuda.value = "cuda13";
+  installer.value = "uv";
   form.addEventListener("change", update);
   update();
 })();

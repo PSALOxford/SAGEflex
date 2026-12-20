@@ -20,7 +20,7 @@
   <a href="docs/installation.md">Installation</a> ·
   <a href="docs/tutorials/index.md">Tutorials</a> ·
   <a href="docs/reference/index.md">API reference</a> ·
-  <a href="benchmarks/PAPER.md">Paper experiments</a>
+  <a href="demonstration_projects/PAPER.md">Paper experiments</a>
 </p>
 
 SAGEflex combines multi-agent learning with **differentiable sparse AC power
@@ -91,7 +91,7 @@ Across 31 held-out days, GradMAP reduced mean daily cost by **12.63%** and
 the sum of normalised constraint violations by **87.68%** relative to the
 naive controller. This run used one training seed. Some violations remained.
 
-[Experiment setup](benchmarks/PAPER.md#cs4-local-and-remote) ·
+[Experiment setup](demonstration_projects/case_study_4/README.md#cs4-local-and-remote) ·
 [Measurements and figure sources](docs/_static/gallery/million_agents.json)
 
 ## Quickstart
@@ -124,23 +124,35 @@ print(power_kW, sensitivity)
 
 ### Train and evaluate a policy
 
-This small HEMS example runs one IPPO update. On first use, enter `24` hours,
-`15` minutes, `8` days and `no` for custom data. If you already verified
-`data/hems`, skip the two data preparation calls.
+After [installing SAGEflex](docs/installation.md), run this example in an
+empty directory. The example creates the profiles and saves a configuration
+for evaluation and checkpoint resume.
 
 ```python
 import sageflex
+from sageflex.algorithms.ippo import IPPO
+from sageflex.envs import HEMS
+from sageflex.examples import three_site_dispatch
 
-config = sageflex.load_config("conf/hems/ippo_smoke_2node.py")
-profiles = sageflex.init_data(config=config)
-report = sageflex.verify_data(profiles, config=config)
-
+config = three_site_dispatch(HEMS, IPPO, training_updates=2, num_parallel_envs=4)
 training = sageflex.train(config)
 sageflex.evaluate(training.run_directory)
 ```
 
-The [quickstart guide](docs/quickstart.md) shows where to find the saved
-policy, evaluation metrics and dispatch plots.
+### Start a research project
+
+```shell
+sageflex init my-project
+sageflex init --list-demos
+sageflex init my-study --demo ev_charging
+sageflex init paper --demos
+```
+
+The first command creates a blank project. The demo commands use an editable
+checkout or the archive directory set in `SAGEFLEX_RESOURCES` before publication.
+The [CLI reference](docs/reference/cli.md#research-projects)
+describes project files and offline resource archives. See the
+[paper guide](demonstration_projects/PAPER.md) for input data and hardware.
 
 ## Policy visualisation
 
@@ -163,7 +175,7 @@ For a compatible run, use
 ```python
 import sageflex
 
-animation = sageflex.animate_run("runs/<run>", save_path="dispatch.gif")
+animation = sageflex.animate_run("results/runs/<run>", save_path="dispatch.gif")
 ```
 
 ## Tutorials
@@ -171,7 +183,7 @@ animation = sageflex.animate_run("runs/<run>", save_path="dispatch.gif")
 1. [Plot and verify the default dataset and HEDGE profiles](docs/tutorials/1_dataset.ipynb).
 2. [Train IPPO, MAPPO, QMIX or GradMAP](docs/tutorials/index.md#2-train-a-policy) and [compare parameter sharing strategies](docs/tutorials/2_09_training_distnet_mappo_heterogeneous.ipynb).
 3. [Tune MAPPO learning rates and batch sizes](docs/tutorials/3_tuning_distnet_mappo.ipynb).
-4. [Build an EV charging experiment with MADDPG](docs/tutorials/4_customisation.ipynb) in [project_demo](project_demo).
+4. [Build an EV charging experiment with MADDPG](docs/tutorials/4_customisation.md) in the [EV charging project](demonstration_projects/ev_charging/README.md).
 5. [Batch power flows and gradients for distribution and transmission grids](docs/tutorials/5_standalone_power_flow.ipynb).
 
 ## Citation

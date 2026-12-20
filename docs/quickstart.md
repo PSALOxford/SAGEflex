@@ -4,7 +4,9 @@ Train an IPPO policy, evaluate the saved policy and plot the dispatch.
 This short CPU run checks your installation. It does not test policy
 quality or require a tracking account.
 
-Use the commands below or go to the [Python workflow](#python-workflow).
+With the installed library, start with the [three-site Python example](index.md#train-your-first-policy)
+in an empty folder. For the smaller two-site smoke test, use the checkout
+commands below or go to the [Python workflow](#python-workflow).
 For a complete training example, see [HEMS with IPPO](tutorials/2_01_training_hems_ippo.ipynb)
 or download {download}`quickstart.py`.
 
@@ -76,7 +78,7 @@ Episode data: Grain | cache=... | storage=memory | ...
 JIT compilation and warm-up: ...s
 Initial policy | step=0 | episode_return_mean=... | cost=...
 Training completed: 1/1 updates in ...s
-Run bundle: runs/<timestamp>_ippo_HEMS
+Run bundle: results/runs/<timestamp>_ippo_HEMS
 ```
 
 Copy the printed run directory. The first call includes profile-cache creation
@@ -87,7 +89,7 @@ and JAX compilation.
 Use the run directory, not a guessed checkpoint filename:
 
 ```shell
-JAX_PLATFORMS=cpu uv run sageflex evaluate runs/<run-id> \
+JAX_PLATFORMS=cpu uv run sageflex evaluate results/runs/<run-id> \
   --seeds 1001 --max-episodes 1
 ```
 
@@ -95,7 +97,7 @@ Expected structure:
 
 ```text
 Evaluation | mode=independent | seeds=1 | episodes=1 | economic_cost_mean=...
-Report: runs/<run-id>/evaluations/<evaluation-id>.json
+Report: results/runs/<run-id>/evaluations/<evaluation-id>.json
 ```
 
 Evaluation validates the saved source, config, dataset, environment, policy,
@@ -106,7 +108,7 @@ and normalization identities before applying the policy.
 Plot the episode bound by the latest independent evaluation:
 
 ```shell
-JAX_PLATFORMS=cpu uv run sageflex plot-dispatch runs/<run-id> \
+JAX_PLATFORMS=cpu uv run sageflex plot-dispatch results/runs/<run-id> \
   --seed 1001 --episode 0
 ```
 
