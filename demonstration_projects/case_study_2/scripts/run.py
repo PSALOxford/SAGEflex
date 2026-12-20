@@ -104,8 +104,9 @@ def execute_job(job):
             job["option"],
             BATCH_SIZES,
             root / "gradients" / job["option"] / case,
-            REPEATS,
-            inputs,
+            warmups=WARMUPS,
+            repeats=REPEATS,
+            inputs_directory=inputs,
         )
 
 

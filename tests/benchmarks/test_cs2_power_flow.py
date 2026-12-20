@@ -1,5 +1,11 @@
 """Check physical normalization, conductor mapping and shared-source copies."""
 
+import csv
+import gzip
+import json
+from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,6 +15,43 @@ from scipy import sparse
 from demonstration_projects.case_study_2.scripts.distribution_forward import (
     CompactOpenDSSReference, compact_distribution_case, compact_reference_setup,
 )
+
+
+def test_partial_replay_keeps_unmatched_timings_out_of_speedups(tmp_path):
+    project = Path(__file__).resolve().parents[2] / "demonstration_projects/case_study_2"
+    case = "ieee8500_multi_100"
+    with gzip.open(project / "data/sparse-solver-timings.csv.gz", "rt") as stream:
+        reference = next(
+            row for row in csv.DictReader(stream)
+            if row["network"] == case and row["B"] == "100" and row["method"] == "cudss"
+            and row["phase"] == "forward" and row["gpu"] == "NVIDIA RTX A6000"
+        )
+    # PR 128 has a forward cuDSS measurement for this case but no joint one.
+    trace = dict(network=case, kind="distribution", B=100, gpu=reference["gpu"],
+                 gpu_uuid="test-device", power_sha256=reference["power_sha256"])
+    for phase, offset in (("forward", 0), ("joint", 30)):
+        intervals = [(i * 1000000, (i + 1) * 1000000) for i in range(offset, offset + 30)]
+        report = dict(intervals_ns=intervals, ms_per_instance=0.01,
+                      converged=100, finite=True, varied_instances=0)
+        trace[phase] = dict(warmup=[["cudss_gpu"]] * 6, timed=[["cudss_gpu"]] * 30,
+                            methods={"cudss_gpu": report})
+    folder = tmp_path / "interleaved" / f"{case}-b100"
+    folder.mkdir(parents=True)
+    command = [sys.executable, "-m", "scripts.compare_pr", str(tmp_path)]
+    for gpu, expected in ((reference["gpu"], 1), ("unlisted GPU", 0)):
+        trace["gpu"] = gpu
+        (folder / "trace.json").write_text(json.dumps(trace))
+        subprocess.run(command, cwd=project, check=True)
+        with (tmp_path / "pr-comparison.csv").open() as stream:
+            rows = list(csv.DictReader(stream))
+        assert [row["phase"] for row in rows] == ["forward", "joint"]
+        assert sum(bool(row["ratio"]) for row in rows) == expected
+        assert rows[1]["differences"] == "no reference"
+        assert rows[1]["pr_ms"] == rows[1]["ratio"] == ""
+        with (tmp_path / "pr-summary.csv").open() as stream:
+            summary = csv.DictReader(stream)
+            assert "geomean" in summary.fieldnames
+            assert len(list(summary)) == expected
 
 
 def test_unequal_voltage_bases_match_analytic_constant_power_feeders():

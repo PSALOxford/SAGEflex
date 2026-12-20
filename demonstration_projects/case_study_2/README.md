@@ -6,8 +6,11 @@ Run from this directory. Each project owns its configuration, lockfile,
 inputs, scripts and plotting code. When copying it, include `.sageflex/`
 and omit `.venv/`. Run `uv sync --locked` to create a new environment.
 
-Edit `CASES`, `WARMUPS` and `REPEATS` in `conf/config.py`. The paper protocol
-fixes batch sizes at 1 and 100, with 100 reference workers for speedups.
+Edit `CASES`, `WARMUPS` and `REPEATS` in `conf/config.py` before starting a run.
+The latter two settings control the CPU and auxiliary measurements, including
+CPU gradients. The interleaved GPU protocol keeps six warmups and 30 timed
+rounds to match PR 128. The paper uses batch sizes 1 and 100 and 100 reference
+workers for speedups.
 
 ## Redraw the paper results
 
@@ -142,6 +145,12 @@ on the RTX PRO 5000. Only batch size 1 finished within the two-hour budget.
 KLU encountered a nonfinite matrix on case145 at batch size 100.
 The explicit omission above covers the cuDSS joint solve that exceeded device memory
 in PR 128. Remove it when testing a card with more memory.
+
+`scripts.compare_pr` compares the networks and batches measured in this run.
+In `pr-comparison.csv`, a measurement with no matching PR entry has
+`differences=no reference` and blank reference time and ratio. The summary
+uses only matched rows with no differences. If there are none,
+`pr-summary.csv` contains only the column headings.
 
 The paper rerun uses the archived independent CPU references for the
 original 73 cases. To reuse their worker timings, pass

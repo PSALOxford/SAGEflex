@@ -5,6 +5,7 @@ import csv
 import json
 import pickle
 import numpy as np
+from scripts.interleaved import REPEATS as GPU_REPEATS
 from scripts.distribution_forward import (
     OpenDSSReference,
     CompactOpenDSSReference,
@@ -295,7 +296,9 @@ def qualify(run, case, kind, width, external, rows, method):
         )
     else:
         joint = record["joint"]
-        assert len(joint["samples_s"]) == record["repeats"] == (30 if method.endswith("_gpu") else 5)
+        assert len(joint["samples_s"]) == record["repeats"]
+        if method.endswith("_gpu"):
+            assert record["repeats"] == GPU_REPEATS
         assert np.isclose(joint["median_s"], np.median(joint["samples_s"]))
         output.update(
             median_ms=1000 * joint["median_s"],

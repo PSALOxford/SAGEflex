@@ -113,7 +113,10 @@ def compare(directory):
                 or phase not in ("forward", "joint")
             ):
                 continue
-            trace, record = traces.pop((case, batch, phase, METHODS[method]))
+            key = (case, batch, phase, METHODS[method])
+            if key not in traces:
+                continue
+            trace, record = traces.pop(key)
             old = (
                 statistics.median(
                     float(row[f"batch_seconds_{i+1}"]) for i in range(REPEATS)
@@ -158,12 +161,19 @@ def compare(directory):
                 ratio=new / old,
                 differences=" ".join(note),
             )
-    assert not traces, list(traces)
+    # Keep every new measurement, even on a GPU or batch absent from PR 128.
+    method_names = {name: label for label, name in METHODS.items()}
+    for (case, batch, phase, method), (trace, record) in traces.items():
+        yield dict(
+            network=case, kind=trace["kind"], B=batch, phase=phase,
+            method=method_names[method], pr_ms=None, rerun_ms=record["ms_per_instance"],
+            ratio=None, differences="no reference",
+        )
 
 
-def write_rows(path, rows):
+def write_rows(path, rows, fields):
     with path.open("w", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         writer.writerows(rows)
 
@@ -173,7 +183,7 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     directory = parser.parse_args().directory
     rows = list(compare(directory))
-    write_rows(directory / "pr-comparison.csv", rows)
+    write_rows(directory / "pr-comparison.csv", rows, list(rows[0]))
     groups = defaultdict(list)
     for row in rows:
         if not row["differences"]:
@@ -194,7 +204,9 @@ if __name__ == "__main__":
         )
         for (kind, batch, phase, method), ratios in sorted(groups.items())
     ]
-    write_rows(directory / "pr-summary.csv", summary)
+    write_rows(directory / "pr-summary.csv", summary, (
+        "kind", "B", "phase", "method", "count", "geomean", "median", "minimum", "maximum",
+    ))
     print(
         f"Comparable measurements: {sum(len(g) for g in groups.values())}/{len(rows)}"
     )

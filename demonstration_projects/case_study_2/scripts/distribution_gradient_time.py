@@ -151,7 +151,7 @@ def power_status(flow):
     )
 
 
-def measure_gradients(case, method, widths, folder, repeats, inputs_directory):
+def measure_gradients(case, method, widths, folder, *, warmups, repeats, inputs_directory):
     import jax
     import jax.numpy as jnp
     import jaxlib
@@ -193,6 +193,7 @@ def measure_gradients(case, method, widths, folder, repeats, inputs_directory):
         schema="per_load_v1",
         source_sha256=source,
         fd_step=STEP,
+        warmups=warmups,
         repeats=repeats,
         cache=bool(jax.config.jax_enable_compilation_cache),
     )
@@ -267,22 +268,20 @@ def measure_gradients(case, method, widths, folder, repeats, inputs_directory):
             memory = compiled.memory_analysis()
             record["xla_temporary_bytes"] = memory.temp_size_in_bytes
             record["xla_output_bytes"] = memory.output_size_in_bytes
-            record_phase(record, path, progress, "joint_first_execution")
-            start = time.perf_counter()
-            ((val, flow), grad) = jax.block_until_ready(
-                compiled(scales, batch, load_batch, *starts, state)
-            )
-            record["first_execution_s"] = time.perf_counter() - start
-            state = flow.solver_state
-            del val, flow, grad
-            record_phase(record, path, progress, "warmed_joint")
             times = []
-            for repeat in range(repeats):
+            record_phase(record, path, progress, "joint_first_execution")
+            for repeat in range(-warmups, repeats):
+                if repeat == 0:
+                    record_phase(record, path, progress, "warmed_joint")
                 start = time.perf_counter()
                 ((val, flow), grad) = jax.block_until_ready(
                     compiled(scales, batch, load_batch, *starts, state)
                 )
-                times.append(time.perf_counter() - start)
+                elapsed = time.perf_counter() - start
+                if repeat == -warmups:
+                    record["first_execution_s"] = elapsed
+                if repeat >= 0:
+                    times.append(elapsed)
                 state = flow.solver_state
                 if repeat == repeats - 1:
                     gradient = np.asarray(grad)
