@@ -11,6 +11,23 @@ def test_package_tree_contains_no_windows_zone_metadata() -> None:
     assert stale_files == ()
 
 
+def test_three_site_tutorials_load_without_a_demo_project(tmp_path, monkeypatch):
+    from sageflex.algorithms.gradmap import GRADMAP
+    from sageflex.algorithms.ippo import IPPO
+    from sageflex.algorithms.mappo import MAPPO
+    from sageflex.algorithms.qmix import QMIX
+    from sageflex.envs import HEMS, DistNetEnv, TransDistNetEnv
+    from sageflex.examples import three_site_dispatch
+
+    monkeypatch.chdir(tmp_path)
+    for environment in (HEMS, DistNetEnv, TransDistNetEnv):
+        for algorithm in (IPPO, MAPPO, QMIX, GRADMAP):
+            config = three_site_dispatch(environment, algorithm)
+            assert config.environment is environment
+            assert config.algorithm is algorithm
+            assert config.data_path == "data/three_sites"
+
+
 def test_tutorial_configs_can_share_a_folder_without_overwriting_each_other(tmp_path, monkeypatch):
     import sageflex
     from sageflex.algorithms.mappo import MAPPO
