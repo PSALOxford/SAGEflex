@@ -12,7 +12,7 @@ checkpoint filename by itself is not.
 ## Resume an interrupted run
 
 ```shell
-uv run sageflex train conf/hems/ippo.py --resume runs/<run-id>
+uv run sageflex train conf/hems/ippo.py --resume results/runs/<run-id>
 ```
 
 Resume requires the recorded config, source, dataset, shape, normalization, and
@@ -21,7 +21,7 @@ algorithm identity. Completed runs are immutable and reject resume.
 ## Evaluate the selected policy
 
 ```shell
-uv run sageflex evaluate runs/<run-id> --seeds 1001 1002 1003
+uv run sageflex evaluate results/runs/<run-id> --seeds 1001 1002 1003
 ```
 
 Use `--stochastic` only when action sampling is part of the declared protocol.
@@ -31,7 +31,7 @@ and timeline prove adjacency.
 ## Inspect evidence
 
 ```shell
-uv run sageflex plot-dispatch runs/<run-id> --seed 1001 --episode 0
+uv run sageflex plot-dispatch results/runs/<run-id> --seed 1001 --episode 0
 ```
 
 For an IPPO/MAPPO training-curve figure (including final-selection smoke runs):
@@ -43,7 +43,7 @@ from pathlib import Path
 import numpy as np
 from sageflex.viz_tools import plot_training_curves
 
-run = Path("runs/<run-id>")
+run = Path("results/runs/<run-id>")
 training = [
     record
     for line in (run / "metrics.jsonl").read_text().splitlines()

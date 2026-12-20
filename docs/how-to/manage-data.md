@@ -1,6 +1,6 @@
 # Initialise and reuse profile data
 
-Every experiment must use an initialized and verified package below repository
+Every experiment must use an initialized and verified package below project
 `data/`. Training does not create or select a default package automatically.
 
 ## Create the package

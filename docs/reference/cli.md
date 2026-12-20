@@ -3,6 +3,46 @@
 All commands below are implemented by the installed `sageflex` executable.
 Run `uv run sageflex COMMAND --help` for the parser's current syntax.
 
+## Research projects
+
+```shell
+sageflex init my-project
+sageflex init --list-demos
+sageflex init my-ev-study --demo ev_charging
+sageflex init paper --demos
+```
+
+Choose a new or empty directory. The first command creates a blank research
+project. Use `--demo` to start with a specific example, or `--demos` to put
+all eight projects in separate directories under the destination.
+For example, `sageflex init dispatch --demo three_site_dispatch` prepares
+the same sites and verified profiles as the [training notebooks](../tutorials/index.md).
+Run a single notebook directly with the installed library.
+
+From a checkout, `sageflex init` uses the local demonstration sources.
+Place `sageflex-inputs-1.0.0.zip` in your working directory to include the
+three verified paper datasets. Without those inputs the corresponding
+projects can still redraw the anchor measurements.
+See the {download}`paper guide <../../demonstration_projects/PAPER.md>`.
+
+An installed wheel reads versioned ZIPs and matching `.sha256` files from
+the directory named by `SAGEFLEX_RESOURCES`. Set it before using an
+unpublished release. Without a local directory the wheel requests the assets
+from the matching GitHub release. Each ZIP contains one project.
+
+Keep `.sageflex/` with each project while the library is a local dependency.
+Run `uv sync --locked` in the individual project directory.
+Use a separate virtual environment for each project.
+
+The nearest `[tool.sageflex]` project owns the configuration, data and
+outputs. Put experiment settings in `conf/` and sweep specifications in
+`conf/sweeps/`. Keep custom Python packages in `algorithms/`, `devices/`,
+`envs/` and `networks/` with their `__init__.py` files. Entry points live in
+`scripts/` and plotting notebooks in `visualisation/`.
+
+New training and sweep records go to `results/runs/`. Use `results/figures/`
+and `results/tables/` for exports and `results/anchor/` for reference results.
+
 ## Data
 
 ```text
@@ -12,7 +52,7 @@ sageflex verify-data PATH [--config CONFIG]
 
 `init-data` is interactive. With `--config`, the environment's agent, device,
 and network profile schemas define the questions and the config's `data_path`
-fixes the destination below repository `data/`. Without a config, the terminal
+fixes the destination below project `data/`. Without a config, the terminal
 asks for the destination and intended schemas. `verify-data` validates the
 package and writes its content-bound certificate; `--config` is required when
 the package uses project-local schemas.

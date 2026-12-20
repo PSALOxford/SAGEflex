@@ -13,7 +13,7 @@ Inspect their origin before running a SAGEflex command against the bundle.
 ## Layout
 
 ```text
-runs/<timestamp>_<name>/
+results/runs/<timestamp>_<name>/
 ├── config.py
 ├── resolved_config.json
 ├── metadata.json
@@ -171,9 +171,9 @@ Evaluation and plotting are separate operations, not part of training time.
 Use ordinary text tools for JSON/JSONL and keep comparisons protocol-aligned:
 
 ```shell
-jq . runs/<run>/metadata.json
-jq . runs/<run>/selection.json
-head -n 2 runs/<run>/metrics.jsonl
+jq . results/runs/<run>/metadata.json
+jq . results/runs/<run>/selection.json
+head -n 2 results/runs/<run>/metrics.jsonl
 ```
 
 For scientific comparisons, match source identity, dataset identity, split,

@@ -130,8 +130,8 @@ JAX_PLATFORMS=cpu uv run python docs/examples/ieee8500.py --output /tmp/ieee8500
 CUDA_VISIBLE_DEVICES=0 uv run python docs/examples/ieee8500.py --solver spineax_cudss --output /tmp/ieee8500-gpu.png
 ```
 
-The {download}`bundled model record <../../src/sageflex/data/networks/ieee8500/README.md>`
-and {download}`source checksums <../../src/sageflex/data/networks/ieee8500/metadata.json>`
+The {download}`bundled model record <../../src/sageflex/networks/cases/ieee8500/README.md>`
+and {download}`source checksums <../../src/sageflex/networks/cases/ieee8500/metadata.json>`
 describe the import. Runtime loading does not require OpenDSS or the GradMA
 repository.
 

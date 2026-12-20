@@ -24,7 +24,7 @@ uv run sageflex verify-data data/hems \
 uv run sageflex train conf/hems/ippo_smoke_2node.py
 ```
 
-The last line prints `Run bundle: runs/<run>`. Keep that directory: it is the
+The last line prints `Run bundle: results/runs/<run>`. Keep that directory: it is the
 source of truth for evaluation, resume, metrics, configuration, source, data,
 and optional tracking.
 
@@ -69,7 +69,7 @@ underlying reader. The factory source is captured with the run; train, resume,
 and evaluate reconstruct the reader from the same saved config. A live reader
 object is not a configuration value.
 
-The CS4 example is `benchmarks/case_study_4/run.py`.
+The CS4 example is `demonstration_projects/case_study_4/scripts/run.py`.
 Its independent-feeder data mapping stays in the benchmark, while training and
 checkpointing use the standard runner. This interface is provisional.
 
@@ -88,7 +88,7 @@ across `(T, E)`. Sample these keys for the full effective batch **before**
 dividing it across devices or accumulation groups. The record's
 `key_rule="episode_gradient_keys-v1"` identifies this ordering.
 
-See `benchmarks/case_study_4/learning_curves.py` for a zero-
+See `demonstration_projects/case_study_4/scripts/learning_curves.py` for a zero-
 control baseline that reads these records instead of guessing the training
 stream. This is an optional research output, not part of the numerical update.
 
@@ -203,7 +203,7 @@ opens it only after `selection.json` names the policy.
 
 ```shell
 uv run sageflex train conf/hems/ippo_smoke_2node.py \
-  --resume runs/<run>
+  --resume results/runs/<run>
 ```
 
 Resume validates source, resolved config, dataset, environment/layout,

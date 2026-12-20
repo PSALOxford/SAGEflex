@@ -131,8 +131,8 @@ print(flow.status.iterations, flow.status.residual)
 
 Use `jax.jit(jax.vmap(solve_one))` to solve a full batch in one call. The four
 input arrays each have shape `(scenarios, buses)`. Current paper comparisons
-run through `benchmarks/case_study_2/run.py`; see the
-{download}`protocol and commands <../../benchmarks/PAPER.md>`.
+run through `demonstration_projects/case_study_2/scripts/run.py`; see the
+{download}`protocol and commands <../../demonstration_projects/PAPER.md>`.
 The earlier PEGASE 9241 initialization probe is a different, historical protocol,
 not a current benchmark entry.
 

@@ -21,7 +21,7 @@ from an untrusted issue, run directory, archive, or repository.
 
 ## Change one scientific choice at a time
 
-1. Set `data_path` first. It is a subdirectory below repository `data/`.
+1. Set `data_path` first. It is a subdirectory below project `data/`.
 2. Choose `algorithm`, `environment`, `network_name`, and `action_type`.
 3. Set physical `hours` and `dt`. Do not set the derived `episode_length`.
 4. Define agents and their ordered devices in `agent_configs`.

@@ -25,7 +25,7 @@ For the same setup in the shell, run:
 sageflex init-data --config conf/hems/ippo.py
 ```
 
-The command resolves top-level `data_path` below repository `data/` and shows
+The command resolves top-level `data_path` below project `data/` and shows
 the resulting absolute package location before asking about the timeline. You
 do not type or pass a second, potentially inconsistent path.
 
@@ -239,7 +239,7 @@ independently reset daily episodes, not chronological state carry. The library
 does not represent an observed joint demand-weather-price year. Exact hashes,
 selected and omitted dates, transformations, attribution, and source-specific
 data terms ship beside the source files in
-`src/sageflex/data/envs/realistic_default_data/`.
+`src/sageflex/examples/datasets/realistic_default/`.
 
 The 20 demand IDs can support 20 unique demand targets. Price, solar, and
 weather each have one regional trajectory and should normally be shared or
@@ -302,7 +302,7 @@ Experiment construction checks that capacity, plus `dt` and horizon compatibilit
 
 `data-plan.json` is the proof that the directory came through `init-data`.
 `verify-data` deliberately rejects a directory without it, including the
-bundled CSV source directories under `src/sageflex/data/envs/`. Those files are
+bundled CSV source directories under `src/sageflex/examples/datasets/`. Those files are
 starter material consumed by `init-data`, not training-ready packages.
 
 ## Map the verified pool in an experiment
@@ -310,7 +310,7 @@ starter material consumed by `init-data`, not training-ready packages.
 The data package does not decide agent count. The experiment does:
 
 ```python
-data_path = "oxford-homes"  # repository data/oxford-homes
+data_path = "oxford-homes"  # project data/oxford-homes
 profile_assignments = {
     "assignment": {
         "agents": "sample_with_replacement",

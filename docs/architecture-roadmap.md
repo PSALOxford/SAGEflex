@@ -428,7 +428,7 @@ Installable project scripts should replace direct execution of files under
 ```bash
 sageflex train conf/hems/ippo.py
 sageflex evaluate runs/2026-07-31_ippo_hems
-sageflex inspect-data src/sageflex/data/envs/example_device_data
+sageflex inspect-data src/sageflex/examples/datasets/example_device
 sageflex benchmark conf/hems/ippo_smoke_2node.py
 ```
 
@@ -1168,7 +1168,7 @@ Logging occurs only at learner-chunk/evaluation boundaries so scalar extraction
 does not introduce per-step or per-update device synchronization.
 
 An offline run remains complete locally and may later use a command such as
-`sageflex sync runs/<run> --wandb` or `sageflex sync sweeps/<sweep> --wandb`.
+`sageflex sync results/runs/<run> --wandb` or `sageflex sync sweeps/<sweep> --wandb`.
 Repeated sync is idempotent through stored remote IDs. Offline mode requires
 the optional dependency and an explicit intended entity but no credentials;
 online logging and later sync also require credentials. If the selected mode's
@@ -1450,7 +1450,7 @@ Behavior-preserving phases must compare results against a frozen baseline.
 
 **Status:** complete and independently reviewed on 2026-07-31. The accepted
 evidence includes clean-clone CPU/GPU/import records in
-`benchmarks/architecture/baselines/2026-07-31-current.json`, executable shape
+`tests/benchmarks/architecture/baselines/2026-07-31-current.json`, executable shape
 contracts, split-safety tests, numerical compatibility tests, and the legacy
 `HEMS-v0/action-v1` differentiability certificate over `BlockNetworkSimple`.
 Distribution and
@@ -1549,7 +1549,7 @@ boundaries, explicit discount semantics, no auto-reset, opt-in telemetry, and
 strict action/state/timestep specs. Trainers, evaluation, visualization, and
 all six executable tutorials use that contract; the copied JaxMARL base and
 wrapper are gone. Clean-clone CPU/GPU records are stored in
-`benchmarks/architecture/baselines/2026-07-31-phase2-runtime.json`. On the
+`tests/benchmarks/architecture/baselines/2026-07-31-phase2-runtime.json`. On the
 reference GPU, the 500-update run measured 10.33 seconds JIT, 31.41 seconds
 steady state, 764,087.87 environment steps/second, and 120,137,216 bytes peak
 device allocation, passing the five-percent regression gate.

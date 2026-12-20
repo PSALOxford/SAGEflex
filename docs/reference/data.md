@@ -1,6 +1,6 @@
 # Data and manifest format
 
-Every experiment uses a package below repository `data/`. A package is usable
+Every experiment uses a package below project `data/`. A package is usable
 only after `sageflex init-data` has written its plan and `sageflex verify-data`
 has written a certificate for the current bytes and schemas. There is no
 implicit runtime profile directory.
@@ -10,6 +10,30 @@ records that the package passed the content and schema checks. It does not
 guarantee compatibility with every experiment. Training also checks `dt`,
 horizon boundaries, and assignment capacity. For example, a valid 15-minute package is not compatible
 with `dt=0.5`, and one tariff trajectory cannot serve two `unique` agents.
+
+The closest project containing the config owns its `data/` directory.
+Both `data_path="three_sites"` and `data_path="data/three_sites"` refer to
+`data/three_sites` in that project. Nested projects keep separate copies.
+Keep profiles available for evaluation and checkpoint resume.
+
+## Installed examples
+
+The installed library keeps read-only datasets under
+`sageflex/examples/datasets/`. The `sageflex.data` module prepares, verifies
+and loads profile packages. Network models live in `sageflex/networks/cases/`.
+
+```python
+from sageflex.examples import datasets
+
+profiles = datasets.realistic_default()
+archive = datasets.hedge()
+```
+
+The default profiles include 20 households. The standalone
+[dataset tutorial](../tutorials/1_dataset.ipynb) reads a four-home HEDGE
+sample. The training notebooks generate a separate synthetic three-site
+profile package under `data/three_sites/`. You can inspect and reuse these
+profiles without downloading a demonstration project.
 
 ## Package layout
 

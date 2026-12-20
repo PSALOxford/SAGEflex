@@ -34,7 +34,7 @@ or dynamics while the run saves the newer source. This check does not reload cod
 silently or run inside compiled updates.
 
 ```shell
-uv run sageflex train path/to/original_config.py --resume runs/<run>
+uv run sageflex train path/to/original_config.py --resume results/runs/<run>
 ```
 
 Resume validates run identity, current source fingerprint, resolved scientific
@@ -43,7 +43,7 @@ and content hash. **Keep the original Python config unchanged.** To change
 run operations, pass explicit overrides instead of editing its source:
 
 ```shell
-uv run sageflex train path/to/original_config.py --resume runs/<run> \
+uv run sageflex train path/to/original_config.py --resume results/runs/<run> \
   --resume-option log_each_update=true --resume-option evaluation_batch_size=2
 ```
 
@@ -57,7 +57,7 @@ import sageflex
 
 config = sageflex.load_config("path/to/original_config.py")
 result = sageflex.train(
-    config, resume_from="runs/<run>",
+    config, resume_from="results/runs/<run>",
     resume_options={"log_each_update": True, "evaluation_batch_size": 2},
 )
 ```
@@ -94,7 +94,7 @@ do not rename arbitrary files to bypass it.
 ## Evaluation selection
 
 ```shell
-uv run sageflex evaluate runs/<run> --seeds 1001 1002
+uv run sageflex evaluate results/runs/<run> --seeds 1001 1002
 ```
 
 The evaluator reads `selection.json`; users do not choose a policy filename.

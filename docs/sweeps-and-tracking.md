@@ -116,7 +116,7 @@ directory needs a stable name:
 
 ```bash
 sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
-  --output sweeps/ippo-validation-tutorial
+  --output results/runs/ippo-validation-tutorial
 ```
 
 Use a new output directory for each sweep. A sweep does not repair or resume
@@ -165,7 +165,7 @@ selection, without final fitting or test access, use:
 
 ```bash
 sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
-  --output sweeps/ippo-validation-selection-only \
+  --output results/runs/ippo-validation-selection-only \
   --no-final-evaluation
 ```
 
@@ -174,7 +174,7 @@ sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
 One sweep directory contains:
 
 ```text
-sweeps/<sweep>/
+results/runs/<sweep>/
   sweep.json                 exact spec, base-config hash, source and sampler state
   candidates.jsonl          cross-seed summaries and selected flag
   child_runs.jsonl          completed children and GPU assignment
