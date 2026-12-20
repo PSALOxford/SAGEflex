@@ -48,7 +48,7 @@ the recorded SAGEflex revision for older runs, rather than rewriting their
 artifact identities. Operational resume overrides do not relax these checks;
 see {doc}`checkpoints`.
 
-SAGEflex is **pre-1.0 research software**. The CLI workflow, top-level Python
+The CLI workflow, top-level Python
 functions, environment reset/step protocol, verified data contract, stable
 network boundary, and versioned run artifacts are public. Algorithm extension
 objects, telemetry, provider internals, and concrete solver measurements remain
@@ -74,7 +74,7 @@ surface. Such changes must explain the affected semantics and evidence. No
 current learner provides a formal safety guarantee; constraint metrics report
 empirical behavior under the recorded protocol.
 
-## Current pre-1.0 naming migration
+## Migrating environment configurations
 
 Environment selection no longer uses built-in `env_name` lookup or the former
 project-local `environment_type` field. Import the class and assign it through

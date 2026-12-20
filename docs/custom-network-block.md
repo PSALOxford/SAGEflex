@@ -297,7 +297,7 @@ reference, but inherit directly from `GridEnv` rather than another concrete
 environment. Keep parameter validation, constraint names, network construction,
 finite normalisation checks, and measurement interpretation together in that
 module.
-These pre-1.0 research interfaces do not use a registry, task object, or
+These provisional interfaces do not use a registry, task object, or
 additional runtime dispatch layer.
 
 `injection_component_abs_limit` is a finite positive `np.float32` construction

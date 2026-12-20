@@ -31,13 +31,13 @@ Compare the sparse JAX Newton-Raphson AC transmission solver against
 `pandapower`.
 
 ```bash
-uv run --with pandapower python tests/manual/test_transmission_nr_pandapower.py
+uv run python tests/manual/test_transmission_nr_pandapower.py
 ```
 
 Quick smoke run:
 
 ```bash
-uv run --with pandapower python tests/manual/test_transmission_nr_pandapower.py \
+uv run python tests/manual/test_transmission_nr_pandapower.py \
   --cases case14 \
   --batch-sizes 1
 ```

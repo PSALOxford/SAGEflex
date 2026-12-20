@@ -96,17 +96,7 @@ naive controller. This run used one training seed. Some violations remained.
 
 ## Quickstart
 
-Use Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
-For CPU, run:
-
-```shell
-git clone https://github.com/PSALOxford/SAGEflex
-cd SAGEflex
-uv sync --dev
-uv run python
-```
-
-For GPU or TPU, follow the [installation guide](docs/installation.md).
+[Install SAGEflex](docs/installation.md) for your CPU, NVIDIA GPU, AMD GPU or Google TPU.
 
 ### Solve IEEE13 and differentiate substation imports
 

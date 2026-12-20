@@ -365,8 +365,8 @@ or reset explicitly when either boundary flag is true. The final action uses a
 repeated last exogenous row as a sentinel, so algorithms must not bootstrap
 beyond a truncated finite-data episode.
 
-This is an intentional pre-1.0 breaking change. The old `(observations, state)`
-reset result and five-value `step_env` result have no compatibility aliases.
+`reset` returns `(EnvState, TimeStep)`. The internal `step_env` method
+returns a `CoreTransition`.
 
 ## Customize behavior with class methods
 

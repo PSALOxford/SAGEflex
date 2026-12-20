@@ -4,8 +4,8 @@ orphan: true
 
 # API status
 
-SAGEflex is pre-1.0 research software. Interfaces can change before 1.0;
-scientific correctness fixes can also change numerical results.
+SAGEflex 1.0.0 defines the public interfaces listed below. Corrections to
+scientific models or solvers can change numerical results.
 
 | Status | Interfaces | Compatibility |
 | --- | --- | --- |

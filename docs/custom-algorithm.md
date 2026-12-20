@@ -26,9 +26,9 @@ the example's objective with a toy loss just to exercise the interface.
 | `learn` | Algorithm-local host loop: read profile batches, call updates and choose recording boundaries. |
 | `AlgorithmDefinition` | Connect the config class, `learn`, learner builder and policy decoder. |
 
-These are provisional research interfaces before 1.0. Read a built-in algorithm
-or the MADDPG example in this order: networks → rollout → targets/advantages →
-losses → update → learn → definition.
+These interfaces are provisional. When reading a built-in algorithm or the
+MADDPG example, start with the networks and follow the rollout, targets or
+advantages, losses, update, learning function and algorithm definition.
 
 ## Numerical update
 

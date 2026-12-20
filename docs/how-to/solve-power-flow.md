@@ -63,10 +63,10 @@ exports that are present in the package; it is not an arbitrary DSS importer.
 Distribution voltage magnitudes use each bus's nominal line-to-neutral base,
 including buses on the secondary side of a transformer.
 
-For a balanced AC pandapower network, install the optional converter:
+The standard installation includes pandapower and PYPOWER. Run the
+balanced AC network example on CPU.
 
 ```shell
-uv sync --extra power-flow
 JAX_PLATFORMS=cpu uv run python docs/examples/solve_pandapower.py
 ```
 
@@ -80,13 +80,13 @@ subsequent solves and derivatives:
 On a compatible Linux/NVIDIA GPU, use the existing cuDSS option:
 
 ```shell
-uv sync --extra power-flow --extra cuda13-spineax
+uv sync --locked --dev --extra cuda13-spineax
 uv run python docs/examples/solve_pandapower.py --solver spineax_cudss
 ```
 
 Use `TransmissionNetwork.from_pandapower(your_network, ...)` for a network
 you built or modified. `from_ppc(case_dictionary, ...)` accepts MATPOWER/
-PYPOWER arrays without requiring pandapower. `create(case_name=...)` also
+PYPOWER arrays directly. `create(case_name=...)` also
 accepts zero-argument factories from `pandapower.networks`; the four existing
 case14/30/118/300 names retain their original case data. Import the pandapower
 object explicitly when you need exactly that package's version of a case.

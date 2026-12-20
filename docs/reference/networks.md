@@ -200,7 +200,7 @@ CUDA_VISIBLE_DEVICES=0 uv run python docs/examples/ieee8500.py --network ieee850
 
 `TransmissionNetwork.from_ppc(case_dictionary, **solver_options)` accepts
 MATPOWER/PYPOWER arrays. `from_pandapower(network, **solver_options)` converts
-a balanced AC network on the host using the optional `power-flow` extra.
+a balanced AC network on the host. The standard installation includes both packages.
 Named `create(case_name=...)` calls accept pandapower network factories in
 addition to the four original case sources. No pandapower call occurs inside
 `solve_pf`, `jit`, or `vmap`.

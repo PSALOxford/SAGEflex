@@ -2,16 +2,16 @@
 
 Start with a dataset, train a controller or go straight to
 [standalone power flow](5_standalone_power_flow.ipynb).
-Each notebook includes saved output. To run one yourself, start
-JupyterLab from the repository root:
+Each notebook includes saved output. To run one yourself, follow the
+[installation steps for your platform](../installation.md#choose-a-backend)
+and start JupyterLab from the repository root.
 
 ```shell
-uv run --extra power-flow --with jupyterlab jupyter lab
+uv run --with jupyterlab jupyter lab
 ```
 
-Include the [extra for your JAX backend](../installation.md#choose-a-backend)
-if you use an accelerator. Open `docs/tutorials/`, select the kernel from
-the project environment and run the cells in order.
+Open `docs/tutorials/`, select the kernel from the project environment and
+run the cells in order.
 
 ## 1. Prepare data
 

@@ -21,7 +21,8 @@ def test_bundled_csv_feeders_solve_on_their_nominal_voltage_bases(name):
 
 
 def test_pandapower_import_preserves_fused_buses_and_branch_extensions():
-    pp = pytest.importorskip("pandapower")
+    import pandapower as pp
+
     source = pp.create_empty_network(sn_mva=100)
     for index in (2, 10, 35, 80):
         pp.create_bus(source, vn_kv=110, index=index, in_service=index != 80)

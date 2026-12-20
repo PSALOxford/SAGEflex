@@ -114,8 +114,7 @@ class TransmissionNetwork:
         Parameters
         ----------
         case_name : str, default 'case14'
-            Case name. Other pandapower network factories require the optional
-            ``power-flow`` extra; see the network reference.
+            Name of a built-in case or a zero-argument pandapower network factory.
         case : TransmissionCase, optional
             Already converted case, used instead of loading ``case_name``.
         connection_bus : int or tuple of int, optional
@@ -389,8 +388,7 @@ class TransmissionNetwork:
         Parameters
         ----------
         network : pandapowerNet
-            Balanced AC network supported by the converter. Requires the
-            optional ``power-flow`` extra.
+            Balanced AC network supported by the converter.
         case_name : str, default 'pandapower'
             Descriptive name for the converted model.
         **solver_options
