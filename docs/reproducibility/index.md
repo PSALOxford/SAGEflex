@@ -26,7 +26,7 @@ training. EPyMARL counts partial rollouts and includes worker startup.
 SAGEflex counts completed steps after GPU warmup. These timings do not
 isolate the power flow solver.
 
-[Compilation and worker experiments](https://github.com/PSALOxford/SAGEflex/tree/main/benchmarks/case_study_1) ·
+[Compilation and worker experiments](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/case_study_1) ·
 [JAX execution](../concepts/jax-execution.md)
 
 ## Policy learning
@@ -37,7 +37,7 @@ and QMIX. This compares samples, not seconds.
 Check the [battery dispatch](../concepts/representative-environments.md#battery-dispatch)
 to see which physical limits changed the actions.
 
-[Learning experiments](https://github.com/PSALOxford/SAGEflex/tree/main/benchmarks/case_study_3) ·
+[Learning experiments](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/case_study_3) ·
 [Policy animations](policy-gallery.md)
 
 ## Fleet control
@@ -52,14 +52,14 @@ On held-out days, these policies reduced mean daily cost and aggregate
 constraint violations relative to a controller that issued zero commands.
 A zero command need not mean zero applied power.
 
-[Fleet experiment](https://github.com/PSALOxford/SAGEflex/tree/main/benchmarks/case_study_4) ·
+[Fleet experiment](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/case_study_4) ·
 [Training curves](../_static/gallery/million_agents_training.png)
 
 ## Reproduce a result
 
-The [experiment guide](https://github.com/PSALOxford/SAGEflex/blob/main/benchmarks/PAPER.md)
-maps each paper figure and table to its source. Each directory has a
-`run.py` for the experiment and a `plot.ipynb` for saved measurements.
+The [experiment guide](https://github.com/PSALOxford/SAGEflex/blob/main/demonstration_projects/PAPER.md)
+maps each paper figure and table to its source. Run experiments from `scripts/` and plot measurements with
+`visualisation/plot.ipynb`.
 Keep the [measurement protocol](methodology.md), [hardware](hardware-variation.md)
 and [run files](../reference/run-artifacts.md) with the results.
 

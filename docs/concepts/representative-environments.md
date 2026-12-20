@@ -77,7 +77,7 @@ The coupled case scales the feeder imports at the transmission interface.
 
 [Environment parameters](../reference/environments.md) ·
 [Power flow inputs](../reference/networks.md) ·
-[Experiment code](https://github.com/PSALOxford/SAGEflex/tree/main/benchmarks/environment_coupling)
+[Experiment code](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/environment_coupling)
 
 ```{toctree}
 :hidden:

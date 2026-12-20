@@ -69,14 +69,14 @@
     "evaluation_job_id": 8947017
   },
   "sources": {
-    "metrics": "benchmarks/case_study_4/published/isambard-20261128-repeat/paper_metrics.json",
+    "metrics": "benchmarks/case_study_4/results/anchor/isambard-20261128-repeat/paper_metrics.json",
     "metrics_sha256": "fd29ec6f1e46e9ca5219531abaa13b715320c1eb21f5796b29fa316c133caa2b",
-    "plot_data": "benchmarks/case_study_4/published/isambard-20261128-repeat/paper_data.npz",
+    "plot_data": "benchmarks/case_study_4/results/anchor/isambard-20261128-repeat/paper_data.npz",
     "plot_data_sha256": "91742741680061b1d88cf065ebfeb23253a835f097fd0c947255e003061eb65d",
-    "sampled_fleet": "benchmarks/case_study_4/published/training/fleet-sampling.npz",
+    "sampled_fleet": "benchmarks/case_study_4/results/anchor/training/fleet-sampling.npz",
     "sampled_fleet_sha256": "69f66d5fbee23ca5d078ee61e829f11655fd4ef7d6f50790668158534aaf8a7b",
-    "configuration": "benchmarks/case_study_4/config_isambard_gh200x4.py",
-    "plot_entry": "benchmarks/case_study_4/run.py"
+    "configuration": "benchmarks/case_study_4/conf/config_isambard_gh200x4.py",
+    "plot_entry": "benchmarks/case_study_4/scripts/run.py"
   },
   "exports": {
     "million_agents_topology.png": {
@@ -90,7 +90,7 @@
       "height": 1506
     }
   },
-  "export_commands": [
+  "historical_export_commands": [
     "JAX_PLATFORMS=cpu MPLBACKEND=Agg uv run python benchmarks/case_study_4/run.py --stage plot --output benchmarks/case_study_4/results/readme-gallery",
     "pdftoppm -singlefile -scale-to 2200 -png benchmarks/case_study_4/results/readme-gallery/ieee8500_120_concentric.pdf docs/_static/gallery/million_agents_topology",
     "pdftoppm -singlefile -scale-to 1800 -png benchmarks/case_study_4/results/readme-gallery/arc_gradmap_training.pdf docs/_static/gallery/million_agents_training"

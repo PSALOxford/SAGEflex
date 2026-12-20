@@ -23,7 +23,7 @@ for transmission. Lines connect fully converged cases.
 
 The paper measured the GPU runs on NVIDIA hardware. The comparison
 does not predict timings on other JAX backends or the cost of an
-implicit gradient. The [experiment code](https://github.com/PSALOxford/SAGEflex/tree/main/benchmarks/case_study_2)
+implicit gradient. The [experiment code](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/case_study_2)
 measures forward solves, gradients and gradient accuracy separately.
 
 ## Direct solvers
@@ -102,7 +102,7 @@ unchanged; its old `retains_dense_z` flag did not inspect host Znet.
 
 ## Historical measurements
 
-The [archived comparison](https://github.com/PSALOxford/SAGEflex/tree/main/benchmarks/numerics/spineax)
+The [archived comparison](https://github.com/PSALOxford/SAGEflex/tree/main/tests/benchmarks/numerics/spineax)
 predates `native_lu`. It includes the original tables, inputs and
 reproduction commands for cuDSS and earlier native solvers.
 
