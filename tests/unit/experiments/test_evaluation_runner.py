@@ -104,7 +104,6 @@ def _prepare_evaluation_shell(
     run_directory = tmp_path / "run"
     run_directory.mkdir()
     (run_directory / "policy").write_bytes(b"fixture-policy-v1")
-    (run_directory / "config.py").write_text("config = {}\n", encoding="utf-8")
     (run_directory / "dataset.json").write_text(
         json.dumps(
             {
@@ -254,7 +253,7 @@ def test_compatibility_rejects_shape_fingerprint_drift(monkeypatch) -> None:
             config_fingerprint="config",
         )
 
-    bundle = SimpleNamespace(identity=identity("stored-shape"))
+    bundle = SimpleNamespace(identity=identity("stored-shape"), path=Path("run"))
     runtime = SimpleNamespace(
         environment_metadata=object(),
         environment=object(),
@@ -267,7 +266,7 @@ def test_compatibility_rejects_shape_fingerprint_drift(monkeypatch) -> None:
     monkeypatch.setattr(
         provenance,
         "capture_source_provenance",
-        lambda *args, **kwargs: (object(), None, {}),
+        lambda *args, **kwargs: (object(), None),
     )
     monkeypatch.setattr(provenance, "environment_document", lambda *args: {})
     monkeypatch.setattr(provenance, "shape_document", lambda *args: {})

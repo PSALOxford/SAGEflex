@@ -78,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
         "train",
         help="Train one experiment from a Python config.",
     )
-    train_parser.add_argument("config", help="Path to the Python config file.")
+    train_parser.add_argument("config", nargs="?", help="Python config file for a new run.")
     train_parser.add_argument(
         "--resume",
         default=None,
@@ -256,7 +256,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         from sageflex.algorithm_tools.configuration import load_config
         from sageflex.algorithm_tools.training import run_training
 
-        config = load_config(args.config)
+        config = None
+        if args.resume is None:
+            if args.config is None:
+                build_parser().error("train requires a Python config file or --resume.")
+            config = load_config(args.config)
         run_training(
             config,
             config_path=args.config,

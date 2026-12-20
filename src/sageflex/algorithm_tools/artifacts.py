@@ -474,7 +474,6 @@ class SourceProvenance:
     callables: tuple[CallableProvenance, ...]
     reconstructable: bool
     non_reconstructable_reasons: tuple[str, ...]
-    captured_files: Mapping[str, str] = field(default_factory=dict)
     package_tree_sha256: str | None = None
 
     def to_document(self) -> dict[str, Any]:
@@ -490,7 +489,6 @@ class SourceProvenance:
             ],
             "reconstructable": self.reconstructable,
             "non_reconstructable_reasons": list(self.non_reconstructable_reasons),
-            "captured_files": dict(self.captured_files),
         }
         if self.package_tree_sha256 is not None:
             document["package_tree_sha256"] = self.package_tree_sha256
@@ -549,7 +547,6 @@ def execution_source_fingerprint(source: Mapping[str, Any]) -> str:
     return fingerprint_json(
         {
             "package_tree_sha256": source["package_tree_sha256"],
-            "captured_files": source["captured_files"],
             "callables": [
                 {
                     key: record[key]
@@ -642,9 +639,8 @@ class RunBundle:
         seeds: SeedRecord,
         runtime: Mapping[str, Any],
         details: Mapping[str, Any],
-        config_text: str | None = None,
+        config_text: str,
         tracked_source_patch: bytes | None = None,
-        local_sources: Mapping[str, bytes] | None = None,
     ) -> "RunBundle":
         """Write one new run directory and its source records."""
         destination = Path(path)
@@ -662,7 +658,11 @@ class RunBundle:
             dataset,
             source,
         )
+        # Check the file before executing it. Scientific identity separately
+        # hashes the resolved inputs and excludes run names and other controls.
+        config_bytes = config_text.encode("utf-8")
         metadata_document = {
+            "config_sha256": hashlib.sha256(config_bytes).hexdigest(),
             "schema_version": RUN_BUNDLE_VERSION,
             "checkpoint_format_version": CHECKPOINT_FORMAT_VERSION,
             "policy_format_version": POLICY_FORMAT_VERSION,
@@ -690,19 +690,12 @@ class RunBundle:
                 "source": source_document,
             },
         }
-        source_files = dict(local_sources or {})
         destination.mkdir(parents=True)
         for file_name, document in documents.items():
             write_json_document(destination / file_name, document)
-        if config_text is not None:
-            (destination / "config.py").write_bytes(config_text.encode("utf-8"))
+        (destination / "config.py").write_bytes(config_bytes)
         if tracked_source_patch is not None:
             (destination / "source.patch").write_bytes(tracked_source_patch)
-        for relative_path, source_bytes in source_files.items():
-            _validate_captured_path(relative_path)
-            source_path = destination / relative_path
-            source_path.parent.mkdir(parents=True, exist_ok=True)
-            source_path.write_bytes(source_bytes)
         for directory in ("checkpoints", "policies", "figures"):
             (destination / directory).mkdir()
         return cls(path=destination, identity=identity)
@@ -723,7 +716,9 @@ class RunBundle:
         stored_identity = validate_run_bundle_core_documents(documents)
         _verify_artifact_payloads(bundle_path, documents, set())
         _validate_stored_source_patch(bundle_path, documents["source.json"]["source"])
-        _validate_stored_captured_files(bundle_path, documents["source.json"]["source"])
+        config_path = bundle_path / "config.py"
+        if file_sha256(config_path) != documents["metadata.json"]["config_sha256"]:
+            raise ValueError(f"Saved config.py was modified: {config_path}")
         return cls(path=bundle_path, identity=stored_identity)
 
     def update_details(self, details: Mapping[str, Any]) -> None:
@@ -1118,62 +1113,6 @@ def _validate_stored_source_patch(bundle_path: Path, source: Mapping[str, Any]) 
     )
     if actual != expected:
         raise ValueError("Stored source.patch does not match source provenance.")
-
-
-def _validate_stored_captured_files(
-    bundle_path: Path,
-    source: Mapping[str, Any],
-) -> None:
-    declared = source["captured_files"]
-    for relative_path, expected_digest in declared.items():
-        _validate_captured_path(relative_path)
-        path = bundle_path / relative_path
-        if path.is_symlink() or not path.is_file():
-            raise FileNotFoundError(f"Captured source file is missing: {path}")
-        if hashlib.sha256(path.read_bytes()).hexdigest() != expected_digest:
-            raise ValueError(f"Captured source file was modified: {path}")
-    actual: set[str] = set()
-    config_path = bundle_path / "config.py"
-    if config_path.exists():
-        if config_path.is_symlink() or not config_path.is_file():
-            raise ValueError("Captured config.py must be a regular file.")
-        actual.add("config.py")
-    local_source = bundle_path / "local_source"
-    if local_source.exists():
-        if local_source.is_symlink() or not local_source.is_dir():
-            raise ValueError("Captured local_source must be a regular directory.")
-        for path in local_source.rglob("*"):
-            if path.is_symlink():
-                raise ValueError(f"Captured source cannot be a symlink: {path}")
-            if path.is_file():
-                if path.suffix != ".py":
-                    raise ValueError(
-                        f"Captured local source must be Python text: {path}"
-                    )
-                actual.add(path.relative_to(bundle_path).as_posix())
-    if actual != set(declared):
-        undeclared = sorted(actual - set(declared))
-        missing = sorted(set(declared) - actual)
-        raise ValueError(
-            "Captured source file set differs from source provenance: "
-            f"undeclared={undeclared}, missing={missing}"
-        )
-
-
-def _validate_captured_path(path: str) -> None:
-    if not isinstance(path, str) or not path:
-        raise ValueError("Captured source paths must be non-empty text.")
-    pure = PurePosixPath(path)
-    if pure.is_absolute() or ".." in pure.parts or str(pure) != path:
-        raise ValueError(
-            f"Captured source path must be canonical and relative: {path!r}"
-        )
-    if path != "config.py" and not path.startswith("local_source/"):
-        raise ValueError(
-            "Captured sources must be config.py or live below local_source/."
-        )
-    if path.startswith("local_source/") and pure.suffix != ".py":
-        raise ValueError("Captured local source paths must end in .py.")
 
 
 def _validate_normalization_split(

@@ -40,3 +40,35 @@ def test_ev_availability_and_departure_shortfall(tmp_path):
                 step.constraints.raw_agent_violations["departure_shortfall_kWh"],
                 [18 * (hour == 16), 9 * (hour == 18)], atol=2e-5,
             )
+
+
+def test_maddpg_replays_the_edited_config_with_project_modules(tmp_path):
+    from sageflex.algorithm_tools.artifacts import RunBundle
+    from sageflex.evaluation.runs import open_evaluation_runtime
+
+    project = tmp_path / "charging"
+    cli.main(["init", str(project), "--demo", "ev_charging"])
+    config = sageflex.load_config(project / "conf/maddpg.py")
+    config.num_parallel_envs = 2
+    config.total_updates = 2
+    config.updates_per_chunk = 1
+    config.replay_capacity = 128
+    config.replay_batch_size = 32
+    config.gradient_steps_per_update = 1
+    config.uniform_warmup_updates = 1
+    config.agent_configs[0]["devices"][0]["capacity"] = 80.0
+    run = sageflex.train(config).run_directory
+    (project / "conf/maddpg.py").unlink()
+    assert not (run / "local_source").exists()
+    saved = sageflex.load_config(run / "config.py")
+    assert saved.algorithm.name == "tutorial_maddpg"
+    assert saved.agent_configs[0]["devices"][0]["capacity"] == 80.0
+
+    with open_evaluation_runtime(RunBundle.open(run)) as runtime:
+        env = runtime.environment
+        assert type(env).__name__ == "ChargingEnv"
+        assert runtime.config.algorithm_name == config.algorithm_name
+        profiles = runtime.episode_provider.get_episode_profiles(0, split="test")
+        state, _ = env.reset(jax.random.key(42), slice_episode_step(profiles, 0))
+        np.testing.assert_allclose(state.stored_energy_kWh[env.controllable_indices], [20, 21])
+    assert sageflex.evaluate(run).aggregate.episode_count > 0

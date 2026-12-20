@@ -8,17 +8,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import fields, is_dataclass
-import ast
 import hashlib
 import importlib.metadata
-import importlib.util
 import inspect
 import math
 import os
 import platform
 import subprocess
 import sys
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import tomllib
 from typing import Any
 
@@ -26,7 +24,7 @@ import jax
 import numpy as np
 
 from sageflex.algorithms.api import EnvironmentMetadata
-from sageflex.project import source_root as config_import_root
+from sageflex.project import project_root, source_root as config_import_root
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.data.profile_schema import profile_plan_manifest
 from sageflex.algorithm_tools.configuration import CONFIG_MODULE_NAME
@@ -42,6 +40,15 @@ from .artifacts import (
     array_document,
     sequence_document,
 )
+
+
+def _is_json_literal(setting: Any) -> bool:
+    """Only plain JSON settings round-trip through the compressed fleet file."""
+    if isinstance(setting, dict):
+        return all(_is_json_literal(entry) for entry in setting.values())
+    if isinstance(setting, list):
+        return all(_is_json_literal(entry) for entry in setting)
+    return setting is None or type(setting) in (str, float, int, bool)
 
 
 def to_json_value(value: Any, *, path: str = "value", compact: bool = False) -> Any:
@@ -101,7 +108,7 @@ def to_json_value(value: Any, *, path: str = "value", compact: bool = False) -> 
             document[key] = to_json_value(item, path=f"{path}.{key}", compact=compact)
         return document
     if isinstance(value, (list, tuple)):
-        if compact and len(value) >= 2048:
+        if compact and len(value) >= 2048 and all(_is_json_literal(entry) for entry in value):
             return sequence_document(value, lambda entry: to_json_value(entry, path=path, compact=False))
         return [
             to_json_value(item, path=f"{path}[{index}]", compact=compact)
@@ -128,8 +135,9 @@ def to_json_value(value: Any, *, path: str = "value", compact: bool = False) -> 
 
 
 def resolved_config_document(config: Any) -> dict[str, Any]:
-    """Describe one immutable algorithm config without runtime objects."""
+    """Describe one effective algorithm config without runtime objects."""
     document = to_json_value(config, path="config", compact=True)
+    document["episode_length"] = config.episode_length
     document["algorithm"] = config.algorithm_name
     document["constraint_mode"] = config.constraint_mode
     return document
@@ -350,14 +358,13 @@ def capture_callable_provenance(
     source_root = (
         git_root if git_root is not None else Path(__file__).resolve().parents[1].parent
     )
-    record, _ = _capture_callable_provenance(
+    return _capture_callable_provenance(
         name,
         value,
         repository=source_root,
         config_path=config_path,
         require_git_tracking=git_root is not None,
     )
-    return record
 
 
 def _capture_callable_provenance(
@@ -367,28 +374,27 @@ def _capture_callable_provenance(
     repository: str | Path,
     config_path: str | Path | None,
     require_git_tracking: bool,
-) -> tuple[CallableProvenance, tuple[str, bytes] | None]:
-    """Return provenance and one selectively captured config-local module."""
+    local_root: Path | None = None,
+) -> CallableProvenance:
+    """Identify the implementation without packaging the researcher's project."""
     repository_path = Path(repository).resolve()
     module = getattr(value, "__module__", None)
     qualified_name = getattr(value, "__qualname__", None)
     resolved_config_path = None if config_path is None else Path(config_path).resolve()
-    source_file: str | None = None
-    source: str | None = None
-    if (
-        inspect.isclass(value)
-        and module is not None
-        and qualified_name is not None
-        and resolved_config_path is not None
-    ):
-        recovered = _config_local_definition_source(
-            module,
-            qualified_name,
-            config_path=resolved_config_path,
-        )
-        if recovered is not None:
-            source_file, source = recovered
-    if source_file is None or source is None:
+    if local_root is None and resolved_config_path is not None:
+        local_root = config_import_root(resolved_config_path)
+    # Project modules may no longer be in sys.modules after load_config.
+    # Include module constants that affect the equations as well as the class.
+    project_file = None
+    if module and local_root is not None:
+        path = local_root.joinpath(*module.split("."))
+        project_file = path / "__init__.py" if path.is_dir() else path.with_suffix(".py")
+        if module == CONFIG_MODULE_NAME:
+            project_file = resolved_config_path
+    if project_file is not None and project_file.is_file():
+        source_file = str(project_file)
+        source = project_file.read_text(encoding="utf-8")
+    else:
         try:
             source_file = inspect.getsourcefile(value)
             source = inspect.getsource(value)
@@ -398,7 +404,6 @@ def _capture_callable_provenance(
 
     reason: str | None = None
     relative_source: str | None = None
-    captured_source: tuple[str, bytes] | None = None
     if not callable(value):
         reason = "object is not callable"
     elif module is None or qualified_name is None:
@@ -413,81 +418,15 @@ def _capture_callable_provenance(
         reason = "callable source text is unavailable"
     else:
         config_source_path = Path(source_file).resolve()
-        if config_source_path == resolved_config_path:
-            relative_source = "config.py"
-        elif (
-            resolved_config_path is not None
-            and _is_relative_to(config_source_path, config_import_root(resolved_config_path))
-            and module != "sageflex"
-            and not module.startswith("sageflex.")
-        ):
-            captured_path = _captured_module_path(module, config_source_path)
-            if captured_path is None:
-                reason = (
-                    "config-local callable source has no importable Python module path"
-                )
-            else:
-                source_bytes = config_source_path.read_bytes()
-                relative_source = captured_path
-                captured_source = (captured_path, source_bytes)
+        if module == "sageflex" or module.startswith("sageflex."):
+            relative_source = config_source_path.relative_to(repository_path).as_posix()
+            if require_git_tracking and not _git_tracks(repository_path, config_source_path):
+                reason = "untracked sageflex package module"
+        elif local_root is not None and config_source_path.is_relative_to(local_root):
+            relative_source = config_source_path.relative_to(local_root).as_posix()
+            reason = "project source must be supplied by the researcher"
         else:
-            try:
-                repository_relative = config_source_path.relative_to(repository_path)
-            except ValueError:
-                captured_path = _captured_module_path(module, config_source_path)
-                config_directory = (
-                    config_import_root(resolved_config_path)
-                    if resolved_config_path is not None
-                    else None
-                )
-                if (
-                    captured_path is not None
-                    and config_directory is not None
-                    and _is_relative_to(config_source_path, config_directory)
-                ):
-                    source_bytes = config_source_path.read_bytes()
-                    relative_source = captured_path
-                    captured_source = (captured_path, source_bytes)
-                else:
-                    reason = "callable source is outside the recorded repository"
-            else:
-                relative_source = repository_relative.as_posix()
-                if require_git_tracking:
-                    if not _git_tracks(repository_path, config_source_path):
-                        captured_path = _captured_module_path(
-                            module, config_source_path
-                        )
-                        if captured_path is None:
-                            reason = (
-                                "untracked callable source has no importable "
-                                "Python module path"
-                            )
-                        elif module == "sageflex" or module.startswith("sageflex."):
-                            reason = (
-                                "untracked sageflex package modules cannot be "
-                                "reconstructed from local_source"
-                            )
-                        else:
-                            source_bytes = config_source_path.read_bytes()
-                            relative_source = captured_path
-                            captured_source = (captured_path, source_bytes)
-                elif not relative_source.startswith("sageflex/"):
-                    captured_path = _captured_module_path(module, config_source_path)
-                    config_directory = (
-                        config_import_root(resolved_config_path)
-                        if resolved_config_path is not None
-                        else None
-                    )
-                    if (
-                        captured_path is not None
-                        and config_directory is not None
-                        and _is_relative_to(config_source_path, config_directory)
-                    ):
-                        source_bytes = config_source_path.read_bytes()
-                        relative_source = captured_path
-                        captured_source = (captured_path, source_bytes)
-                    else:
-                        reason = "callable source is outside the installed package"
+            reason = "callable source is outside the recorded package"
 
     return CallableProvenance(
         name=name,
@@ -501,58 +440,7 @@ def _capture_callable_provenance(
         ),
         reconstructable=reason is None,
         reason=reason,
-    ), captured_source
-
-
-def _config_local_definition_source(
-    module: str,
-    qualified_name: str,
-    *,
-    config_path: Path,
-) -> tuple[str, str] | None:
-    """Recover a class definition after isolated config-module cleanup."""
-    if module == CONFIG_MODULE_NAME:
-        config_source_path = config_path
-    else:
-        config_source_path = _module_source_path(module, local_source=config_import_root(config_path))
-    if config_source_path is None or (
-        config_source_path != config_path
-        and not _is_relative_to(config_source_path, config_import_root(config_path))
-    ):
-        return None
-
-    source_text = config_source_path.read_text(encoding="utf-8")
-    tree = ast.parse(source_text, filename=str(config_source_path))
-    body: list[ast.stmt] = tree.body
-    definition: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | None = None
-    for part in qualified_name.split("."):
-        definition = next(
-            (
-                node
-                for node in body
-                if isinstance(
-                    node,
-                    (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
-                )
-                and node.name == part
-            ),
-            None,
-        )
-        if definition is None:
-            return None
-        body = definition.body
-    if definition is None:
-        return None
-
-    start_line = min(
-        (decorator.lineno for decorator in definition.decorator_list),
-        default=definition.lineno,
     )
-    end_line = definition.end_lineno
-    if end_line is None:
-        return None
-    source_lines = source_text.splitlines(keepends=True)
-    return str(config_source_path), "".join(source_lines[start_line - 1 : end_line])
 
 
 def capture_source_provenance(
@@ -560,7 +448,7 @@ def capture_source_provenance(
     callables: Mapping[str, Callable[..., Any]],
     *,
     config_path: str | Path | None = None,
-) -> tuple[SourceProvenance, bytes | None, dict[str, bytes]]:
+) -> tuple[SourceProvenance, bytes | None]:
     """Capture one exact Git checkout or installed package."""
     git_root = _tracked_package_git_root(Path(repository))
     package_root = Path(__file__).resolve().parents[1]
@@ -579,37 +467,19 @@ def capture_source_provenance(
         commit = _run_git(git_root, "rev-parse", "HEAD").decode().strip()
         package_version = None
         package_digest = None
-        patch = _run_git(git_root, "diff", "--binary", "HEAD")
+        patch = _run_git(git_root, "diff", "--binary", "HEAD", "--", "src/sageflex", "pyproject.toml", "uv.lock")
         status = _run_git(git_root, "status", "--porcelain", "--untracked-files=all")
-    captures = tuple(
+    local_root = project_root() if config_path is None else config_import_root(Path(config_path).resolve())
+    callable_records = tuple(
         _capture_callable_provenance(
             name,
             value,
             repository=source_root,
             config_path=config_path,
+            local_root=local_root,
             require_git_tracking=git_root is not None,
         )
         for name, value in sorted(callables.items())
-    )
-    callable_records = tuple(record for record, _ in captures)
-    local_sources = _capture_config_local_modules(
-        config_path,
-        source_root=source_root,
-    )
-    for _, captured_source in captures:
-        if captured_source is None:
-            continue
-        path, source_bytes = captured_source
-        existing = local_sources.setdefault(path, source_bytes)
-        if existing != source_bytes:
-            raise ValueError(f"Conflicting captured source module: {path}")
-    captured_files: dict[str, str] = {}
-    if config_path is not None:
-        config_payload = Path(config_path).read_text(encoding="utf-8").encode("utf-8")
-        captured_files["config.py"] = hashlib.sha256(config_payload).hexdigest()
-    captured_files.update(
-        (path, hashlib.sha256(source_bytes).hexdigest())
-        for path, source_bytes in sorted(local_sources.items())
     )
     reasons = tuple(
         callable_record.reason
@@ -638,157 +508,9 @@ def capture_source_provenance(
         callables=callable_records,
         reconstructable=not reasons,
         non_reconstructable_reasons=reasons,
-        captured_files=captured_files,
         package_tree_sha256=package_tree_sha256,
     )
-    return provenance, patch or None, local_sources
-
-
-def _capture_config_local_modules(
-    config_path: str | Path | None,
-    *,
-    source_root: Path,
-) -> dict[str, bytes]:
-    """Copy imported project modules; package code has its own content digest."""
-    if config_path is None:
-        return {}
-    config_file = Path(config_path).resolve()
-    pending = list(_source_imports(config_file, package=None))
-    visited: set[str] = set()
-    captured: dict[str, bytes] = {}
-    package_root = Path(__file__).resolve().parents[1]
-    config_source_root = config_import_root(config_file)
-
-    while pending:
-        module_name = pending.pop()
-        if module_name in visited:
-            continue
-        visited.add(module_name)
-        top_level_name = module_name.split(".", 1)[0]
-        local_top_level = any(
-            candidate.is_file()
-            for candidate in (
-                config_source_root / f"{top_level_name}.py",
-                config_source_root / top_level_name / "__init__.py",
-            )
-        )
-        config_source_path = _module_source_path(
-            module_name,
-            local_source=config_source_root,
-            search_imports=not local_top_level,
-        )
-        if config_source_path is None:
-            continue
-
-        # Installed dependencies are represented by runtime and lock
-        # provenance. A checkout-local virtual environment may itself sit
-        # below ``source_root``; never copy or recursively inspect it as
-        # project source.
-        if {"site-packages", "dist-packages"}.intersection(config_source_path.parts):
-            continue
-
-        in_source_tree = _is_relative_to(config_source_path, source_root)
-        in_project = _is_relative_to(config_source_path, config_source_root)
-        if not in_source_tree and not in_project:
-            # Standard-library and installed dependency versions are recorded
-            # by runtime/lock provenance rather than copied into each run.
-            continue
-        if _is_relative_to(config_source_path, package_root):
-            continue
-        captured_path = _captured_module_path(module_name, config_source_path)
-        if captured_path is None:
-            raise ValueError(
-                "Config imports a local module without a portable Python source "
-                f"path: {module_name}"
-            )
-        source_bytes = config_source_path.read_bytes()
-        previous = captured.setdefault(captured_path, source_bytes)
-        if previous != source_bytes:
-            raise ValueError(f"Conflicting local module sources: {module_name}")
-
-        package = (
-            module_name
-            if config_source_path.name == "__init__.py"
-            else module_name.rpartition(".")[0] or None
-        )
-        pending.extend(_source_imports(config_source_path, package=package))
-        parent = module_name.rpartition(".")[0]
-        if parent:
-            pending.append(parent)
-
-    return captured
-
-
-def _source_imports(path: Path, *, package: str | None) -> tuple[str, ...]:
-    """Return static imports needed to reconstruct one Python source file."""
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    imported: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported.extend(alias.name for alias in node.names)
-            continue
-        if not isinstance(node, ast.ImportFrom):
-            continue
-        if node.level:
-            if package is None:
-                raise ValueError(f"Copied config cannot use a relative import: {path}")
-            relative = "." * node.level + (node.module or "")
-            base = importlib.util.resolve_name(relative, package)
-        else:
-            if node.module is None:
-                continue
-            base = node.module
-        imported.append(base)
-        for alias in node.names:
-            candidate = f"{base}.{alias.name}"
-            imported.append(candidate)
-    return tuple(imported)
-
-
-def _module_source_path(
-    module_name: str,
-    *,
-    local_source: Path | None = None,
-    search_imports: bool = True,
-) -> Path | None:
-    """Resolve Python module source without treating built-ins as local files."""
-    if local_source is not None:
-        relative = Path(*module_name.split("."))
-        candidates = (
-            local_source / relative.with_suffix(".py"),
-            local_source / relative / "__init__.py",
-        )
-        for candidate in candidates:
-            if candidate.is_file():
-                return candidate.resolve()
-    if not search_imports:
-        return None
-    module = sys.modules.get(module_name)
-    spec = getattr(module, "__spec__", None)
-    if spec is None:
-        try:
-            spec = importlib.util.find_spec(module_name)
-        except (ImportError, ModuleNotFoundError, ValueError):
-            return None
-    origin = getattr(spec, "origin", None)
-    if not isinstance(origin, str) or origin in {"built-in", "frozen"}:
-        return None
-    path = Path(origin).resolve()
-    return path if path.suffix in {".py", ".pyw"} and path.is_file() else None
-
-
-def _captured_module_path(module_name: str, config_source_path: Path) -> str | None:
-    """Map an importable module name to its run-local source path."""
-    parts = module_name.split(".")
-    if not parts or any(not part.isidentifier() for part in parts):
-        return None
-    if config_source_path.name == "__init__.py":
-        relative = PurePosixPath(*parts, "__init__.py")
-    elif config_source_path.suffix in {".py", ".pyw"}:
-        relative = PurePosixPath(*parts).with_suffix(".py")
-    else:
-        return None
-    return str(PurePosixPath("local_source") / relative)
+    return provenance, patch or None
 
 
 def _git_tracks(repository: Path, config_source_path: Path) -> bool:
@@ -812,14 +534,6 @@ def _git_tracks(repository: Path, config_source_path: Path) -> bool:
         stderr=subprocess.DEVNULL,
     )
     return git_query.returncode == 0
-
-
-def _is_relative_to(path: Path, parent: Path) -> bool:
-    try:
-        path.resolve().relative_to(parent.resolve())
-    except ValueError:
-        return False
-    return True
 
 
 def _tracked_package_git_root(repository: Path) -> Path | None:

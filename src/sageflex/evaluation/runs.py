@@ -63,11 +63,10 @@ def open_evaluation_runtime(
     policy, select days, reset physical state, or write evaluation results.
     This is a host-side context, not a JAX-transformed function.
     """
-    config_path = bundle.path / "config.py"
-    config = load_config(config_path)
     dataset = json.loads((bundle.path / "dataset.json").read_text(encoding="utf-8"))["dataset"]
+    config = load_config(bundle.path / "config.py")
     with build_experiment(
-        config, purpose="evaluation", config_path=config_path,
+        config, purpose="evaluation",
         data_path=data_path or dataset["local_path"],
         saved_split_episode_ids=dataset["split_episode_ids"],
     ) as runtime:
@@ -353,7 +352,7 @@ def verify_run_compatibility(
     )
 
     repository = Path(__file__).resolve().parents[3]
-    source, _, _ = capture_source_provenance(
+    source, _ = capture_source_provenance(
         repository,
         collect_runtime_callables(runtime),
         config_path=runtime.config_path,

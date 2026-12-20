@@ -69,7 +69,8 @@ def test_init_creates_independent_demo_outside_the_checkout(tmp_path, monkeypatc
 
 
 def test_nested_project_resolves_its_own_config_modules_and_data(tmp_path, monkeypatch):
-    from sageflex.algorithm_tools.provenance import capture_source_provenance
+    from sageflex.algorithm_tools.configuration import config_source
+    from sageflex.algorithm_tools.provenance import resolved_config_document
     from sageflex.data.profile_manifest import resolve_config_data_path
 
     parent = tmp_path / "study"
@@ -95,13 +96,9 @@ def test_nested_project_resolves_its_own_config_modules_and_data(tmp_path, monke
         assert resolve_config_data_path(config.data_path, config_path=path) == root / "data" / profile
         assert not (root / "tutorials").exists()
 
-        _, _, sources = capture_source_provenance(root, {}, config_path=path)
         saved = root / "results/runs/saved"
-        for name, content in sources.items():
-            target = saved / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(content)
-        (saved / "config.py").write_bytes(path.read_bytes())
+        saved.mkdir()
+        (saved / "config.py").write_text(config_source(config, resolved_config_document(config)))
         (root / "envs/settings.py").write_text("PROFILE = 'changed'\n")
         replay = sageflex.load_config(saved / "config.py")
         assert replay.data_path == profile
@@ -148,13 +145,13 @@ def test_train_command_loads_config_and_calls_shared_runner(monkeypatch):
         )
     ]
     cli.main([
-        "train", "conf/example.py", "--resume", "runs/example",
+        "train", "--resume", "runs/example",
         "--resume-option", "log_each_update=true",
         "--resume-option", "evaluation_batch_size=2",
         "--resume-option", 'data_storage="memory"',
     ])
-    assert calls[-1] == (config, {
-        "config_path": "conf/example.py", "resume_from": "runs/example",
+    assert calls[-1] == (None, {
+        "config_path": None, "resume_from": "runs/example",
         "resume_options": {
             "log_each_update": True, "evaluation_batch_size": 2,
             "data_storage": "memory",

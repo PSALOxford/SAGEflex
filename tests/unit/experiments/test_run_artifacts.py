@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -47,7 +48,7 @@ from sageflex.algorithm_tools.provenance import (
     collect_runtime_callables,
     resolved_config_document,
 )
-from sageflex.algorithm_tools.configuration import _load_config_source, load_config
+from sageflex.algorithm_tools.configuration import _load_config_source, config_source, load_config
 
 
 class _RuntimeCustomBlock:
@@ -109,9 +110,11 @@ def test_compact_run_preserves_order_arrays_and_business_keys_after_relocation(t
     owners = np.arange(4096, dtype=np.int32)[::-1]
     fleet = [dict(agent_name=f'agent_{index}', devices=[dict(
         type='battery', capacity=3. + index / 1000)]) for index in range(2048)]
-    resolved = resolved_config_document(replace(config, agent_configs=fleet,
-        environment_options=dict(owners=owners, calibration={'artifact': 'meter-v2'})))
+    config.agent_configs = fleet
+    config.environment_options = dict(owners=owners, calibration={'artifact': 'meter-v2'})
+    resolved = resolved_config_document(config)
     bundle = RunBundle.create(tmp_path / 'original', algorithm='ippo',
+        config_text=config_source(config, resolved),
         environment={'name': 'hems'}, shapes={'agents': len(fleet)},
         normalization=_normalization(), resolved_config=resolved,
         dataset=_dataset(), source=_source(), seeds=_seeds(), runtime={}, details={})
@@ -119,6 +122,10 @@ def test_compact_run_preserves_order_arrays_and_business_keys_after_relocation(t
     relocated = tmp_path / 'relocated'
     shutil.copytree(bundle.path, relocated)
     assert RunBundle.open(relocated).identity == bundle.identity
+    replay = load_config(relocated / "config.py")
+    assert replay.agent_configs == fleet
+    np.testing.assert_array_equal(replay.environment_options["owners"], owners)
+    assert (relocated / "config.py").stat().st_size < 20_000
     details = json.loads((relocated / 'metadata.json').read_text())['details']
     measurement = details['meter_measurement']['__sageflex_artifact__']
     np.testing.assert_array_equal(np.load(relocated / measurement['path']), owners)
@@ -140,6 +147,23 @@ def test_compact_run_preserves_order_arrays_and_business_keys_after_relocation(t
     np.save(relocated / array_ref['path'], changed)
     with pytest.raises(ValueError, match='checksum'):
         RunBundle.open(relocated)
+
+
+def test_saved_settings_preserve_tuple_entries_and_jax_type_promotion(tmp_path):
+    config = load_config("tests/configs/hems/ippo_smoke_2node.py")
+    config.environment_options = dict(
+        samples=[(index, index + 1) for index in range(2048)],
+        small=jax.lax.full((3,), 1.0), large=jax.lax.full((2048,), 2.0),
+    )
+    document = resolved_config_document(config)
+    artifacts.write_json_document(tmp_path / "resolved_config.json", document)
+    path = tmp_path / "config.py"
+    path.write_text(config_source(config, document))
+    replay = load_config(path)
+    assert replay.environment_options["samples"] == config.environment_options["samples"]
+    for name in ("small", "large"):
+        assert replay.environment_options[name].weak_type
+        np.testing.assert_array_equal(replay.environment_options[name], config.environment_options[name])
 
 
 def test_large_special_dtype_keeps_explicit_values_in_config_identity():
@@ -183,13 +207,6 @@ def _source() -> SourceProvenance:
     )
 
 
-def _source_with_config(config_text: str) -> SourceProvenance:
-    return replace(
-        _source(),
-        captured_files={"config.py": hashlib.sha256(config_text.encode()).hexdigest()},
-    )
-
-
 def _seeds() -> SeedRecord:
     return SeedRecord(
         training=1,
@@ -203,7 +220,7 @@ def _seeds() -> SeedRecord:
 def _create_bundle(
     path: Path, *, config_text: str = "config = {'algorithm': 'ippo'}\n"
 ) -> RunBundle:
-    source = _source_with_config(config_text)
+    source = _source()
     return RunBundle.create(
         path,
         algorithm="ippo",
@@ -519,6 +536,7 @@ def test_run_bundle_open_rejects_a_tampered_tracked_patch(tmp_path):
         seeds=_seeds(),
         runtime={},
         details={},
+        config_text="config = {}\n",
         tracked_source_patch=patch,
     )
     (destination / "source.patch").write_bytes(b"tampered")
@@ -531,47 +549,7 @@ def test_run_bundle_open_rejects_tampered_captured_config(tmp_path):
     bundle = _create_bundle(tmp_path / "run")
     (bundle.path / "config.py").write_text("config = {}\n", encoding="utf-8")
 
-    with pytest.raises(ValueError, match="Captured source file was modified"):
-        RunBundle.open(bundle.path)
-
-
-def test_run_bundle_open_rejects_undeclared_importable_source(tmp_path):
-    bundle = _create_bundle(tmp_path / "run")
-    local_source = bundle.path / "local_source"
-    local_source.mkdir()
-    (local_source / "injected.py").write_text(
-        "VALUE = 'not recorded'\n", encoding="utf-8"
-    )
-
-    with pytest.raises(ValueError, match="undeclared=.*injected.py"):
-        RunBundle.open(bundle.path)
-
-
-def test_run_bundle_captures_only_declared_local_source_files(tmp_path):
-    payload = b"def custom_reward(x):\n    return x\n"
-    relative = "local_source/custom/reward.py"
-    source = replace(
-        _source(),
-        captured_files={relative: hashlib.sha256(payload).hexdigest()},
-    )
-    bundle = RunBundle.create(
-        tmp_path / "run",
-        algorithm="ippo",
-        environment={},
-        shapes={},
-        normalization=_normalization(),
-        resolved_config={},
-        dataset=_dataset(),
-        source=source,
-        seeds=_seeds(),
-        runtime={},
-        details={},
-        local_sources={relative: payload},
-    )
-
-    assert (bundle.path / relative).read_bytes() == payload
-    (bundle.path / relative).write_bytes(b"tampered")
-    with pytest.raises(ValueError, match="Captured source file was modified"):
+    with pytest.raises(ValueError, match="config.py was modified"):
         RunBundle.open(bundle.path)
 
 
@@ -817,7 +795,7 @@ def test_source_capture_records_current_git_commit_and_dirty_state(
         return run_git(repository, *arguments)
 
     monkeypatch.setattr(provenance, "_run_git", source_git_query)
-    source, patch, local_sources = capture_source_provenance(Path.cwd(), {})
+    source, patch = capture_source_provenance(Path.cwd(), {})
 
     assert source.kind == "git_checkout"
     assert len(source.commit) in {40, 64}
@@ -830,13 +808,12 @@ def test_source_capture_records_current_git_commit_and_dirty_state(
     assert source.tracked_patch_sha256 == (
         hashlib.sha256(patch).hexdigest() if patch is not None else None
     )
-    assert local_sources == {}
 
 
 def test_source_capture_supports_an_installed_package(monkeypatch):
     monkeypatch.setattr(provenance, "_find_git_root", lambda _path: None)
 
-    source, patch, local_sources = capture_source_provenance(
+    source, patch = capture_source_provenance(
         Path.cwd(),
         {"canonical_json": canonical_json},
     )
@@ -848,7 +825,6 @@ def test_source_capture_supports_an_installed_package(monkeypatch):
     assert not source.dirty
     assert source.reconstructable
     assert patch is None
-    assert local_sources == {}
 
 
 def test_source_capture_without_git_preserves_package_and_callable_hashes(
@@ -856,10 +832,10 @@ def test_source_capture_without_git_preserves_package_and_callable_hashes(
     tmp_path,
 ):
     callables = {"canonical_json": canonical_json}
-    checkout, _, _ = capture_source_provenance(Path.cwd(), callables)
+    checkout, _ = capture_source_provenance(Path.cwd(), callables)
     monkeypatch.setenv("PATH", str(tmp_path))
 
-    source, patch, local_sources = capture_source_provenance(Path.cwd(), callables)
+    source, patch = capture_source_provenance(Path.cwd(), callables)
 
     assert source.kind == "installed_package"
     assert source.commit is None
@@ -868,7 +844,6 @@ def test_source_capture_without_git_preserves_package_and_callable_hashes(
     assert source.callables[0].source_sha256 == checkout.callables[0].source_sha256
     assert source.reconstructable
     assert patch is None
-    assert local_sources == {}
 
 
 def test_execution_identity_uses_source_content_not_git_or_install_location():
@@ -903,9 +878,6 @@ def test_execution_identity_uses_source_content_not_git_or_install_location():
     assert identity(checkout) != identity(
         replace(checkout, package_tree_sha256="3" * 64)
     )
-    assert identity(checkout) != identity(
-        replace(checkout, captured_files={"config.py": "4" * 64})
-    )
     # Existing bundles still verify against the exact provenance they saved.
     assert identity(_source()).source_fingerprint == fingerprint_json(
         _source().to_document()
@@ -930,13 +902,13 @@ def test_source_capture_rejects_an_untracked_wheel_inside_a_git_repo(
     assert provenance._tracked_package_git_root(repository) is None
 
 
-def test_source_capture_copies_an_untracked_config_local_callable(
+def test_source_provenance_identifies_changes_to_project_code(
     tmp_path, monkeypatch
 ):
     module_name = "phase5_local_reward"
     helper = tmp_path / f"{module_name}.py"
     helper.write_text(
-        "def reward(value):\n    return -value\n",
+        "SCALE = 1\n\ndef reward(value):\n    return -SCALE * value\n",
         encoding="utf-8",
     )
     config_path = tmp_path / "experiment.py"
@@ -948,45 +920,22 @@ def test_source_capture_copies_an_untracked_config_local_callable(
     reward = _load_config_source(str(config_path))[0]["reward"]
     monkeypatch.setattr(provenance, "_git_tracks", lambda *_args: True)
 
-    source, patch, local_sources = capture_source_provenance(
+    source, patch = capture_source_provenance(
         Path.cwd(), {"environment.reward": reward}, config_path=config_path
     )
 
-    assert source.callables[0].reconstructable
-    assert source.callables[0].config_source_path == (f"local_source/{module_name}.py")
-    assert local_sources[f"local_source/{module_name}.py"] == helper.read_bytes()
-    config_text = config_path.read_text(encoding="utf-8")
-    bundle = RunBundle.create(
-        tmp_path / "run",
-        algorithm="ippo",
-        environment={},
-        shapes={},
-        normalization=_normalization(),
-        resolved_config={"algorithm": "ippo"},
-        dataset=_dataset(),
-        source=source,
-        seeds=_seeds(),
-        runtime={},
-        details={},
-        config_text=config_text,
-        tracked_source_patch=patch,
-        local_sources=local_sources,
+    assert source.callables[0].config_source_path == helper.name
+    assert source.callables[0].source_sha256 == hashlib.sha256(helper.read_text().encode("utf-8")).hexdigest()
+    helper.write_text(helper.read_text().replace("SCALE = 1", "SCALE = 2"), encoding="utf-8")
+    changed = _load_config_source(str(config_path))[0]["reward"]
+    updated, _ = capture_source_provenance(
+        Path.cwd(), {"environment.reward": changed}, config_path=config_path
     )
-    helper.unlink()
-    sys.modules.pop(module_name, None)
-    restored_reward = _load_config_source(str(bundle.path / "config.py"))[0]["reward"]
-    restored_source, _, restored_files = capture_source_provenance(
-        Path.cwd(),
-        {"environment.reward": restored_reward},
-        config_path=bundle.path / "config.py",
-    )
-
-    assert restored_source.to_document() == source.to_document()
-    assert restored_files == local_sources
+    assert updated.callables[0].source_sha256 != source.callables[0].source_sha256
 
 
 @pytest.mark.parametrize("module_name", ("project_environment", "cfg"))
-def test_source_capture_reconstructs_an_isolated_config_local_class(
+def test_saved_config_resolves_the_same_project_local_class(
     tmp_path,
     monkeypatch,
     module_name,
@@ -1030,79 +979,25 @@ def test_source_capture_reconstructs_an_isolated_config_local_class(
     assert sys.modules[module_name] is previous_module
     assert environment_class is not previous_module.ProjectHEMS
 
-    # Capture a deferred dependency before it has ever been imported or called.
-    source, patch, local_sources = capture_source_provenance(
+    # The run imports the user project even if a homonymous package was loaded.
+    source, patch = capture_source_provenance(
         Path.cwd(),
         {"environment.type": environment_class},
         config_path=config_path,
     )
 
     callable_record = source.callables[0]
-    assert callable_record.reconstructable
-    assert callable_record.config_source_path == f"local_source/{module_name}.py"
-    assert (
-        callable_record.source_sha256
-        == hashlib.sha256(class_source.encode("utf-8")).hexdigest()
-    )
-    assert local_sources["local_source/local_network.py"] == helper_source.read_bytes()
-    bundle = RunBundle.create(
-        tmp_path / "run",
-        algorithm="ippo",
-        environment={},
-        shapes={},
-        normalization=_normalization(),
-        resolved_config={"algorithm": "ippo"},
-        dataset=_dataset(),
-        source=source,
-        seeds=_seeds(),
-        runtime={},
-        details={},
-        config_text=config_path.read_text(encoding="utf-8"),
-        tracked_source_patch=patch,
-        local_sources=local_sources,
-    )
-    project_directory.rename(tmp_path / "original project held aside")
-    moved_run = tmp_path / "relocated run with spaces"
-    bundle.path.rename(moved_run)
-    bundle = RunBundle.open(moved_run)
-    restored_environment_class = _load_config_source(str(bundle.path / "config.py"))[0][
-        "environment"
-    ]
-    assert restored_environment_class.voltage_limit() == 1.05
+    assert callable_record.config_source_path == environment_source.name
+    assert callable_record.source_sha256 == hashlib.sha256(environment_source.read_text().encode()).hexdigest()
+    (project_directory / "pyproject.toml").write_text("[tool.sageflex]\n")
+    saved = project_directory / "results/runs/trial/config.py"
+    saved.parent.mkdir(parents=True)
+    saved.write_text(config_path.read_text())
+    restored = _load_config_source(str(saved))[0]["environment"]
+    assert restored.voltage_limit() == 1.05
     assert sys.modules[module_name] is previous_module
     assert "local_network" not in sys.modules
-    restored_source, _, restored_files = capture_source_provenance(
-        Path.cwd(),
-        {"environment.type": restored_environment_class},
-        config_path=bundle.path / "config.py",
-    )
-
-    assert restored_source.to_document() == source.to_document()
-    assert restored_files == local_sources
     sys.modules.pop(module_name, None)
-
-
-def test_config_source_capture_skips_checkout_local_site_packages(
-    tmp_path, monkeypatch
-):
-    site_packages = tmp_path / ".venv" / "lib" / "site-packages"
-    site_packages.mkdir(parents=True)
-    (site_packages / "third_party.py").write_text("VALUE = 1\n", encoding="utf-8")
-    monkeypatch.syspath_prepend(str(site_packages))
-    project = tmp_path / "project"
-    project.mkdir()
-    config_path = project / "experiment.py"
-    config_path.write_text(
-        "import third_party\n\nconfig = {'value': third_party.VALUE}\n",
-        encoding="utf-8",
-    )
-
-    captured = provenance._capture_config_local_modules(
-        config_path,
-        source_root=tmp_path,
-    )
-
-    assert captured == {}
 
 
 def test_runtime_callables_records_the_environment_resolved_device_specs():

@@ -25,7 +25,6 @@ from sageflex.algorithm_tools import training
 from sageflex.evaluation import validation
 from sageflex.algorithm_tools.artifacts import MetricRecord, read_metrics
 from sageflex.algorithm_tools.training import (
-    _verified_config_path,
     _compile_first_update,
     run_training,
 )
@@ -507,24 +506,6 @@ def test_training_interruption_propagates() -> None:
     run = _toy_training_run(learner, initial_state, _InterruptingIterator())
     with pytest.raises(KeyboardInterrupt):
         _update_chunk((run,), 3, {})
-
-
-def test_training_rejects_a_config_source_with_different_resolved_values() -> None:
-    path = Path("tests/configs/hems/ippo_smoke_2node.py").resolve()
-    config = load_config(str(path))
-
-    with pytest.raises(ValueError, match="does not reconstruct"):
-        _verified_config_path(
-            replace(config, learning_rate=config.learning_rate * 2.0),
-            path,
-        )
-
-
-def test_training_requires_reconstructable_config_source() -> None:
-    config = load_config("tests/configs/hems/ippo_smoke_2node.py")
-
-    with pytest.raises(ValueError, match="requires a config loaded"):
-        _verified_config_path(replace(config, config_source_path=None), None)
 
 
 def test_soft_validation_selection_maximizes_episode_return() -> None:
