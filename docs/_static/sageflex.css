@@ -211,6 +211,9 @@ html {
   font-weight: 600;
 }
 
+.sf-install:not(:has(.sf-platforms)) .sf-uv::before { content: "uv"; }
+.sf-install:not(:has(.sf-platforms)) .sf-pip::before { content: "pip"; }
+
 .sf-install .sf-recipe > p:first-child {
   display: flex;
   flex-wrap: wrap;
@@ -338,6 +341,46 @@ html {
 
 .sf-actions a:first-child:hover {
   background: #084d76;
+}
+
+.sf-downloads {
+  margin: 1.1rem 0 1.5rem;
+}
+
+.sf-downloads p {
+  margin: 0;
+  gap: 0.65rem 1.2rem;
+  font-size: 0.94rem;
+}
+
+.sf-downloads a[download] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.sf-downloads p > a:first-child {
+  padding: 0.5rem 1rem;
+}
+
+.sf-downloads p > a:first-child::before {
+  content: "↓";
+  font-size: 1.18em;
+  line-height: 1;
+}
+
+.sf-downloads details {
+  margin-top: 0.7rem;
+}
+
+.sf-downloads summary {
+  color: var(--pst-color-link);
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.sf-downloads ul {
+  margin-top: 0.75rem;
 }
 
 .bd-article:has(.sf-intro) figure,

@@ -1,3 +1,12 @@
+from html import escape
+from pathlib import Path
+import shutil
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from docutils import nodes
+from sphinx.util.osutil import relative_uri
+
+
 project = "SAGEflex"
 copyright = "2026 University of Oxford"
 author = "Yihong Zhou, Dylan Cope, Hongtai Zeng, James Briant, Abhishek Dasgupta, Thomas Morstyn"
@@ -64,5 +73,49 @@ def add_installation_selector(app, pagename, templatename, context, doctree):
         app.add_js_file("installation.js", defer="defer")
 
 
+def build_notebook_downloads(app, exception):
+    """Package exactly the notebook sources shown on this version of the site."""
+    if exception is not None or app.builder.format != "html":
+        return
+    target = Path(app.outdir) / "_downloads/tutorials"
+    target.mkdir(parents=True, exist_ok=True)
+    with ZipFile(target / "sageflex-tutorials.zip", "w", ZIP_DEFLATED) as archive:
+        for notebook in sorted((Path(app.srcdir) / "tutorials").glob("[0-9]*.ipynb")):
+            shutil.copyfile(notebook, target / notebook.name)
+            archive.write(notebook, notebook.name)
+
+
+def add_tutorial_downloads(app, doctree, docname):
+    """Place native download links below the page title in HTML and dirhtml."""
+    if app.builder.format != "html" or not docname.startswith("tutorials/"):
+        return
+    page = app.builder.get_target_uri(docname)
+    directory = relative_uri(page, "_downloads/tutorials/")
+    all_notebooks = f'<a download href="{directory}sageflex-tutorials.zip">Download all notebooks (.zip)</a>'
+    if docname == "tutorials/index":
+        links = []
+        for notebook in sorted((Path(app.srcdir) / "tutorials").glob("[0-9]*.ipynb")):
+            title = app.env.titles[f"tutorials/{notebook.stem}"].astext()
+            links.append(f'<li><a download href="{directory}{notebook.name}">{escape(title)}</a></li>')
+        actions = (
+            f"<p>{all_notebooks}</p>"
+            "<details><summary>Download one notebook (.ipynb)</summary>"
+            f"<ul>{''.join(links)}</ul></details>"
+        )
+    elif Path(app.env.doc2path(docname)).suffix == ".ipynb":
+        filename = Path(docname).name + ".ipynb"
+        actions = (
+            f'<p><a download href="{directory}{filename}">Download notebook (.ipynb)</a>'
+            f" {all_notebooks}</p>"
+        )
+    else:
+        return
+    html = f'<div class="sf-actions sf-downloads d-print-none">{actions}</div>'
+    section = next(doctree.findall(nodes.section))
+    section.insert(1, nodes.raw("", html, format="html"))
+
+
 def setup(app):
     app.connect("html-page-context", add_installation_selector)
+    app.connect("doctree-resolved", add_tutorial_downloads)
+    app.connect("build-finished", build_notebook_downloads)

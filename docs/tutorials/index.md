@@ -1,17 +1,13 @@
 # Tutorials
 
-Start with a dataset, train a controller or go straight to
-[standalone power flow](5_standalone_power_flow.ipynb).
-Each notebook includes saved output. To run one yourself, follow the
-[installation steps for your platform](../installation.md#choose-a-backend)
-and start JupyterLab from the repository root.
+Choose any notebook and run it in a fresh kernel with
+[SAGEflex](../installation.md#choose-a-backend) and Jupyter installed.
+Each notebook includes the results of a full run. You can download one
+from its page or get all 16 in a single ZIP.
 
-```shell
-uv run --with jupyterlab jupyter lab
-```
-
-Open `docs/tutorials/`, select the kernel from the project environment and
-run the cells in order.
+Start in any empty folder. The notebooks use the installed examples,
+prepare their own inputs and write outputs locally. For a project with
+custom Python modules, follow the [EV charging guide](4_customisation.md).
 
 ## 1. Prepare data
 
@@ -43,9 +39,9 @@ for the selected grid limit. In HEMS, look at the shared import and export
 limit. In DistNetEnv, compare upstream and downstream voltages. In
 TransDistNetEnv, follow the line current as power flows between networks.
 
-The GradMAP settings come from `conf/tutorials/figure4.py`. The other
-learners use the same sites, profiles and sampling budget. These short
-series illustrate a daily pattern, not seasonal variation.
+The [three-site example](../reference/cli.md#research-projects) uses
+the same site definitions and sampling budget as the training notebooks.
+These short series illustrate a daily pattern across twelve synthetic days.
 For a smaller run, use the [CPU quickstart](../quickstart.md).
 
 [Compare three MAPPO policies on the same distribution network](2_09_training_distnet_mappo_heterogeneous.ipynb). First, give each site one battery. Then split the battery at site C into two smaller batteries. Keep the total power and capacity fixed. Finally, let sites A and B share weights. Check which agents can run together and which ones use the same parameters.
@@ -61,8 +57,9 @@ Edit the learning rates and batch sizes in one cell. Compare all four combinatio
 
 ## 4. Build your own project
 
-[Train two charging sites](4_customisation.ipynb).
-Open `project_demo/` at the repository root. It contains a dataset, a charger, a subclass of `DistNetEnv` and a local MADDPG implementation. Edit the arrival time, departure time and charge requirements in `ev_scenarios.csv`. Tune the MADDPG actor and critic learning rates. Compare charging times and departure charge with and without a penalty for exceeding the shared import limit.
+[Customise an EV charging project](4_customisation.md).
+Edit the charger, environment and MADDPG learner. Compare import violations
+and departure charge under a shared 15 kW limit.
 
 ## 5. Solve power flow
 

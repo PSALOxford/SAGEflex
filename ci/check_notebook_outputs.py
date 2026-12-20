@@ -19,11 +19,16 @@ NOTEBOOKS = sorted(
     for path in (DOCS / section).glob("*.ipynb")
 )
 
+NOTEBOOKS.append(REPOSITORY_ROOT / "demonstration_projects/ev_charging/visualisation/plot.ipynb")
+
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _TEMPORARY_REPOSITORY_ROOT = re.compile(
     r"/(?:private/)?tmp/sageflex-[^/\s'\"<>]+/repo"
 )
 _TEMPORARY_ROOT = re.compile(r"/(?:private/)?tmp/sageflex-[^/\s'\"<>]+")
+_WINDOWS_TEMPORARY_ROOT = re.compile(
+    r"[A-Za-z]:\\Users\\[^\\]+\\AppData\\Local\\Temp\\[^\s\\'\"<>]+"
+)
 _REPOSITORY_DATA_TEMP = re.compile(
     r"<repository>/data/sageflex-[^\s/'\"<>]+"
 )
@@ -63,6 +68,7 @@ def _sanitise_text(text: str, notebook_name: str, cell_index: int) -> str:
     text = _REPOSITORY_DATA_TEMP.sub("<temporary-data>", text)
     text = _TEMPORARY_REPOSITORY_ROOT.sub("<repository>", text)
     text = _TEMPORARY_ROOT.sub("<temporary-directory>", text)
+    text = _WINDOWS_TEMPORARY_ROOT.sub("<temporary-directory>", text)
     text = _MEMORY_ADDRESS.sub("<memory-address>", text)
 
     retained_lines = []
