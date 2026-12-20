@@ -27,10 +27,10 @@ import signal
 import subprocess
 from copy import copy
 
-from benchmarks.case_study_1.run import (
+from .run import (
     ROOT,
-    STUDY,
     capture_source,
+    project_revision,
     hardware_metadata,
     source_hashes,
 )
@@ -588,7 +588,7 @@ def run_epymarl(job_path):
     sys.path.insert(0, str(epymarl_source))
     register(
         id="CS1TransNet-v0",
-        entry_point="benchmarks.case_study_1.worker_scaling:TransNetBatteryEnv",
+        entry_point="scripts.worker_scaling:TransNetBatteryEnv",
         kwargs={
             "dataset_path": job["dataset_path"],
             "n_agents": job["num_agents"],
@@ -766,7 +766,7 @@ def experiment_jobs(parameters, dataset_path, output):
                 ),
                 "dataset_path": str(dataset_path),
                 "data_size": parameters.data_size,
-                "epymarl_source": str(ROOT / "benchmarks/epymarl/epymarl"),
+                "epymarl_source": str(ROOT / ".cache/epymarl/epymarl"),
                 "epymarl_results_path": str(output / "epymarl_runs"),
                 "sweeps": [sweep_point],
             }
@@ -880,7 +880,6 @@ def execute_job(job, parameters, output, source_snapshot, source_digest):
     )
     if job["framework"] == "sageflex":
         executable = sys.executable
-        script = source_snapshot / "benchmarks/case_study_1/worker_scaling.py"
         environment.update(
             JAX_PLATFORMS=parameters.jax_platform, XLA_PYTHON_CLIENT_PREALLOCATE="false"
         )
@@ -890,11 +889,10 @@ def execute_job(job, parameters, output, source_snapshot, source_digest):
         timeout = parameters.sageflex_timeout_sec
     else:
         executable = parameters.epymarl_python
-        script = source_snapshot / "benchmarks/case_study_1/worker_scaling.py"
         environment["CUDA_VISIBLE_DEVICES"] = ""
         environment["PYTHONPATH"] = str(source_snapshot)
         timeout = parameters.epymarl_timeout_sec
-    command = [str(executable), str(script), str(job_path)]
+    command = [str(executable), "-m", "scripts.worker_scaling", str(job_path)]
     print(
         f"Running {job['id']} ({job['num_envs']} x {EPISODE_STEPS} steps/update)",
         flush=True,
@@ -904,7 +902,7 @@ def execute_job(job, parameters, output, source_snapshot, source_digest):
     with (output / f"{job['id']}.log").open("w") as log:
         process = subprocess.Popen(
             command,
-            cwd=ROOT,
+            cwd=source_snapshot,
             env=environment,
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -955,13 +953,13 @@ def run_experiments(parameters):
         preparation_environment = {
             **os.environ,
             "JAX_PLATFORMS": "cpu",
-            "PYTHONPATH": os.pathsep.join((str(ROOT / "src"), str(ROOT))),
+            "PYTHONPATH": str(ROOT),
             "MPLCONFIGDIR": "/tmp/sageflex-cs1-mpl",
         }
         subprocess.run(
             [
                 sys.executable,
-                str(STUDY / "worker_scaling.py"),
+                "-m", "scripts.worker_scaling",
                 "prepare",
                 str(dataset_path),
                 str(parameters.data_size),
@@ -973,19 +971,22 @@ def run_experiments(parameters):
         )
     source_snapshot = output / "source"
     hashes, source_digest = capture_source(source_snapshot)
-    epymarl = ROOT / "benchmarks/epymarl/epymarl"
-    shutil.copytree(
-        epymarl / "src",
-        source_snapshot / "epymarl/src",
-        ignore=shutil.ignore_patterns("__pycache__"),
-    )
-    epymarl_hashes = {
-        str(path.relative_to(source_snapshot / "epymarl")): hashlib.sha256(
-            path.read_bytes()
-        ).hexdigest()
-        for path in sorted((source_snapshot / "epymarl/src").rglob("*"))
-        if path.is_file()
-    }
+    epymarl_metadata = None
+    if parameters.epymarl_workers:
+        epymarl = ROOT / ".cache/epymarl/epymarl"
+        shutil.copytree(
+            epymarl / "src", source_snapshot / "epymarl/src",
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        epymarl_metadata = {
+            "git_head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=epymarl, text=True).strip(),
+            "git_status": subprocess.check_output(["git", "status", "--porcelain"], cwd=epymarl, text=True),
+            "files": {
+                str(path.relative_to(source_snapshot / "epymarl")): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in sorted((source_snapshot / "epymarl/src").rglob("*"))
+                if path.is_file()
+            },
+        }
     input_hashes = {
         path.name: hashlib.sha256(path.read_bytes()).hexdigest()
         for path in sorted(dataset_path.iterdir())
@@ -1001,12 +1002,7 @@ def run_experiments(parameters):
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "source_sha256": source_digest,
         "files": hashes,
-        "git_head": subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
-        ).strip(),
-        "git_status": subprocess.check_output(
-            ["git", "status", "--porcelain"], cwd=ROOT, text=True
-        ),
+        **project_revision(),
         "hardware": hardware_metadata(),
         "protocol": PROTOCOL,
         "system_timing": {
@@ -1017,15 +1013,7 @@ def run_experiments(parameters):
             "update_steady_metrics": "Additional diagnostics; not the archived system comparison denominator.",
         },
         "input_files": input_hashes,
-        "epymarl": {
-            "git_head": subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=epymarl, text=True
-            ).strip(),
-            "git_status": subprocess.check_output(
-                ["git", "status", "--porcelain"], cwd=epymarl, text=True
-            ),
-            "files": epymarl_hashes,
-        },
+        "epymarl": epymarl_metadata,
         "source_snapshots": [
             {"directory": "source", "source_sha256": source_digest, "files": hashes}
         ],
@@ -1187,7 +1175,7 @@ def plot_worker_scaling(cpu_records, gpu_records, output, gpu_batch_size=100):
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
     from matplotlib.ticker import NullFormatter
-    from benchmarks.paper_style import STYLE, save_figure
+    from visualisation.paper_style import STYLE, save_figure
 
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)

@@ -41,9 +41,10 @@ import signal
 import subprocess
 from collections import defaultdict
 
-from benchmarks.case_study_1.run import (
+from .run import (
     ROOT,
     capture_source,
+    project_revision,
     hardware_metadata,
     source_hashes,
 )
@@ -1303,15 +1304,7 @@ def run_experiments(parameters):
         "files": hashes,
         "input_files": inputs,
         "hardware": hardware_metadata(),
-        "git_head": subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
-        ).strip(),
-        "git_status": subprocess.check_output(
-            ["git", "status", "--porcelain"], cwd=ROOT, text=True
-        ),
-        "paper_sha256": hashlib.sha256(
-            (ROOT / "sageflex-paper/main.tex").read_bytes()
-        ).hexdigest(),
+        **project_revision(),
         "measurement_protocol": {
             "boundaries": list(BOUNDARIES),
             "steady_timing": "Full numerical trainer wall time / trainer_updates",
@@ -1345,7 +1338,7 @@ def run_experiments(parameters):
         }
         command = [
             sys.executable,
-            str(source / "benchmarks/case_study_1/compilation.py"),
+            "-m", "scripts.compilation",
             str(job_path),
         ]
         print(f"Running {job['id']}", flush=True)
@@ -1354,7 +1347,7 @@ def run_experiments(parameters):
         with (output / f"{job['id']}.log").open("w") as log:
             process = subprocess.Popen(
                 command,
-                cwd=ROOT,
+                cwd=source,
                 env=environment,
                 stdout=log,
                 stderr=subprocess.STDOUT,
@@ -1479,7 +1472,7 @@ def seed_statistics(records, environment, boundary, metric):
 def plot_jit_boundaries(records, output):
     import matplotlib.pyplot as plt
     from matplotlib.ticker import NullFormatter
-    from benchmarks.paper_style import STYLE, save_figure
+    from visualisation.paper_style import STYLE, save_figure
 
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
