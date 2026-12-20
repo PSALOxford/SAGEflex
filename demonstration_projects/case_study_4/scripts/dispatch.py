@@ -3,7 +3,7 @@
 from functools import partial
 import jax.numpy as jnp
 from sageflex.viz_tools.dispatch import build_power_bins
-from benchmarks.case_study_4.learning_curves import save_plot
+from scripts.learning_curves import save_plot
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 import numpy as np
@@ -74,7 +74,7 @@ def dispatch_recorder(env, *, raw_power=False):
 
 
 def plot_dispatch(arrays, metrics, output):
-    from benchmarks.paper_style import STYLE
+    from visualisation.paper_style import STYLE
 
     plt.rcParams.update(STYLE)
     fig = plt.figure(figsize=(5.5, 7.1))

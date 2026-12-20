@@ -330,7 +330,7 @@ def fleet_sample_arrays(agent_configs):
     ).reshape(feeders, per_feeder)
     if feeders > 1:
         with np.load(
-            str(files("sageflex.data").joinpath("networks/ieee8500/network.npz"))
+            str(files("sageflex.networks").joinpath("cases/ieee8500/network.npz"))
         ) as archive:
             node_maps = feeder_node_maps(archive["node_names"], feeders)
         positions = np.asarray(
@@ -602,7 +602,7 @@ def experiment(
     training_device_ids=(0, 1),
     solver="spineax_cudss",
     data_path="cs4_ieee8500_single_device_20261116",
-    runs_directory="runs",
+    runs_directory="results/runs",
     seed=42,
     dual_updates=10,
     policy_updates_per_dual_update=40,
@@ -613,7 +613,7 @@ def experiment(
     """Keep independent physical samples, shared source rows and the paper budget explicit."""
     base_scale = 0.012 * 100000 / agents_per_feeder
     with np.load(
-        str(files("sageflex.data").joinpath("networks/ieee8500/network.npz"))
+        str(files("sageflex.networks").joinpath("cases/ieee8500/network.npz"))
     ) as archive:
         placement = archive["placement"].copy()
         node_maps = feeder_node_maps(archive["node_names"], feeders)

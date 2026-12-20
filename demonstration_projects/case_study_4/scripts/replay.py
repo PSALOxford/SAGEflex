@@ -10,7 +10,7 @@ import sys
 def replay(output, run):
     from sageflex.algorithm_tools.artifacts import RunBundle
     from sageflex.evaluation.runs import open_evaluation_runtime
-    from benchmarks.case_study_4.learning_curves import measure_paired_training
+    from scripts.learning_curves import measure_paired_training
 
     rank = int(os.environ["SLURM_PROCID"])
     workers = int(os.environ["SLURM_NTASKS"])
@@ -31,7 +31,7 @@ def replay(output, run):
                 sys.executable,
                 "-u",
                 "-m",
-                "benchmarks.case_study_4.replay",
+                "scripts.replay",
                 str(output),
                 "evaluate",
             ],
@@ -40,7 +40,7 @@ def replay(output, run):
 
 def merge(output, run):
     import numpy as np
-    from benchmarks.case_study_4.learning_curves import learning_arrays, plot_learning
+    from scripts.learning_curves import learning_arrays, plot_learning
 
     rows = [
         json.loads(line)
@@ -68,7 +68,7 @@ if __name__ == "__main__":
     if args.stage == "shard":
         replay(args.output, run)
     elif args.stage == "evaluate":
-        from benchmarks.case_study_4.held_out_metrics import evaluate_run
+        from scripts.held_out_metrics import evaluate_run
 
         evaluate_run(run, args.output / "evaluation", days=tuple(range(31)))
     else:

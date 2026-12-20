@@ -22,7 +22,7 @@ def save_plot(figure, output, name):
 
 
 def plot_learning(arrays, output):
-    from benchmarks.paper_style import STYLE
+    from visualisation.paper_style import STYLE
 
     plt.rcParams.update(STYLE)
     fig, axes = plt.subplots(

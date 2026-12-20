@@ -1,6 +1,6 @@
 """Train the published ARC case with four GH200 GPUs and B16/E16."""
 
-from benchmarks.case_study_4.config import experiment
+from conf.config import experiment
 
 
 config = experiment(
@@ -17,7 +17,7 @@ config = experiment(
     control_multiplier=1.8,
     process_dual_lr=600.0,
     feeder_base_load_scale=0.4,
-    runs_directory="benchmarks/case_study_4/results/isambard-gh200x4/runs",
+    runs_directory="results/runs/isambard-gh200x4",
 )
 config["checkpoint_environment_step"] = True
 config["run_name"] = "cs4_independent_f120_gh200x4_native_b16_e16"

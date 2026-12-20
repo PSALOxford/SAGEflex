@@ -16,7 +16,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.data.providers import GrainEpisodeProvider
-from benchmarks.case_study_4.config import (
+from demonstration_projects.case_study_4.conf.config import (
     CURVE_GRIDS, IndependentFeederProfiles,
     fleet_sample_arrays, fleet_sampling_manifest, experiment,
 )
@@ -37,7 +37,7 @@ def test_independent_samples_preserve_marginals_mapping_and_seed():
         assert np.all((ratings[:, selected] >= .7 * nominal) & (ratings[:, selected] <= 1.3 * nominal))
     for index, grid in enumerate(CURVE_GRIDS.values()):
         assert np.isin(samples['battery_curves'][:, :, index], grid).all()
-    with np.load(str(files('sageflex.data').joinpath('networks/ieee8500/network.npz'))) as archive:
+    with np.load(str(files('sageflex.networks').joinpath('cases/ieee8500/network.npz'))) as archive:
         names = archive['node_names']
         private = np.setdiff1d(np.arange(len(names)),
             np.r_[0:3, np.flatnonzero(np.char.startswith(names, 'HVMV_SUB_HSB.'))])

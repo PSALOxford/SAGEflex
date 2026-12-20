@@ -1,5 +1,6 @@
 """Draw independently sampled feeder fleets and their shared HV connection."""
 
+from importlib.resources import files
 from pathlib import Path
 from types import SimpleNamespace
 import numpy as np
@@ -15,11 +16,10 @@ from sageflex.viz_tools.grid import _build_feeder_layout
 
 
 def plot_topology(fleet_path, output, *, width_inches=3.25):
-    from benchmarks.paper_style import STYLE
+    from visualisation.paper_style import STYLE
 
-    root = Path(__file__).resolve().parents[2]
     output.mkdir(parents=True, exist_ok=True)
-    with np.load(root / "src/sageflex/data/networks/ieee8500/network.npz") as archive:
+    with np.load(files("sageflex.networks").joinpath("cases/ieee8500/network.npz")) as archive:
         a = {k: archive[k] for k in archive.files}
     names = a["bus_names"]
     hv = int(np.flatnonzero(np.char.upper(names) == "HVMV_SUB_HSB")[0])

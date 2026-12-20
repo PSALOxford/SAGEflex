@@ -13,7 +13,7 @@ from sageflex.algorithm_tools.artifacts import RunBundle, write_json_document
 from sageflex.evaluation.policy import FixedPolicy, evaluate_policy
 from sageflex.evaluation.rollouts import iter_policy_records
 from sageflex.evaluation.runs import load_selected_policy
-from benchmarks.case_study_4.dispatch import dispatch_recorder, plot_dispatch
+from scripts.dispatch import dispatch_recorder, plot_dispatch
 
 
 def write_table(scores, failures, output):
