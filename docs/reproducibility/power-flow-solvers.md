@@ -79,8 +79,8 @@ linear solve fails. On supported NVIDIA hardware, consider
 described in {doc}`../installation` and measure memory at your intended batch size.
 
 For a complete opt-in coupled-network recipe, download
-{download}`conf/trans_distnet/gradmap_cudss.py
-<../../conf/trans_distnet/gradmap_cudss.py>`. It selects cuDSS for both networks,
+{download}`docs/reproducibility/gradmap_cudss.py
+<gradmap_cudss.py>`. It selects cuDSS for both networks,
 with 500 parallel environments and 200 GradMAP updates. Initialize and verify
 its `data_path` before training; the full comparison uses 365 daily episodes
 at 15-minute resolution. This fixed-penalty recipe is NVIDIA-only, not a new
@@ -89,31 +89,6 @@ portable default or a feasible-control guarantee.
 This recommendation is conditional: cuDSS does not guarantee nonlinear
 power-flow convergence, finite gradients of custom equations, or feasible
 operation. The combined metric alone does not identify the failure cause.
-Retained solver benchmarks support the direct-solve option; they do not prove
-that it eliminates every rejected row in a training run.
-
-Memory scopes matter: `static_matrix_bytes` in the benchmark is the retained
-device-side Z or sparse-Y storage, **not** total GPU memory. New measurements
-also report `host_dense_impedance_bytes` for CPU `Z`/`Znet`. Implicit-Zbus now
-releases its build-only Z after sensitivity setup and does not construct Znet.
-It still constructs dense Y and a temporary Z for that setup, so this is not
-a claim of entirely sparse build-time or peak CPU memory. Historical JSON is
-unchanged; its old `retains_dense_z` flag did not inspect host Znet.
-
-## Historical measurements
-
-The [archived comparison](https://github.com/PSALOxford/SAGEflex/tree/main/tests/benchmarks/numerics/spineax)
-predates `native_lu`. It includes the original tables, inputs and
-reproduction commands for cuDSS and earlier native solvers.
-
-## Interpretation and reproduction
-
-The archived measurements exclude compilation. The transmission tests
-use a per-unit mismatch; the distribution tests use a current residual
-in amperes. The archived case118 loader used bus voltage magnitudes
-instead of generator setpoints for fixed PV voltages. The current loader
-uses the generator setpoints. The old timings do not describe the corrected
-operating point.
 
 See {doc}`../reference/networks` for solver applicability and
 {doc}`methodology` for the general benchmark contract.

@@ -251,7 +251,7 @@ the worst two-ended current loading. The topology animation renders the
 transmission mesh and all configured distribution feeders.
 
 Use {doc}`../reproducibility/joint-constraints` for the current five-feeder
-validation example, or the smaller {download}`three-feeder configuration <../../conf/trans_distnet/prdl_gradmap_three_feeders.py>`
+validation example, or the smaller {download}`three-feeder configuration <../reproducibility/prdl_gradmap_three_feeders.py>`
 with {doc}`../reproducibility/multiple-feeders`. This model still has no
 transmission-to-feeder voltage feedback, generator reactive limits, dedicated
 shield, or formal feasibility guarantee.
