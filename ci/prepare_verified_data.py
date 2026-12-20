@@ -17,7 +17,7 @@ from sageflex.algorithm_tools.configuration import load_config
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 DIFFERENTIABILITY_TUTORIAL_CONFIG = (
-    REPOSITORY_ROOT / "conf" / "hems" / "differentiability_tutorial.py"
+    REPOSITORY_ROOT / "docs/tutorials/examples/differentiability_tutorial.py"
 )
 CERTIFIED_HEMS_SOURCE = (
     REPOSITORY_ROOT

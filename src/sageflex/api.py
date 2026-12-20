@@ -148,12 +148,12 @@ def load_config(config_path: str | PathLike[str]) -> Any:
 
     Examples
     --------
-    Run from the repository root:
+    From the project in :doc:`/how-to/configure-experiment`:
 
     >>> import sageflex
-    >>> config = sageflex.load_config('conf/hems/ippo_smoke_2node.py')
+    >>> config = sageflex.load_config('conf/ippo.py')
     >>> config.episode_length
-    4
+    96
     """
     from sageflex.algorithm_tools.configuration import load_config as _load_config
 
@@ -411,13 +411,16 @@ def train(
 
     Examples
     --------
-    After data setup, run the one-update CPU smoke configuration:
+    Run the short version of Tutorial 2.01 in an empty directory.
 
     >>> import sageflex
-    >>> config = sageflex.load_config('conf/hems/ippo_smoke_2node.py')
+    >>> from sageflex.algorithms.ippo import IPPO
+    >>> from sageflex.envs import HEMS
+    >>> from sageflex.examples import three_site_dispatch
+    >>> config = three_site_dispatch(HEMS, IPPO, training_updates=2, num_parallel_envs=4)
     >>> training = sageflex.train(config)
     >>> training.completed_updates
-    1
+    2
     """
     from sageflex.algorithm_tools.training import run_training
 
@@ -761,8 +764,9 @@ def sweep(
         and at the working directory for an in-memory specification.
         The base config sets the validation objective in both cases.
     output_directory : str or os.PathLike, optional
-        New output directory. ``None`` creates a timestamped directory under
-        ``sweeps/``. Existing sweep output is not resumed or overwritten.
+        New directory in the base config's project. Relative paths start at
+        the project root. Standalone notebooks use the working directory.
+        The default is a timestamped directory under ``results/runs/``.
     final_evaluation : bool, default True
         After validation selects a candidate, train fresh final fits and
         evaluate them on test data. ``False`` stops after validation selection
@@ -787,7 +791,7 @@ def sweep(
     The maintained tutorial spec requires its verified HEMS data package:
 
     >>> selection = sageflex.sweep(
-    ...     'conf/sweeps/hems/ippo_validation_tutorial.py',
+    ...     'docs/tutorials/examples/ippo_validation_sweep.py',
     ...     final_evaluation=False,
     ... )
     """

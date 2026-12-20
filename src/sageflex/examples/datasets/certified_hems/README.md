@@ -6,7 +6,7 @@ implementation checks and the differentiability tutorial, not as a
 representative training dataset or a runtime allowlist.
 
 It is source material, not a runtime package. Before the tutorial, run
-`sageflex init-data --config conf/hems/differentiability_tutorial.py`, choose
+`sageflex init-data --config docs/tutorials/examples/differentiability_tutorial.py`, choose
 custom data, request one trajectory for each required group, place these exact
 CSV contents into the generated templates under `data/hems_differentiable`,
 and verify that package. This source directory has no runtime certificate and

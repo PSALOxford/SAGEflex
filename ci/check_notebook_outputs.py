@@ -23,7 +23,7 @@ NOTEBOOKS.append(REPOSITORY_ROOT / "demonstration_projects/ev_charging/visualisa
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _TEMPORARY_REPOSITORY_ROOT = re.compile(
-    r"/(?:private/)?tmp/sageflex-[^/\s'\"<>]+/repo"
+    r"/(?:private/)?tmp/[^/\s'\"<>]+/repo(?=/|$)"
 )
 _TEMPORARY_ROOT = re.compile(r"/(?:private/)?tmp/sageflex-[^/\s'\"<>]+")
 _WINDOWS_TEMPORARY_ROOT = re.compile(

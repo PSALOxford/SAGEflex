@@ -13,15 +13,15 @@ relative to your working directory. See the [MAPPO example](tutorials/3_tuning_d
 The runner reads the selection objective from the base config. Use the resolved
 objective in the sweep report, not the unbound specification in the cell.
 
-To save the search in a Python file, define one `SweepSpec` named `sweep`:
+For a file-based search, save the [HEMS example](how-to/configure-experiment.md)
+as `conf/ippo.py` and define a `SweepSpec` named `sweep` in `conf/sweeps/grid.py`.
 
 ```python
-# conf/sweeps/hems/my_ippo_sweep.py
 from sageflex.algorithm_tools.sweeps import Grid, SweepSpec
 
 
 sweep = SweepSpec(
-    base_config_path="../../hems/ippo_validation_tutorial.py",
+    base_config_path="../ippo.py",
     parameters={
         "algorithm.learning_rate": Grid((3e-4, 6e-4)),
     },
@@ -58,11 +58,13 @@ tokens to change that layout. Recreate solver state with `initial_state()`
 for a new layout, while preserving the physical state. Built-in learners
 reset network solver state at each rollout.
 
-Sweep files can import sibling Python modules, just like experiment configs.
-Local module names are isolated between projects; `base_config_path` is resolved
-relative to the sweep file, not the working directory.
-Selection runs and final refits retain the base config's resolved data directory,
-even when `--output` places the generated configs in a different checkout.
+Import local modules from the project root in both configs and sweep files.
+For example, use `from conf.settings import RATE` in `conf/train.py` and in
+`conf/sweeps/grid.py`. Keep the template's `__init__.py` files.
+
+The file path `base_config_path` is relative to the sweep file. Keep the sweep,
+base config, data, child runs and final refits in the same SAGEflex project.
+Each nested project owns its own `data/`, `uv.lock` and `results/runs/`.
 
 The sweep selection rule and feasibility tolerance are derived from the base
 config's algorithm. Soft algorithms maximize validation return. Hard
@@ -105,18 +107,22 @@ The compilation report counts each distinct run only once.
 The separate HEMS example below tunes IPPO. Its full GPU mode compares three
 learning rates across three training seeds, with 1000 updates per run. It then
 refits the selected configuration. `SAGEFLEX_TUTORIAL_MODE=ci` reduces this to
-two candidates and one update to check execution only. Run it with:
+two candidates and one update to check execution only. Run these commands
+from the repository root. The first command prepares and verifies eight days
+of default profiles in `data/hems`. The notebook at
+`docs/how-to/ippo-validation-sweep.ipynb` uses the same profiles.
 
 ```bash
-sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py
+uv run python ci/prepare_verified_data.py docs/tutorials/examples/ippo_validation_tutorial.py
+uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py
 ```
 
-The final line prints the sweep directory. Supply an explicit path when the
-directory needs a stable name:
+The final line prints the sweep directory. To choose a name under
+`results/runs/`, run
 
 ```bash
-sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
-  --output results/runs/ippo-validation-tutorial
+uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py \
+  --name ippo-validation-tutorial
 ```
 
 Use a new output directory for each sweep. A sweep does not repair or resume
@@ -164,8 +170,8 @@ are never reported as the final test result. To stop after locking validation
 selection, without final fitting or test access, use:
 
 ```bash
-sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
-  --output results/runs/ippo-validation-selection-only \
+sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py \
+  --name ippo-validation-selection-only \
   --no-final-evaluation
 ```
 

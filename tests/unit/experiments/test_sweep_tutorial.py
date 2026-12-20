@@ -10,8 +10,8 @@ from sageflex.algorithm_tools.sweeps import Grid, SweepSpec, load_sweep_spec
 
 
 ROOT = Path(__file__).resolve().parents[3]
-BASE_CONFIG = ROOT / "conf" / "hems" / "ippo_validation_tutorial.py"
-SWEEP_CONFIG = ROOT / "conf" / "sweeps" / "hems" / "ippo_validation_tutorial.py"
+BASE_CONFIG = ROOT / "docs/tutorials/examples/ippo_validation_tutorial.py"
+SWEEP_CONFIG = ROOT / "docs/tutorials/examples/ippo_validation_sweep.py"
 NOTEBOOK = ROOT / "docs" / "how-to" / "ippo-validation-sweep.ipynb"
 
 

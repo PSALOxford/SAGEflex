@@ -10,7 +10,7 @@ learning_rates = (3e-4, 1e-3) if is_ci else (3e-5, 3e-4, 3e-3)
 training_seeds = (3,) if is_ci else (3, 7, 11)
 
 sweep = SweepSpec(
-    base_config_path="../../hems/ippo_validation_tutorial.py",
+    base_config_path="ippo_validation_tutorial.py",
     parameters={
         "algorithm.learning_rate": Grid(learning_rates),
     },
