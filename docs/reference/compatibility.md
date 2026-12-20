@@ -41,12 +41,11 @@ results rather than requiring bitwise equality with an older report.
 
 ## Current interfaces
 
-Config-local classes now use `<sageflex_config>:ClassName` rather than
-`cfg:ClassName` in captured identities; an imported sibling `cfg.py` keeps
-its normal module name. Existing exact-source run checks still apply: use
-the recorded SAGEflex revision for older runs, rather than rewriting their
-artifact identities. Operational resume overrides do not relax these checks;
-see {doc}`checkpoints`.
+Classes defined in the config use `<sageflex_config>:ClassName` in captured
+identities. Imported classes retain their module names, such as
+`envs.charging_env:ChargingEnv`. Use the recorded SAGEflex revision for
+older runs. Operational resume overrides keep the same source checks.
+See {doc}`checkpoints`.
 
 The CLI workflow, top-level Python
 functions, environment reset/step protocol, verified data contract, stable

@@ -21,7 +21,7 @@ from typing import Any, Literal, TypeAlias, cast
 import numpy as np
 
 from sageflex.data.profile_manifest import resolve_config_data_path
-from sageflex.project import project_root, source_root
+from sageflex.project import owning_project, project_root, source_root
 from sageflex.algorithm_tools.configuration import ProjectImports
 from .artifacts import (
     RunBundle,
@@ -441,6 +441,8 @@ def load_sweep_spec(path: str | Path | SweepSpec) -> SweepSpec:
         )
     base = Path(sweep.base_config_path)
     base = (base_directory / base).resolve()
+    if not isinstance(path, SweepSpec) and owning_project(base_directory) != owning_project(base.parent):
+        raise ValueError("The sweep and its base configuration must belong to the same project.")
     from sageflex.algorithm_tools.configuration import load_config
 
     base_config = load_config(str(base))
@@ -461,19 +463,18 @@ def run_sweep_file(
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
         source = spec.base_config_path if isinstance(spec_path, SweepSpec) else spec_path
         output_directory = project_root(source) / "results/runs" / f"{timestamp}_{Path(source).stem}_sweep"
-    selection = run_sweep(output_directory, spec, final_evaluation=final_evaluation)
-    print(
-        f"Sweep completed | candidate={selection.candidate_id} | validation={selection.aggregate_validation_value:.6g}"
-    )
-    print(f"Sweep bundle: {output_directory}")
-    return selection
+    return run_sweep(output_directory, spec, final_evaluation=final_evaluation)
 
 
 def run_sweep(
     output_directory: str | Path, spec: SweepSpec, *, final_evaluation: bool = True
 ) -> SweepSelection:
     """Train candidates, select on validation, then optionally fit and test."""
-    output = Path(output_directory).resolve()
+    project = owning_project(Path(spec.base_config_path).resolve().parent)
+    output = ((project or Path.cwd()) / output_directory).resolve()
+    # Child configs use their location to resolve the dataset and lockfile.
+    if owning_project(output) != project:
+        raise ValueError("The base configuration and sweep output must belong to the same project.")
     output.mkdir(parents=True)
     identity = {
         "format_version": SWEEP_FORMAT_VERSION,
@@ -517,7 +518,13 @@ def run_sweep(
         selection["final_status"] = "completed"
         write_json_document(output / "selection.json", selection)
     _write_compilation_report(output)
-    return _selection_from_document(selection)
+    selected_candidate = _selection_from_document(selection)
+    print(
+        f"Sweep completed | candidate={selected_candidate.candidate_id} | "
+        f"validation={selected_candidate.aggregate_validation_value:.6g}"
+    )
+    print(f"Sweep bundle: {output}")
+    return selected_candidate
 
 
 def _train_candidates(output, spec, candidates, sweep_id):

@@ -34,12 +34,20 @@ def _is_project(directory: Path) -> bool:
         return "sageflex" in tomllib.load(stream).get("tool", {})
 
 
-def project_root(config_path: str | Path | None = None) -> Path:
-    """Resolve the nearest SAGEflex project. Plain configs can also use a Python project."""
-    start = Path.cwd() if config_path is None else Path(config_path).expanduser().resolve().parent
+def owning_project(start: Path) -> Path | None:
+    """Find the closest explicit SAGEflex project containing a directory."""
     for directory in (start, *start.parents):
         if _is_project(directory):
             return directory
+    return None
+
+
+def project_root(config_path: str | Path | None = None) -> Path:
+    """Resolve the nearest SAGEflex project. Plain configs can also use a Python project."""
+    start = Path.cwd() if config_path is None else Path(config_path).expanduser().resolve().parent
+    project = owning_project(start)
+    if project is not None:
+        return project
     for directory in (start, *start.parents):
         if (directory / "pyproject.toml").is_file():
             return directory
@@ -49,12 +57,12 @@ def project_root(config_path: str | Path | None = None) -> Path:
 
 
 def source_root(config_path: Path) -> Path:
-    """Use saved sources, project imports, or a standalone config's own directory."""
+    """Use one import root for live configs, standalone files and saved runs."""
     snapshot = config_path.parent / "local_source"
     if snapshot.is_dir():
         return snapshot
     root = project_root(config_path)
-    if config_path.is_relative_to(root) and _is_project(root):
+    if config_path.is_relative_to(root) and (root / "pyproject.toml").is_file():
         return root
     return config_path.parent
 
@@ -93,16 +101,20 @@ def copy_demo(source: Path, destination: Path) -> None:
 
 
 def copy_paper_inputs(archive: Path, name: str, destination: Path) -> None:
-    """Copy the flat profile package belonging to one paper experiment."""
+    """Keep the profile paths listed in the dataset's verification record."""
     dataset = PAPER_DATASETS[name]
-    prefix = f"{name}/data/{dataset}"
-    folder = destination / "data" / dataset
+    prefix = f"{name}/data/{dataset}/"
+    folder = (destination / "data" / dataset).resolve()
     with ZipFile(archive) as bundle:
-        for member in bundle.namelist():
-            if Path(member).parent.as_posix() == prefix:
-                folder.mkdir(parents=True, exist_ok=True)
-                with bundle.open(member) as source, (folder / Path(member).name).open("wb") as output:
-                    shutil.copyfileobj(source, output)
+        for member in bundle.infolist():
+            if member.is_dir() or not member.filename.startswith(prefix):
+                continue
+            target = (folder / member.filename.removeprefix(prefix)).resolve()
+            if not target.is_relative_to(folder):
+                raise ValueError(f"Archive path outside {dataset}: {member.filename}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with bundle.open(member) as source, target.open("wb") as output:
+                shutil.copyfileobj(source, output)
 
 
 def _release_demo(name: str, root: Path, directory: Path | None) -> None:

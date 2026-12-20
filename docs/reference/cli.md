@@ -39,6 +39,11 @@ outputs. Put experiment settings in `conf/` and sweep specifications in
 `envs/` and `networks/` with their `__init__.py` files. Entry points live in
 `scripts/` and plotting notebooks in `visualisation/`.
 
+Use the same Python imports throughout the project. For example, import
+`envs/charging_env.py` with `from envs.charging_env import ChargingEnv`.
+SAGEflex adds the project root to the import path when it loads a config
+or sweep. A saved run uses its copy of the same package layout in `local_source/`.
+
 New training and sweep records go to `results/runs/`. Use `results/figures/`
 and `results/tables/` for exports and `results/anchor/` for reference results.
 
@@ -102,11 +107,13 @@ panels, not system totals. Groups above eight traces use population summaries.
 ## Sweep and tracking
 
 ```text
-sageflex sweep SPEC [--output SWEEP_DIR] [--no-final-evaluation]
+sageflex sweep SPEC [--name NAME] [--no-final-evaluation]
 ```
 
-`SPEC` defines one `SweepSpec` named `sweep`. Use a new output directory for
-each sweep; interrupted sweeps are not resumed. Test evaluation happens only after validation selection unless
+`SPEC` defines one `SweepSpec` named `sweep`. Use `--name experiment_1` to write
+`results/runs/experiment_1/` in the project that owns the sweep. The name
+must be a single directory name. Omit it to generate a timestamped name.
+Each sweep needs a new directory. Test evaluation happens only after validation selection unless
 `--no-final-evaluation` is supplied. W&B is an optional mirror. Use W&B's own
 tools to upload offline files; local artifacts remain authoritative.
 

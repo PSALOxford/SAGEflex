@@ -5,8 +5,16 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 import json
+from pathlib import PureWindowsPath
 import sys
 from typing import Any
+
+
+def _sweep_name(name: str) -> str:
+    """Accept one directory name on both Windows and POSIX."""
+    if not name or name == ".." or PureWindowsPath(name).name != name:
+        raise argparse.ArgumentTypeError("Use one experiment name without a path.")
+    return name
 
 
 def _resume_option(argument: str) -> tuple[str, Any]:
@@ -165,9 +173,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Python file defining one SweepSpec named 'sweep'.",
     )
     sweep_parser.add_argument(
-        "--output",
-        default=None,
-        help="New directory for the sweep output.",
+        "--name",
+        type=_sweep_name,
+        help="Save this sweep in results/runs/NAME within the project.",
     )
     sweep_parser.add_argument(
         "--no-final-evaluation",
@@ -259,10 +267,11 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     if args.command == "sweep":
         from sageflex.algorithm_tools.sweeps import run_sweep_file
+        from sageflex.project import project_root
 
         run_sweep_file(
             args.spec,
-            output_directory=args.output,
+            output_directory=project_root(args.spec) / "results/runs" / args.name if args.name else None,
             final_evaluation=not args.no_final_evaluation,
         )
         return

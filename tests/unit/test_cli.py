@@ -69,6 +69,7 @@ def test_init_creates_independent_demo_outside_the_checkout(tmp_path, monkeypatc
 
 
 def test_nested_project_resolves_its_own_config_modules_and_data(tmp_path, monkeypatch):
+    from sageflex.algorithm_tools.provenance import capture_source_provenance
     from sageflex.data.profile_manifest import resolve_config_data_path
 
     parent = tmp_path / "study"
@@ -77,7 +78,9 @@ def test_nested_project_resolves_its_own_config_modules_and_data(tmp_path, monke
     cli.main(["init", str(nested)])
     monkeypatch.chdir(parent)
     for root, profile in ((parent, "outer"), (nested, "inner")):
-        (root / "conf/settings.py").write_text(f"PROFILE = {profile!r}\n", encoding="utf-8")
+        (root / "envs/settings.py").write_text(f"PROFILE = {profile!r}\n", encoding="utf-8")
+        (root / "conf/envs.py").write_text("# Must not shadow the project's envs package.\n")
+        (root / "conf/settings.py").write_text("from envs.settings import PROFILE\n")
         (root / "conf/train.py").write_text(
             "from conf.settings import PROFILE\n"
             "from sageflex.algorithms.ippo import IPPO\n"
@@ -91,6 +94,17 @@ def test_nested_project_resolves_its_own_config_modules_and_data(tmp_path, monke
         assert config.data_path == profile
         assert resolve_config_data_path(config.data_path, config_path=path) == root / "data" / profile
         assert not (root / "tutorials").exists()
+
+        _, _, sources = capture_source_provenance(root, {}, config_path=path)
+        saved = root / "results/runs/saved"
+        for name, content in sources.items():
+            target = saved / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        (saved / "config.py").write_bytes(path.read_bytes())
+        (root / "envs/settings.py").write_text("PROFILE = 'changed'\n")
+        replay = sageflex.load_config(saved / "config.py")
+        assert replay.data_path == profile
 
 
 def test_init_preserves_existing_project_files(tmp_path):
@@ -228,7 +242,9 @@ def test_plot_dispatch_command_forwards_public_options(monkeypatch):
     ]
 
 
-def test_sweep_command_calls_the_standard_experiment_adapter(monkeypatch):
+def test_sweep_command_calls_the_standard_experiment_adapter(monkeypatch, tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[tool.sageflex]\n")
+    spec = tmp_path / "conf/sweep.py"
     calls = []
     monkeypatch.setitem(
         sys.modules,
@@ -242,22 +258,25 @@ def test_sweep_command_calls_the_standard_experiment_adapter(monkeypatch):
     cli.main(
         [
             "sweep",
-            "conf/sweep.py",
-            "--output",
-            "sweeps/example",
+            str(spec),
+            "--name",
+            "example",
             "--no-final-evaluation",
         ]
     )
 
     assert calls == [
         (
-            "conf/sweep.py",
+            str(spec),
             {
-                "output_directory": "sweeps/example",
+                "output_directory": tmp_path / "results/runs/example",
                 "final_evaluation": False,
             },
         )
     ]
+    with pytest.raises(SystemExit) as error:
+        cli.main(["sweep", str(spec), "--name", "../other"])
+    assert error.value.code == 2
 
 
 def test_public_python_entrypoints_are_lazy(monkeypatch):
