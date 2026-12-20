@@ -133,7 +133,7 @@ def experiment(environment, constrained=True, *, algorithm=GRADMAP):
         test_fraction=0.25,
         evaluation_batch_size=3,
         tracking_mode="disabled",
-        runs_directory="benchmarks/environment_coupling/records",
+        runs_directory="results/runs",
         run_name=f"{environment}_{'limited' if constrained else 'ignored'}",
         profile_assignments=dict(assignment=assignment, assignment_seed=42),
         agent_configs=agents,
@@ -153,10 +153,10 @@ def experiment(environment, constrained=True, *, algorithm=GRADMAP):
     return settings
 
 
-def prepare(destination=Path("data/coupling_illustration")):
+def prepare(destination=Path("data/coupling_illustration"), *, print_fn=print):
     # Days share a daily template. Held-out days are not a generalization test.
     answers = iter(("24", "60", "12", "yes", "yes", "1,2", "no", "1,2", "no", "1"))
-    sageflex.init_data(destination, input_fn=lambda prompt: next(answers))
+    sageflex.init_data(destination, input_fn=lambda prompt: next(answers), print_fn=print_fn)
     manifest = json.loads((destination / "manifest.json").read_text())
     hour = np.tile(np.arange(24), 12)
     day_scale = np.repeat(
@@ -187,4 +187,4 @@ def prepare(destination=Path("data/coupling_illustration")):
             }
         )
         pd.DataFrame(columns).to_csv(destination / group["file"], index=False)
-    sageflex.verify_data(destination)
+    sageflex.verify_data(destination, print_fn=print_fn)

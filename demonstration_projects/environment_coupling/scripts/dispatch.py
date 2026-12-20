@@ -15,7 +15,7 @@ import sageflex
 from sageflex.algorithm_tools.artifacts import RunBundle
 from sageflex.evaluation.rollouts import iter_policy_records, scan_policy_episode
 from sageflex.evaluation.runs import open_evaluation_runtime, load_selected_policy
-from benchmarks.environment_coupling.learning import (
+from scripts.learning import (
     ENVIRONMENTS,
     TITLES,
     BATTERIES,
@@ -405,7 +405,7 @@ def target_headroom(environment, traces):
 @plt.rc_context()
 def plot_dispatch(output, *, save_figure=True):
     """Compare both policies on the first test day and return the single-column figure."""
-    from benchmarks.paper_style import STYLE, place_panel, save_column
+    from visualisation.paper_style import STYLE, place_panel, save_column
 
     plt.rcParams.update(STYLE)
     plt.rcParams.update({

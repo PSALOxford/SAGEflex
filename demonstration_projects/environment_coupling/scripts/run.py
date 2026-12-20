@@ -1,23 +1,23 @@
-"""Run the three matched environments defined in conf/tutorials/figure4.py."""
+"""Run the three matched environments defined in conf/figure4.py."""
 
 import argparse
 import json
 from pathlib import Path
 import sys
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from conf.tutorials.figure4 import experiment, prepare
+from conf.figure4 import experiment, prepare
 
 
 def main():
-    from benchmarks.environment_coupling.learning import (
+    from scripts.learning import (
         train_experiments,
         plot_learning,
     )
-    from benchmarks.environment_coupling.dispatch import (
+    from scripts.dispatch import (
         evaluate,
         export_measurements,
         plot_dispatch,
@@ -34,8 +34,10 @@ def main():
         "--stage", choices=("all", "screen", "train", "evaluate", "plot"), default="all"
     )
     args = parser.parse_args()
+    if args.output is not None:
+        args.output = (ROOT / args.output).resolve()
     if args.prepare_data:
-        prepare()
+        prepare(ROOT / "data/coupling_illustration")
     args.output.mkdir(parents=True, exist_ok=True)
     if args.stage in ("all", "screen"):
         for environment in ("distribution", "coupled"):
@@ -43,7 +45,7 @@ def main():
                 continue
             config_path = args.output / f"{environment}_screen.py"
             config_path.write_text(
-                "from benchmarks.environment_coupling.run import experiment\n"
+                "from conf.figure4 import experiment\n"
                 f"config = experiment({environment!r})\n"
             )
             screen(config_path, args.output / "screen" / environment)

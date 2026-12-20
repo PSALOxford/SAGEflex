@@ -27,7 +27,7 @@ def save(figure, output, name):
 
 
 def plot_learning(output):
-    from benchmarks.paper_style import STYLE
+    from visualisation.paper_style import STYLE
 
     plt.rcParams.update(STYLE)
     summary = json.loads((output / "measurements.json").read_text())
@@ -83,7 +83,7 @@ def plot_learning(output):
 def train_experiments(output, environments=ENVIRONMENTS):
     """Train both penalty settings with identical episode keys and budgets."""
     import sageflex
-    from benchmarks.environment_coupling.run import experiment
+    from conf.figure4 import experiment
 
     output.mkdir(parents=True, exist_ok=True)
     for environment in environments:
@@ -92,7 +92,7 @@ def train_experiments(output, environments=ENVIRONMENTS):
             name = settings["run_name"]
             config_path = output / f"{name}.py"
             config_path.write_text(
-                "from benchmarks.environment_coupling.run import experiment\n"
+                "from conf.figure4 import experiment\n"
                 f"config = experiment({environment!r}, constrained={constrained!r})\n"
                 f"config['runs_directory'] = {str((output / 'runs').resolve())!r}\n"
             )
