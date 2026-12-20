@@ -210,7 +210,8 @@ verification diagnostics, see
 
 ## Offline cache tools
 
-These host-side functions are provisional. They use a loaded configuration and
+This example uses the [HEMS project configuration](../how-to/configure-experiment.md)
+and [verified profiles](../how-to/manage-data.md). These host-side functions are provisional. They use a loaded configuration and
 its explicit device/network profile requirements; no environment or learner is
 constructed.
 
@@ -220,7 +221,7 @@ from sageflex.data.profile_cache import (
     prepare_profile_cache, export_profile_cache, install_profile_cache,
 )
 
-config = sageflex.load_config("conf/hems/ippo.py")
+config = sageflex.load_config("conf/ippo.py")
 cache = prepare_profile_cache(config)
 bundle = export_profile_cache(config, "profile-cache-export")
 # On another host with the identical verified dataset and configuration:

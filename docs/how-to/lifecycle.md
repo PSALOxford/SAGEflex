@@ -2,8 +2,11 @@
 
 ## Train
 
+Start in your project directory with the [HEMS configuration](configure-experiment.md)
+and [verified profiles](manage-data.md).
+
 ```shell
-uv run sageflex train conf/hems/ippo.py
+uv run sageflex train conf/ippo.py
 ```
 
 Keep the printed `Run bundle:` directory. It is the experiment result; a
@@ -12,7 +15,7 @@ checkpoint filename by itself is not.
 ## Resume an interrupted run
 
 ```shell
-uv run sageflex train conf/hems/ippo.py --resume results/runs/<run-id>
+uv run sageflex train conf/ippo.py --resume results/runs/<run-id>
 ```
 
 Resume requires the recorded config, source, dataset, shape, normalization, and

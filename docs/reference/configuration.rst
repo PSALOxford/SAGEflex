@@ -3,8 +3,8 @@ Configuration reference
 
 A config is executable Python containing one variable named ``config``. The
 loader validates it and returns the algorithm-specific frozen dataclass. Start
-from a maintained file under ``conf/<environment>/``; those files are the
-canonical complete examples.
+with :doc:`../how-to/configure-experiment` for a project configuration or
+:doc:`../quickstart` for a runnable Python example.
 
 Shared fields
 -------------

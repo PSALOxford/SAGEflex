@@ -14,14 +14,14 @@ validation episodes to choose a policy and reserve the test set for
 
 ## Start one run
 
-Training never creates or guesses profile data. Initialize and verify the
-package named by the config, then train:
+In a research project, save the [HEMS example](how-to/configure-experiment.md)
+as `conf/ippo.py`. Initialize and verify its profiles before training.
 
 ```shell
-uv run sageflex init-data --config conf/hems/ippo_smoke_2node.py
+uv run sageflex init-data --config conf/ippo.py
 uv run sageflex verify-data data/hems \
-  --config conf/hems/ippo_smoke_2node.py
-uv run sageflex train conf/hems/ippo_smoke_2node.py
+  --config conf/ippo.py
+uv run sageflex train conf/ippo.py
 ```
 
 The last line prints `Run bundle: results/runs/<run>`. Keep that directory: it is the
@@ -33,11 +33,8 @@ Python invokes the same workflow after data setup:
 ```python
 import sageflex
 
-config = sageflex.load_config("conf/hems/ippo_smoke_2node.py")
-training = sageflex.train(
-    config,
-    config_path="conf/hems/ippo_smoke_2node.py",
-)
+config = sageflex.load_config("conf/ippo.py")
+training = sageflex.train(config)
 print(training.run_directory)
 ```
 
@@ -154,14 +151,10 @@ All built-in learners and the MADDPG example use this path. QMIX and MADDPG
 retain a replicated global replay buffer; this is not a replay-memory saving.
 Validation and saved-run evaluation retain their existing execution path.
 
-The checkout example
-{download}`prdl_gradmap_ieee13_multigpu.py <../conf/distnet/prdl_gradmap_ieee13_multigpu.py>`
-imports the adjacent
-{download}`prdl_gradmap_ieee13.py <../conf/distnet/prdl_gradmap_ieee13.py>`;
-keep both files together if copying them outside the checkout. It uses
-`native_lu` for both distribution power flow and its implicit derivative.
-Choose a JAX installation for your hardware, then prepare data and train
-as for a single device. No cuDSS package is needed.
+To try this layout with a distribution network, start with the
+[IEEE13 GradMAP tutorial](tutorials/2_08_training_distnet_gradmap.ipynb).
+Set `training_device_ids` in the experiment configuration before training.
+The default JAX-native power flow solver supports this layout.
 
 Use matching GPUs. Each must have room for the full network and all
 policy parameters. The [fleet study](reproducibility/index.md#fleet-control)
@@ -202,7 +195,7 @@ opens it only after `selection.json` names the policy.
 ## Resume the same run
 
 ```shell
-uv run sageflex train conf/hems/ippo_smoke_2node.py \
+uv run sageflex train conf/ippo.py \
   --resume results/runs/<run>
 ```
 

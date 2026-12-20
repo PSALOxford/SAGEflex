@@ -1,12 +1,14 @@
 # Configure an experiment
 
-Start by copying the commented reference config for the intended environment:
+For a runnable example in Python, choose a training notebook for
+[HEMS](../tutorials/2_01_training_hems_ippo.ipynb),
+[DistNetEnv](../tutorials/2_05_training_distnet_ippo.ipynb) or
+[TransDistNetEnv](../tutorials/2_10_training_transdistnet_ippo.ipynb).
 
-| Environment | Reference config |
-| --- | --- |
-| HEMS | `conf/hems/ippo.py` |
-| Distribution | `conf/distnet/ippo_ieee13_d5.py` |
-| Transmission--distribution | `conf/trans_distnet/prdl_mappo.py` |
+To edit a complete configuration, create a [research project](../reference/cli.md#research-projects)
+and save {download}`the discrete HEMS example <../../tests/configs/hems/ippo.py>`
+as `conf/ippo.py` inside it. Run the following commands from that project.
+This example uses five discrete actions per device and 15-minute time steps.
 
 Keep the config as a module-level Python dictionary named `config`.
 Import the environment class and assign it to `environment`.
@@ -37,7 +39,7 @@ Validate the file without starting training:
 
 ```shell
 uv run python -c \
-  "import sageflex; print(sageflex.load_config('conf/hems/ippo.py'))"
+  "import sageflex; print(sageflex.load_config('conf/ippo.py'))"
 ```
 
 If a layout or profile requirement changed, rerun `init-data` into a new data
@@ -50,5 +52,5 @@ same label share one parameter set if their observation, action, and network
 signatures are compatible. Agents without a label remain independent. Execution
 batching and parameter sharing are different choices.
 
-See {doc}`../reference/configuration` for field definitions and `conf/README.md`
-in the repository for maintained config names.
+See {doc}`../reference/configuration` for field definitions and
+{doc}`../tutorials/4_customisation` for a complete project.

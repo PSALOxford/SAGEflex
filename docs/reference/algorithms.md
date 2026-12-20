@@ -21,8 +21,8 @@ from sageflex.algorithms.ippo import IPPO
 config = dict(algorithm=IPPO)
 ```
 
-This fragment selects the algorithm; use a maintained `conf/` file for a
-complete experiment configuration.
+This fragment selects the algorithm. For a complete example, see
+{doc}`../how-to/configure-experiment`.
 
 | Module | Fixed penalties | Primal-dual |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ complete experiment configuration.
 | `sageflex.algorithms.gradmap` | `GRADMAP` | `PRDL_GRADMAP` |
 
 Project-local algorithms follow the same convention, for example
-`from maddpg import MADDPG`. The object type and extension contract remain
+`from algorithms.maddpg import MADDPG`. The object type and extension contract remain
 `AlgorithmDefinition`; see {doc}`../custom-algorithm`.
 
 | Name | Actions | Learning signal | Constraint method |
@@ -387,12 +387,8 @@ allowlists or formal guarantees over every operating point. See
 {doc}`../architecture/certifications/distnet-implicit-action-v1`.
 
 Configuration defaults and field documentation are generated in
-{doc}`configuration`. The maintained comparison configs select the
-primal-dual identities used by the reference implementation:
-
-- `conf/distnet/prdl_gradmap_ieee13.py`;
-- `conf/distnet/prdl_gradma_ieee13.py`;
-- `conf/distnet/prdl_ippo_ieee13.py`.
+{doc}`configuration`. For primal-dual training on a distribution network,
+select `PRDL_GRADMAP`, `PRDL_GRADMA` or `PRDL_IPPO` as the algorithm.
 
 ## Run and extend
 

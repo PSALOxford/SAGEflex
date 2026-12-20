@@ -7,13 +7,13 @@ distribution feeders, and transmission cases.
 
 ## Create a data package
 
-Load the config for your experiment. For example, `conf/hems/ippo.py` sets
+The [HEMS project example](configure-experiment.md) in `conf/ippo.py` sets
 the package directory to `data/hems`. In Python, use:
 
 ```python
 import sageflex
 
-config = sageflex.load_config("conf/hems/ippo.py")
+config = sageflex.load_config("conf/ippo.py")
 profiles = sageflex.init_data(config=config)
 # Fill any custom CSV templates before verification.
 report = sageflex.verify_data(profiles, config=config)
@@ -22,7 +22,7 @@ report = sageflex.verify_data(profiles, config=config)
 For the same setup in the shell, run:
 
 ```console
-sageflex init-data --config conf/hems/ippo.py
+sageflex init-data --config conf/ippo.py
 ```
 
 The command resolves top-level `data_path` below project `data/` and shows
@@ -30,7 +30,7 @@ the resulting absolute package location before asking about the timeline. You
 do not type or pass a second, potentially inconsistent path.
 
 You may run `sageflex init-data` without a config when authoring a reusable
-pool before any experiment exists. It then asks for a subpath below repository
+pool before any experiment exists. It then asks for a subpath below project
 `data/` (for example, `oxford-homes`), but
 every later experiment config must still point to that initialized and verified
 directory explicitly.
@@ -277,7 +277,7 @@ then inherit the limitations of every default group.
 After filling the templates, run:
 
 ```console
-sageflex verify-data data/hems --config conf/hems/ippo.py
+sageflex verify-data data/hems --config conf/ippo.py
 ```
 
 On success, SAGEflex writes `verification.json`. The certificate is bound to
