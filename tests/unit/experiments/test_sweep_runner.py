@@ -384,7 +384,7 @@ def test_official_two_seed_sweep_normalizes_only_the_training_seed(
     sweep = tmp_path / "sweep"
     base_config = _write_preflight_config(
         tmp_path / "base-checkout",
-        ROOT / "src" / "sageflex" / "data" / "envs" / "example_device_data",
+        ROOT / "src" / "sageflex" / "examples" / "datasets" / "example_device",
     )
     spec = SweepSpec(
         base_config_path=str(base_config),
@@ -516,7 +516,7 @@ def _write_locked_final_fixture(
     *,
     helper_module: str | None = None,
 ) -> SimpleNamespace:
-    dataset = ROOT / "src" / "sageflex" / "data" / "envs" / "example_device_data"
+    dataset = ROOT / "src" / "sageflex" / "examples" / "datasets" / "example_device"
     base_config = _write_preflight_config(tmp_path, dataset)
     if helper_module is not None:
         with base_config.open("a", encoding="utf-8") as stream:
@@ -672,7 +672,7 @@ def test_final_adapter_opens_test_only_after_locked_selection(
     run = tmp_path / "selection-run"
     base_config = _write_preflight_config(
         tmp_path / "base-checkout",
-        ROOT / "src" / "sageflex" / "data" / "envs" / "example_device_data",
+        ROOT / "src" / "sageflex" / "examples" / "datasets" / "example_device",
     )
     sweep.mkdir()
     run.mkdir()

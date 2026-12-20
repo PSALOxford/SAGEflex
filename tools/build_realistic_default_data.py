@@ -18,9 +18,9 @@ DEFAULT_OUTPUT_ROOT = (
     REPOSITORY_ROOT
     / "src"
     / "sageflex"
-    / "data"
-    / "envs"
-    / "realistic_default_data"
+    / "examples"
+    / "datasets"
+    / "realistic_default"
 )
 TARGET_INTERVAL_SECONDS = 15 * 60
 SOURCE_DAYS = 365

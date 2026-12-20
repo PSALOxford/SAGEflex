@@ -23,9 +23,9 @@ CERTIFIED_HEMS_SOURCE = (
     REPOSITORY_ROOT
     / "src"
     / "sageflex"
-    / "data"
-    / "envs"
-    / "certified_hems_data"
+    / "examples"
+    / "datasets"
+    / "certified_hems"
 )
 CERTIFIED_HEMS_FILES = (
     "agent.csv",

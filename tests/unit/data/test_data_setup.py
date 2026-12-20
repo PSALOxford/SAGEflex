@@ -166,7 +166,7 @@ def test_init_verify_and_stale_certificate_boundary(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="changed after verification"):
         require_verified_data(destination, requirements)
 
-    bundled_source = ROOT / "src/sageflex/data/envs/realistic_default_data"
+    bundled_source = ROOT / "src/sageflex/examples/datasets/realistic_default"
     with pytest.raises(FileNotFoundError, match="missing data-plan.json"):
         require_verified_data(bundled_source, requirements)
 
