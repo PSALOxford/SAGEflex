@@ -47,6 +47,5 @@ four sample homes' converted demand and solar peak powers.
 ## Three-site training examples
 
 The [training notebooks](../docs/tutorials/index.md) use
-`sageflex.examples.three_site_dispatch`. To edit files instead, initialise
-the [three-site project](../demonstration_projects/three_site_dispatch/README.md).
-Both use the settings in `src/sageflex/examples/three_sites.py`.
+`sageflex.examples.three_site_dispatch` to prepare their configurations
+and profiles. See [the three-site settings](../src/sageflex/examples/three_sites.py).

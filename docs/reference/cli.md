@@ -14,10 +14,9 @@ sageflex init paper --demos
 
 Choose a new or empty directory. The first command creates a blank research
 project. Use `--demo` to start with a specific example, or `--demos` to put
-all eight projects in separate directories under the destination.
-For example, `sageflex init dispatch --demo three_site_dispatch` prepares
-the same sites and verified profiles as the [training notebooks](../tutorials/index.md).
-Run a single notebook directly with the installed library.
+all available projects in separate directories under the destination.
+The [training notebooks](../tutorials/index.md) run directly with the
+installed library and prepare their own three-site profiles.
 
 From a checkout, `sageflex init` uses the local demonstration sources.
 Place `sageflex-inputs-1.0.0.zip` in your working directory to include the

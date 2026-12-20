@@ -39,9 +39,8 @@ for the selected grid limit. In HEMS, look at the shared import and export
 limit. In DistNetEnv, compare upstream and downstream voltages. In
 TransDistNetEnv, follow the line current as power flows between networks.
 
-The [three-site example](../reference/cli.md#research-projects) uses
-the same site definitions and sampling budget as the training notebooks.
-These short series illustrate a daily pattern across twelve synthetic days.
+The training notebooks use `sageflex.examples.three_site_dispatch` to
+prepare three sites and twelve synthetic days of demand, solar and price profiles.
 For a smaller run, use the [CPU quickstart](../quickstart.md).
 
 [Compare three MAPPO policies on the same distribution network](2_09_training_distnet_mappo_heterogeneous.ipynb). First, give each site one battery. Then split the battery at site C into two smaller batteries. Keep the total power and capacity fixed. Finally, let sites A and B share weights. Check which agents can run together and which ones use the same parameters.

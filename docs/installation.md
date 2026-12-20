@@ -398,8 +398,8 @@ sageflex init my-ev-study --demo ev_charging
 When using uv from the checkout, prefix these commands with `uv run --no-sync`.
 If you installed a wheel before the demo archives were published, set
 `SAGEFLEX_RESOURCES` to the local archive directory to use `--demo` or `--demos`.
-See the [CLI reference](reference/cli.md#research-projects) for all eight
-independent projects and the offline archives.
+See the [CLI reference](reference/cli.md#research-projects) for details on
+the demonstration projects and offline archives.
 
 ## Next steps
 
