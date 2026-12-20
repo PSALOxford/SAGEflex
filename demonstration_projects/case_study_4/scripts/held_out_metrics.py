@@ -70,23 +70,16 @@ def evaluate_run(run, output, days=(8, 17, 25)):
     output.mkdir(parents=True, exist_ok=True)
     bundle = RunBundle.open(run)
     scores, failures, arrays = {}, {}, {}
-    config = sageflex.load_config(bundle.path / "config.py")
-    parameters = config.environment_options["environment_parameters"]
+    replay_config = sageflex.load_config(bundle.path / "config.py")
     # The published held-out replay uses native LU, with unchanged physics.
-    replay_config = replace(
-        config,
-        environment_options={
-            **config.environment_options,
-            "environment_parameters": replace(
-                parameters, distribution_linear_solver="native_lu"
-            ),
-        },
+    options = replay_config.environment_options
+    options["environment_parameters"] = replace(
+        options["environment_parameters"], distribution_linear_solver="native_lu"
     )
     dataset = json.loads((bundle.path / "dataset.json").read_text())["dataset"]
     with sageflex.build_experiment(
         replay_config,
         purpose="evaluation",
-        config_path=bundle.path / "config.py",
         data_path=dataset["local_path"],
         saved_split_episode_ids=dataset["split_episode_ids"],
     ) as runtime:

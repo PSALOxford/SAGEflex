@@ -65,8 +65,8 @@ training budget. Keep generated configurations and measurements inside
 this project under `results/runs/` so the saved run captures imports from
 `conf/` and uses the local `data/` package.
 
-To resume CS4 training, use the same output directory and configuration,
-with `--stage train --resume <saved-run>` (and the same `--config`, if supplied).
+To resume CS4 training, use the same output directory with
+`--stage train --resume <saved-run>`. The run supplies its saved settings.
 This calls SAGEflex's
 existing checkpoint resume path; it does not change the training budget or
 repair incompatible inputs. The run must be unfinished; a completed run has

@@ -1,5 +1,6 @@
 """Matched policy replay, counterfactual power flows and dispatch figure."""
 
+from contextlib import ExitStack
 from dataclasses import asdict
 from functools import partial
 import hashlib
@@ -107,14 +108,16 @@ def evaluate(run_directory, output, split="test"):
             json.dumps(asdict(evaluation), indent=2) + "\n"
         )
     bundle = RunBundle.open(run_directory)
-    context = (
-        sageflex.build_experiment(
-            sageflex.load_config(bundle.path / "config.py"), purpose="training"
-        )
-        if split == "validation"
-        else open_evaluation_runtime(bundle)
-    )
-    with context as runtime:
+    with ExitStack() as stack:
+        if split == "validation":
+            config = sageflex.load_config(bundle.path / "config.py")
+            dataset = json.loads((bundle.path / "dataset.json").read_text())["dataset"]
+            runtime = stack.enter_context(sageflex.build_experiment(
+                config, purpose="training", data_path=dataset["local_path"],
+                saved_split_episode_ids=dataset["split_episode_ids"],
+            ))
+        else:
+            runtime = stack.enter_context(open_evaluation_runtime(bundle))
         env = runtime.environment
         policy, _, _ = load_selected_policy(bundle, runtime)
         include_grid = runtime.config.environment.__name__ != "HEMS"

@@ -77,16 +77,15 @@ if __name__ == "__main__":
                     f"config = experiment(training_device_ids={tuple(args.devices)!r}, "
                     f"runs_directory={str(args.output/'runs')!r})\n"
                 )
-            configured = sageflex.load_config(config_path)
             if args.resume is None:
+                configured = sageflex.load_config(config_path)
                 np.savez_compressed(
                     args.output / "fleet-sampling.npz",
                     **fleet_sample_arrays(configured.agent_configs),
                 )
-            trained = sageflex.train(
-                configured, config_path=config_path,
-                resume_from=str(args.resume) if args.resume is not None else None,
-            )
+                trained = sageflex.train(configured)
+            else:
+                trained = sageflex.train(resume_from=str(args.resume))
             args.run = trained.run_directory
             (args.output / "run.json").write_text(
                 json.dumps(dict(run_directory=str(trained.run_directory))) + "\n"
