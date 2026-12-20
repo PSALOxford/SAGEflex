@@ -9,6 +9,8 @@ from pathlib import Path
 from types import ModuleType
 
 
+import pytest
+
 import sageflex
 from sageflex import cli
 
@@ -45,9 +47,66 @@ assert not loaded, loaded
     assert result.returncode == 0, result.stderr
     assert "sageflex train" not in result.stderr
     assert (
-        "{init-data,verify-data,train,evaluate,plot-dispatch,sweep}"
+        "{init,init-data,verify-data,train,evaluate,plot-dispatch,sweep}"
         in result.stdout
     )
+
+
+def test_init_creates_independent_demos_outside_the_checkout(tmp_path, monkeypatch):
+    from sageflex.algorithm_tools.sweeps import load_sweep_spec
+
+    project = tmp_path / "my study"
+    cli.main(["init", str(project), "--demo", "three_site_dispatch"])
+    monkeypatch.chdir(project / "scripts")
+    for name in ("networks", "visualisation", "results/runs", "results/anchor"):
+        assert (project / name).is_dir()
+    assert (project / "data/three_sites/verification.json").is_file()
+    assert not (project / "tutorials").exists()
+    for environment in ("hems", "distnet", "transdistnet"):
+        for algorithm in ("ippo", "mappo", "qmix", "gradmap"):
+            config = sageflex.load_config(project / "conf" / environment / f"{algorithm}.py")
+            assert config.data_path == "data/three_sites"
+
+    charging_project = tmp_path / "EV charging"
+    cli.main(["init", str(charging_project), "--demo", "ev_charging"])
+    spec = load_sweep_spec(charging_project / "conf/sweeps/maddpg.py")
+    charging = sageflex.load_config(spec.base_config_path)
+    assert charging.environment.__name__ == "ChargingEnv"
+    assert charging.algorithm.name == "tutorial_maddpg"
+    assert (charging_project / charging.data_path / "verification.json").is_file()
+
+
+def test_nested_project_resolves_its_own_config_modules_and_data(tmp_path, monkeypatch):
+    from sageflex.data.profile_manifest import resolve_config_data_path
+
+    parent = tmp_path / "study"
+    nested = parent / "studies" / "custom"
+    cli.main(["init", str(parent)])
+    cli.main(["init", str(nested)])
+    monkeypatch.chdir(parent)
+    for root, profile in ((parent, "outer"), (nested, "inner")):
+        (root / "conf/settings.py").write_text(f"PROFILE = {profile!r}\n", encoding="utf-8")
+        (root / "conf/train.py").write_text(
+            "from conf.settings import PROFILE\n"
+            "from sageflex.algorithms.ippo import IPPO\n"
+            "from sageflex.envs import HEMS\n"
+            "config = dict(algorithm=IPPO, environment=HEMS, hidden_dims=(8,), data_path=PROFILE)\n",
+            encoding="utf-8",
+        )
+    for root, profile in ((nested, "inner"), (parent, "outer")):
+        path = root / "conf/train.py"
+        config = sageflex.load_config(path)
+        assert config.data_path == profile
+        assert resolve_config_data_path(config.data_path, config_path=path) == root / "data" / profile
+        assert not (root / "tutorials").exists()
+
+
+def test_init_preserves_existing_project_files(tmp_path):
+    notes = tmp_path / "README.md"
+    notes.write_text("Experiment notes", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        cli.main(["init", str(tmp_path)])
+    assert notes.read_text(encoding="utf-8") == "Experiment notes"
 
 
 def test_project_installs_the_sageflex_command():

@@ -86,8 +86,8 @@ def test_user_config_cannot_override_derived_constraint_mode():
         _build_config(raw)
 
 
-def test_data_path_is_only_a_repository_data_subpath():
-    for invalid in ("/tmp/profiles", "data/hems", "../hems"):
+def test_data_path_stays_inside_project_data():
+    for invalid in ("/tmp/profiles", "data", "../hems", "data/../hems"):
         raw = _valid_raw_config()
         raw["data_path"] = invalid
         with pytest.raises((TypeError, ValueError), match="data_path"):

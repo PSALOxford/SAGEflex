@@ -9,3 +9,19 @@ def test_package_tree_contains_no_windows_zone_metadata() -> None:
     stale_files = tuple(PACKAGE_ROOT.rglob("*Zone.Identifier"))
 
     assert stale_files == ()
+
+
+def test_tutorial_configs_can_share_a_folder_without_overwriting_each_other(tmp_path, monkeypatch):
+    import sageflex
+    from sageflex.algorithms.mappo import MAPPO
+    from sageflex.envs import DistNetEnv
+    from sageflex.examples import three_site_dispatch
+
+    monkeypatch.chdir(tmp_path)
+    base = three_site_dispatch(DistNetEnv, MAPPO, learning_rate=0.0005)
+    shared = three_site_dispatch(DistNetEnv, MAPPO, split_battery=True, share_parameters=True)
+    assert sageflex.load_config(base.config_source_path).learning_rate == 0.0005
+    assert sageflex.load_config(shared.config_source_path).agent_parameter_groups == {
+        "A": "one_battery", "B": "one_battery",
+    }
+    assert (tmp_path / "data/three_sites/verification.json").is_file()

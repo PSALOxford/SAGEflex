@@ -50,8 +50,21 @@ benchmarks = [
 ]
 
 [build-system]
-requires = ["uv_build>=0.8.19,<0.9.0"]
-build-backend = "uv_build"
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build]
+include = ["/src/sageflex/**"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sageflex"]
+dev-mode-dirs = ["src"]
+
+# A project can carry the installed library until the first PyPI release.
+[tool.hatch.build.targets.wheel.force-include]
+"pyproject.toml" = "sageflex_examples/pyproject.toml"
+"LICENSE" = "sageflex_examples/LICENSE"
+"README.md" = "sageflex_examples/README.md"
 
 [dependency-groups]
 dev = [
