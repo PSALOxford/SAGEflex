@@ -6,28 +6,29 @@ import json
 from pathlib import Path
 import time
 
+import numpy as np
+
 import sageflex
 
 
-import numpy as np
-
-
-METHODS = ("ippo", "mappo", "qmix", "gradma", "gradmap")
-ENVIRONMENTS = ("hems", "distnet", "coupled")
-LABELS = ("IPPO", "MAPPO", "QMIX", "GradMA", "GradMAP")
-COLOURS = ("#8295a5", "#527caa", "#b18462", "#9b5265", "#438575")
-MARKERS = ("o", "^", "s", "p", "D")
-TITLES = ("HEMS", "IEEE123", "IEEE123 + case14")
+METHOD_STYLES = {
+    "ippo": ("IPPO", "#8295a5", "o"),
+    "mappo": ("MAPPO", "#527caa", "^"),
+    "qmix": ("QMIX", "#b18462", "s"),
+    "gradma": ("GradMA", "#9b5265", "p"),
+    "gradmap": ("GradMAP", "#438575", "D"),
+}
+TITLES = {"hems": "HEMS", "distnet": "IEEE123", "coupled": "IEEE123 + case14"}
 
 
 def validation_curves(records, output, *, clock):
     """Sum distinct saved windows for the explicitly labeled recorded-work clock."""
     import matplotlib.pyplot as plt
-    from benchmarks.paper_style import STYLE, save_figure
+    from visualisation.paper_style import STYLE, save_figure
 
     environments = [
         name
-        for name in ENVIRONMENTS
+        for name in TITLES
         if any(row["environment"] == name for row in records)
     ]
     methods = {row["method"] for row in records}
@@ -41,9 +42,7 @@ def validation_curves(records, output, *, clock):
             layout="constrained",
         )
         for column, environment in enumerate(environments):
-            for method, label, colour, marker in zip(
-                METHODS, LABELS, COLOURS, MARKERS, strict=True
-            ):
+            for method, (label, colour, marker) in METHOD_STYLES.items():
                 if method not in methods:
                     continue
                 seed_curves = []
@@ -101,7 +100,7 @@ def validation_curves(records, output, *, clock):
                         alpha=0.13,
                         linewidth=0.0,
                     )
-            axes[0, column].set_title(TITLES[ENVIRONMENTS.index(environment)])
+            axes[0, column].set_title(TITLES[environment])
             axes[1, column].set_xlabel(
                 "Recorded work time (s)" if clock else "Env steps"
             )
@@ -135,7 +134,7 @@ def main():
     parser.add_argument(
         "--environment", choices=("hems", "distnet", "coupled"), required=True
     )
-    parser.add_argument("--method", choices=METHODS, required=True)
+    parser.add_argument("--method", choices=tuple(METHOD_STYLES), required=True)
     parser.add_argument("--network", default="ieee123")
     parser.add_argument("--agents", type=int, default=96)
     parser.add_argument("--batch", type=int, default=100)
@@ -175,7 +174,7 @@ def main():
     options["runs_directory"] = str(args.output / "runs")
     config_path = args.output / "config.py"
     config_path.write_text(
-        "from benchmarks.case_study_3.run import learning_config\n\n"
+        "from conf.config import learning_config\n\n"
         "config = learning_config(**" + repr(options) + ")\n"
     )
     config = sageflex.load_config(config_path)
