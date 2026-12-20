@@ -59,16 +59,11 @@ policy for two updates. Evaluate the saved policy on held-out days.
 [CPU quickstart](quickstart.md) · [sageflex.train](reference/train.rst) · [Algorithms](reference/algorithms.md) · [API reference](reference/index.md)
 :::
 
-```python
-import sageflex
-from sageflex.algorithms.ippo import IPPO
-from sageflex.envs import HEMS
-from sageflex.examples import three_site_dispatch
-
-config = three_site_dispatch(HEMS, IPPO, training_updates=2, num_parallel_envs=4)
-training = sageflex.train(config)
-sageflex.evaluate(training.run_directory)
-```
+:::{literalinclude} quickstart.py
+:language: python
+:start-at: import sageflex
+:end-before: figure =
+:::
 ::::
 
 ## Three scales of grid control

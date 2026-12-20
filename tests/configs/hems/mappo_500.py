@@ -1,7 +1,7 @@
 """Complete local MAPPO/HEMS run with a centralized value function."""
 
 from sageflex.algorithms.mappo import MAPPO
-from ippo import config as base_config
+from tests.configs.hems.ippo import config as base_config
 
 
 config = {

@@ -1,7 +1,7 @@
 """Complete 1000-update primal-dual QMIX experiment for discrete HEMS."""
 
 from sageflex.algorithms.qmix import PRDL_QMIX
-from qmix import config as qmix_config
+from tests.configs.hems.qmix import config as qmix_config
 
 
 config = {

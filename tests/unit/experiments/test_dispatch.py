@@ -22,7 +22,7 @@ from sageflex.evaluation.rollouts import collect_policy_rollout, collect_rollout
 
 
 ROOT = Path(__file__).resolve().parents[3]
-CONFIG = ROOT / "conf" / "hems" / "ippo_smoke_2node.py"
+CONFIG = ROOT / "tests/configs/hems/ippo_smoke_2node.py"
 
 
 @pytest.mark.parametrize("battery_count", [1, 9])

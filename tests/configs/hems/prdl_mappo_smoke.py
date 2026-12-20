@@ -1,7 +1,7 @@
 """Minimal primal-dual MAPPO smoke config for HEMS."""
 
 from sageflex.algorithms.mappo import PRDL_MAPPO
-from mappo_smoke import config as mappo_config
+from tests.configs.hems.mappo_smoke import config as mappo_config
 
 
 config = {

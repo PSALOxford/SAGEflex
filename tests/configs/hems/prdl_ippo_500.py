@@ -1,7 +1,7 @@
 """Complete 500-update primal-dual IPPO experiment for HEMS."""
 
 from sageflex.algorithms.ippo import PRDL_IPPO
-from ippo_500 import config as ippo_config
+from tests.configs.hems.ippo_500 import config as ippo_config
 
 
 config = {

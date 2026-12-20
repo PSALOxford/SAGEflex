@@ -38,16 +38,19 @@ The transition order is:
 
 ## Minimal reset and step
 
-After preparing `data/hems` as in the CPU quickstart, run from the repository
-root. The provider access here is a provisional research interface; the
-environment reset/step signatures are public.
+Use the same three-site example as the [CPU quickstart](../quickstart.md).
+Provider access is provisional. The environment reset and step signatures
+are public.
 
 ```python
 import jax
 import jax.numpy as jnp
 import sageflex
+from sageflex.algorithms.ippo import IPPO
+from sageflex.envs import HEMS
+from sageflex.examples import three_site_dispatch
 
-config = sageflex.load_config("conf/hems/ippo_smoke_2node.py")
+config = three_site_dispatch(HEMS, IPPO, training_updates=2, num_parallel_envs=4)
 with sageflex.build_experiment(config, purpose="training") as runtime:
     env = runtime.environment
     profiles = runtime.episode_provider.get_episode_profiles(0, split="train")

@@ -3,7 +3,7 @@
 from sageflex.algorithms.qmix import QMIX
 from sageflex.envs import HEMS
 
-from ippo import config as hems_reference
+from tests.configs.hems.ippo import config as hems_reference
 
 
 config = dict(

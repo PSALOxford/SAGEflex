@@ -45,7 +45,7 @@ def test_device_bins_and_nonzero_day_records_match_full_replay():
         expected, expected_counts = block_mean_heatmap(power[:, order], (11, 0, 18), 4)
         np.testing.assert_allclose(means, expected, atol=1e-7)
         np.testing.assert_array_equal(counts, expected_counts)
-    config = replace(load_config("conf/hems/ippo_smoke_2node.py"), environment=EarlyEndHEMS,
+    config = replace(load_config("tests/configs/hems/ippo_smoke_2node.py"), environment=EarlyEndHEMS,
                      action_type="continuous")
     with build_experiment(config, purpose="evaluation") as runtime:
         env = runtime.environment
@@ -95,7 +95,7 @@ class EpisodeAwarePolicy:
 
 @pytest.mark.parametrize('supplied_keys', [False, True])
 def test_compact_and_full_recorders_preserve_policy_physics_and_random_keys(supplied_keys):
-    config_path = Path(__file__).resolve().parents[3] / 'conf/hems/ippo_smoke_2node.py'
+    config_path = Path(__file__).resolve().parents[3] / 'tests/configs/hems/ippo_smoke_2node.py'
     config = replace(load_config(config_path), environment=EarlyEndHEMS, action_type='continuous')
     with build_experiment(config, purpose='evaluation') as runtime:
         env = runtime.environment
@@ -141,7 +141,7 @@ def test_compact_and_full_recorders_preserve_policy_physics_and_random_keys(supp
 
 
 def test_policy_rollout_iterator_matches_individual_replay_without_repeated_episodes():
-    config_path = Path(__file__).resolve().parents[3] / "conf/hems/ippo_smoke_2node.py"
+    config_path = Path(__file__).resolve().parents[3] / "tests/configs/hems/ippo_smoke_2node.py"
     config = replace(
         load_config(config_path), environment=EarlyEndHEMS, action_type="continuous",
     )

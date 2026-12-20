@@ -97,9 +97,12 @@ def test_data_path_stays_inside_project_data():
 def test_inherited_example_configs_honor_their_explicit_data_path(tmp_path):
     import shutil
 
-    source = Path(__file__).resolve().parents[3] / "conf" / "hems"
-    copies = tmp_path / "hems"
+    source = Path(__file__).resolve().parents[2] / "configs/hems"
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'config-test'\n")
+    copies = tmp_path / "tests/configs/hems"
     shutil.copytree(source, copies)
+    (tmp_path / "tests/__init__.py").touch()
+    (tmp_path / "tests/configs/__init__.py").touch()
     for name in (
         "ippo_500",
         "mappo_500",

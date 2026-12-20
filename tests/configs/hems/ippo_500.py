@@ -1,13 +1,11 @@
-"""Minimal MAPPO smoke config for the grouped-agent HEMS environment."""
+"""Complete local IPPO/HEMS run used for algorithm comparisons."""
 
-from sageflex.algorithms.mappo import MAPPO
-from ippo_smoke import config as ippo_config
+from tests.configs.hems.ippo import config as base_config
 
 
 config = {
-    **ippo_config,
+    **base_config,
     "data_path": "hems",
-    "algorithm": MAPPO,
     "profile_assignments": {
         # Required: create and verify this package before training.
         "assignment": {
@@ -21,5 +19,12 @@ config = {
         },
         "assignment_seed": 42,
     },
-    "critic_input_mode": "joint_obs_plus_local",
+    "hidden_dims": (16, 16),
+    "agent_parameter_groups": {
+        "home_0": "shared_home_policy",
+        "home_1": "shared_home_policy",
+        "home_2": "shared_home_policy",
+    },
+    "tracking_mode": "disabled",
+    "run_name": "ippo_hems_500",
 }

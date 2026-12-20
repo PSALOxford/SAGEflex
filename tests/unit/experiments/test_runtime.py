@@ -12,7 +12,7 @@ from sageflex.envs import HEMS
 from sageflex.algorithm_tools.configuration import load_config
 
 
-CONFIG_PATH = "conf/hems/ippo_smoke_2node.py"
+CONFIG_PATH = "tests/configs/hems/ippo_smoke_2node.py"
 
 
 class _ProjectHEMS(HEMS):

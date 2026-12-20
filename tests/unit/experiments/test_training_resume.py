@@ -21,7 +21,7 @@ from sageflex.algorithm_tools.configuration import load_config
 
 
 ROOT = Path(__file__).resolve().parents[3]
-BASE_CONFIG = ROOT / "conf" / "hems" / "ippo_smoke_2node.py"
+BASE_CONFIG = ROOT / "tests/configs/hems/ippo_smoke_2node.py"
 
 
 def _config_file(tmp_path: Path, create_verified_data_package) -> Path:

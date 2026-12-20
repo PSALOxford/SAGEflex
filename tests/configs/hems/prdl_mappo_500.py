@@ -1,7 +1,7 @@
 """Complete 500-update primal-dual MAPPO experiment for HEMS."""
 
 from sageflex.algorithms.mappo import PRDL_MAPPO
-from mappo_500 import config as mappo_config
+from tests.configs.hems.mappo_500 import config as mappo_config
 
 
 config = {

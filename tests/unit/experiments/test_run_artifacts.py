@@ -55,7 +55,7 @@ class _RuntimeCustomBlock:
 
 
 def test_config_array_identity_preserves_values_dtype_shape_and_weak_type():
-    config = load_config("conf/hems/ippo_smoke_2node.py")
+    config = load_config("tests/configs/hems/ippo_smoke_2node.py")
 
     def describe(parameters):
         return resolved_config_document(replace(config, environment_options=parameters))
@@ -94,7 +94,7 @@ def test_config_array_identity_preserves_values_dtype_shape_and_weak_type():
 
 
 def test_config_arrays_keep_the_existing_nonfinite_parameter_rejection():
-    config = load_config("conf/hems/ippo_smoke_2node.py")
+    config = load_config("tests/configs/hems/ippo_smoke_2node.py")
     for array in (np.asarray([np.nan]), jnp.asarray([1j * np.inf])):
         with pytest.raises(
             ValueError, match=r"config\.environment_options\.impedance.*finite"
@@ -105,7 +105,7 @@ def test_config_arrays_keep_the_existing_nonfinite_parameter_rejection():
 
 
 def test_compact_run_preserves_order_arrays_and_business_keys_after_relocation(tmp_path):
-    config = load_config('conf/hems/ippo_smoke_2node.py')
+    config = load_config('tests/configs/hems/ippo_smoke_2node.py')
     owners = np.arange(4096, dtype=np.int32)[::-1]
     fleet = [dict(agent_name=f'agent_{index}', devices=[dict(
         type='battery', capacity=3. + index / 1000)]) for index in range(2048)]
@@ -143,7 +143,7 @@ def test_compact_run_preserves_order_arrays_and_business_keys_after_relocation(t
 
 
 def test_large_special_dtype_keeps_explicit_values_in_config_identity():
-    config = load_config('conf/hems/ippo_smoke_2node.py')
+    config = load_config('tests/configs/hems/ippo_smoke_2node.py')
     array = jnp.ones(2048, dtype=jnp.bfloat16)
     document = resolved_config_document(replace(config, environment_options={'gain': array}))
     assert document['environment_options']['gain']['array'] == {

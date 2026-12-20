@@ -1,7 +1,7 @@
 """One-update primal-dual QMIX/HEMS smoke experiment."""
 
 from sageflex.algorithms.qmix import PRDL_QMIX
-from qmix_smoke import config as qmix_config
+from tests.configs.hems.qmix_smoke import config as qmix_config
 
 
 config = {

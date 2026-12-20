@@ -1,6 +1,6 @@
 """One-update QMIX/HEMS smoke experiment."""
 
-from qmix import config as full_config
+from tests.configs.hems.qmix import config as full_config
 
 
 config = {

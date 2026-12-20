@@ -25,7 +25,7 @@ from sageflex.algorithm_tools.configuration import load_config
 
 
 ROOT = Path(__file__).resolve().parents[3]
-BASE_CONFIG = ROOT / "conf" / "hems" / "ippo_quickstart.py"
+BASE_CONFIG = ROOT / "tests/configs/hems/ippo_sweep.py"
 
 
 def test_sweep_files_import_their_own_sibling_parameters(tmp_path):
@@ -102,6 +102,35 @@ def test_repeated_candidates_do_not_duplicate_run_timings(
     group = next(iter(report["groups"].values()))
     assert group["run_count"] == len(seeds)
     assert len(group["compile_seconds"]) == len(group["steady_seconds"]) == len(seeds)
+
+
+def test_sweep_stays_in_the_project_that_owns_its_base_config(tmp_path):
+    from sageflex import sweep
+
+    project = tmp_path / "study"
+    nested = project / "results/runs/other"
+    for root in (project, nested):
+        (root / "conf/sweeps").mkdir(parents=True)
+        (root / "pyproject.toml").write_text("[tool.sageflex]\n")
+        (root / "conf/base.py").write_bytes(BASE_CONFIG.read_bytes())
+    spec = project / "conf/sweeps/grid.py"
+    (project / "conf/__init__.py").touch()
+    (spec.parent / "__init__.py").touch()
+    (spec.parent / "conf.py").write_text("# Must not shadow the project's conf package.\n")
+    (spec.parent / "rates.py").write_text("RATE = 0.001\n")
+    spec.write_text(
+        "from conf.sweeps.rates import RATE\n"
+        "from sageflex.algorithm_tools.sweeps import Grid, SweepSpec\n"
+        "sweep = SweepSpec(base_config_path='../base.py', parameters={'learning_rate': Grid((RATE,))}, "
+        "train_seeds=(3,), seed_aggregation='mean', candidate_count=1, sampler_seed=17, execution='sequential')\n"
+    )
+    for output in (nested / "results/runs/search", tmp_path / "external"):
+        with pytest.raises(ValueError, match="same project"):
+            sweep(spec, output_directory=output)
+        assert not output.exists()
+    spec.write_text(spec.read_text().replace("../base.py", "../../results/runs/other/conf/base.py"))
+    with pytest.raises(ValueError, match="same project"):
+        sweep(spec)
 
 
 def test_generated_child_config_round_trips_overrides_and_selection(tmp_path):

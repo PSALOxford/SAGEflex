@@ -510,7 +510,7 @@ def test_training_interruption_propagates() -> None:
 
 
 def test_training_rejects_a_config_source_with_different_resolved_values() -> None:
-    path = Path("conf/hems/ippo_smoke_2node.py").resolve()
+    path = Path("tests/configs/hems/ippo_smoke_2node.py").resolve()
     config = load_config(str(path))
 
     with pytest.raises(ValueError, match="does not reconstruct"):
@@ -521,7 +521,7 @@ def test_training_rejects_a_config_source_with_different_resolved_values() -> No
 
 
 def test_training_requires_reconstructable_config_source() -> None:
-    config = load_config("conf/hems/ippo_smoke_2node.py")
+    config = load_config("tests/configs/hems/ippo_smoke_2node.py")
 
     with pytest.raises(ValueError, match="requires a config loaded"):
         _verified_config_path(replace(config, config_source_path=None), None)

@@ -18,7 +18,7 @@ def test_sweep_parent_uses_the_effective_provider_mapping(tmp_path, monkeypatch)
                  parameters={"learning_rate": sweeps.Grid((0.001,))})
     config_path = Path(spec.base_config_path)
     config_path.write_text(
-        Path("conf/hems/ippo_smoke_2node.py").read_text()
+        Path("tests/configs/hems/ippo_smoke_2node.py").read_text()
         + "\nfrom copy import deepcopy\nfrom dataclasses import replace\n"
         "from sageflex import build_episode_provider\n"
         "def scaled_profiles(config, **options):\n"

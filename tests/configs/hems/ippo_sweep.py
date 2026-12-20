@@ -1,4 +1,4 @@
-"""Small validation-selected IPPO experiment for the landing-page quickstart."""
+"""Small validation-selected IPPO experiment for sweep tests."""
 
 from sageflex.algorithms.ippo import IPPO
 from sageflex.envs import HEMS
