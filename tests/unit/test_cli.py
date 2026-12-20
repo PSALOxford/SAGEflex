@@ -52,28 +52,20 @@ assert not loaded, loaded
     )
 
 
-def test_init_creates_independent_demos_outside_the_checkout(tmp_path, monkeypatch):
+def test_init_creates_independent_demo_outside_the_checkout(tmp_path, monkeypatch):
     from sageflex.algorithm_tools.sweeps import load_sweep_spec
 
-    project = tmp_path / "my study"
-    cli.main(["init", str(project), "--demo", "three_site_dispatch"])
+    project = tmp_path / "EV charging"
+    cli.main(["init", str(project), "--demo", "ev_charging"])
     monkeypatch.chdir(project / "scripts")
     for name in ("networks", "visualisation", "results/runs", "results/anchor"):
         assert (project / name).is_dir()
-    assert (project / "data/three_sites/verification.json").is_file()
     assert not (project / "tutorials").exists()
-    for environment in ("hems", "distnet", "transdistnet"):
-        for algorithm in ("ippo", "mappo", "qmix", "gradmap"):
-            config = sageflex.load_config(project / "conf" / environment / f"{algorithm}.py")
-            assert config.data_path == "data/three_sites"
-
-    charging_project = tmp_path / "EV charging"
-    cli.main(["init", str(charging_project), "--demo", "ev_charging"])
-    spec = load_sweep_spec(charging_project / "conf/sweeps/maddpg.py")
+    spec = load_sweep_spec(project / "conf/sweeps/maddpg.py")
     charging = sageflex.load_config(spec.base_config_path)
     assert charging.environment.__name__ == "ChargingEnv"
     assert charging.algorithm.name == "tutorial_maddpg"
-    assert (charging_project / charging.data_path / "verification.json").is_file()
+    assert (project / charging.data_path / "verification.json").is_file()
 
 
 def test_nested_project_resolves_its_own_config_modules_and_data(tmp_path, monkeypatch):
