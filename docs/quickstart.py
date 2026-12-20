@@ -5,7 +5,12 @@ from sageflex.algorithms.ippo import IPPO
 from sageflex.envs import HEMS
 from sageflex.examples import three_site_dispatch
 
-config = three_site_dispatch(HEMS, IPPO, training_updates=2, num_parallel_envs=4)
+config = three_site_dispatch(HEMS, IPPO)
+config.learning_rate = 0.001
+config.training_updates = 2
+config.num_parallel_envs = 4
+config.agent_configs[0]["devices"][0]["capacity"] = 2000.0
+
 training = sageflex.train(config)
 evaluation = sageflex.evaluate(training.run_directory, evaluation_seeds=(1001,))
 

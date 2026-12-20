@@ -142,7 +142,7 @@ from algorithms.maddpg import MADDPG
 
 The config assigns `MADDPG` to `config["algorithm"]`. The loader reads its
 `config_class`. Training calls `build_learner` and then `learn`. Evaluation
-calls `load_policy` using the source saved in `local_source/algorithms/maddpg.py`.
+imports `MADDPG` from your project and calls its `load_policy`.
 
 ## Small shared components
 

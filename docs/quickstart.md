@@ -1,7 +1,7 @@
 # CPU quickstart
 
 Train an IPPO policy for three sites that share a grid connection. The example
-uses the same profiles, devices and hourly time steps as
+uses the same profiles and hourly time steps as
 [Tutorial 2.01](tutorials/2_01_training_hems_ippo.ipynb). Two updates with four
 parallel environments are enough to check the installation. Use the full
 tutorial to study policy performance.
@@ -18,18 +18,40 @@ run the code below or download {download}`quickstart.py` and run
 :::
 
 `three_site_dispatch` prepares the profiles in `data/three_sites/` and returns
-the training configuration. The trainer selects a policy using validation
+an editable configuration. Here the first site has a 2,000 kWh battery.
+Change the learning rate or the device ratings and call `train` again to run
+another experiment. Each run keeps its own settings. You can do this in a
+notebook without creating a Python file.
+
+The trainer selects a policy using validation
 days. Evaluation then runs that policy on held-out test days. The plot shows
 the first test day for seed 1001.
 
 The script prints the run directory under `results/runs/`, the mean test cost
 and the path to the dispatch plot.
 
+## Start from a saved run
+
+Each training run writes `config.py`, including the changes you made in
+Python. To try a different learning rate, load the saved settings and edit
+the new object. The first run stays available for comparison.
+
+```python
+config = sageflex.load_config(training.run_directory / "config.py")
+config.learning_rate = 0.0005
+second = sageflex.train(config)
+```
+
+To continue an interrupted run, use
+`sageflex.train(resume_from=training.run_directory)`. This also loads
+the saved learner state and random keys.
+
 ## What the run directory contains
 
 | Artifact | Purpose |
 | --- | --- |
-| `config.py`, `resolved_config.json` | reconstructable source config and resolved intent |
+| `config.py` | Python configuration for reusing the exact training inputs |
+| `resolved_config.json` | machine-readable settings and derived values for comparison |
 | `source.json`, optional `source.patch` | package or Git source identity |
 | `dataset.json` | portable dataset identity and chronological split membership |
 | `metadata.json` | runtime versions, hardware, shapes, seeds, and timings |

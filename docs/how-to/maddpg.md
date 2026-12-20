@@ -442,9 +442,8 @@ Interpret performance using validation/test episode return, economic cost, and
 constraint violations together. Actor loss, critic loss, and Q magnitudes are
 optimization diagnostics; they are not physical performance metrics.
 
-Evaluation loads the copy saved in `local_source/algorithms/maddpg.py`.
-When you resume training, SAGEflex loads the config you supply and checks
-its settings and source against the saved run.
+Evaluation and resume read the saved `config.py` and import `MADDPG` from
+`algorithms/maddpg.py` in your project. Keep the version used for training.
 
 ## 13. What is and is not comparable to IPPO
 

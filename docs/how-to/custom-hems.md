@@ -272,8 +272,8 @@ dispatch_path = sageflex.plot_dispatch(
 )
 ```
 
-Evaluation reconstructs the environment from the saved
-`local_source/envs/research_hems.py`, even if you later edit the project.
+The saved `config.py` imports your environment from `envs/research_hems.py`.
+Keep this module available for evaluation and checkpoint resume.
 
 ## Next step
 

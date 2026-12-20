@@ -172,8 +172,8 @@ my-project/
 Start imports at the project root. For example, a method that needs a model
 from `networks/local_network.py` can use
 `from networks.local_network import MyNetwork` inside `build_network()`.
-SAGEflex captures ordinary imports with the run, including imports inside
-methods. Keep module names explicit so SAGEflex can save their source.
+Keep the modules you import with the project so that these methods work
+when you evaluate the policy or resume training.
 
 ```python
 # envs/my_environment.py
@@ -251,10 +251,9 @@ runs before environment construction and must not read episode rows. An
 explicit `NetworkBlock` continues to supply its own exact
 `profile_requirements` tuple.
 
-The run bundle records the config, environment class, source hash and imported
-project modules. A sweep also copies the base config's imports into
-`local_source/` beside the generated configs. Both evaluation and sweep
-children can import the saved `envs/my_environment.py` with the original name.
+Each training run and sweep child saves its final settings in `config.py`.
+The file imports the environment from your project. Keep the same
+`envs/my_environment.py` available for evaluation.
 
 ## Runtime construction and provider ownership
 
@@ -266,7 +265,7 @@ The `sageflex train` runner and run-directory evaluator both use
 - episode length, storage, split, batch-size, and seed settings.
 
 It passes that provider directly to the selected environment without mutating
-the immutable config. The returned context owns the provider, environment,
+your configuration. The returned context owns the provider, environment,
 resolved metadata, and (for `purpose="training"`) learner:
 
 ```python
@@ -504,11 +503,9 @@ progression, horizon truncation, discount, and construction of the public
 The transition does not use a plugin registry, behavior DSL, optional callback,
 or runtime fallback.
 
-The run bundle records the environment class, device catalogue, and network
-source. The run's `local_source/` preserves project module paths such as
-`envs/my_environment.py` for evaluation. Source in the installed
-package or recorded checkout is identified separately. Closures, lambdas, and
-other callables without reconstructable source are not supported.
+The run records the environment class, device catalogue and network
+implementation by name and source hash. Keep your project code under
+version control. Use importable classes and functions in the configuration.
 
 ## Learner and telemetry boundary
 

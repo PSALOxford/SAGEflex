@@ -476,9 +476,10 @@ Copying only a `.msgpack` file is insufficient. Evaluation requires:
 3. the available dataset whose portable content identity matches
    `dataset.json`.
 
-The copied `config.py` is the authoritative experiment intent; evaluation does
-not reread a mutable original config. Evaluate from compatible recorded source,
-then relocate a missing machine-local dataset without changing its identity:
+Evaluation verifies and loads the run's `config.py`. It imports custom
+implementations from your project. Keep these modules available even if you
+move the original configuration or start a new notebook session.
+Use compatible package code and relocate a missing dataset with `--data-path`.
 
 ```bash
 sageflex evaluate results/runs/<run> --data-path /datasets/my_profiles

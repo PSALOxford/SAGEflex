@@ -2,12 +2,11 @@
 
 ## Execution source versus provenance
 
-New runs compare package contents and captured local code, not Git history or
-installation paths. Editing notes/docs outside the package does not invalidate
-them, and identical editable/wheel contents can evaluate the same policy.
-Complete Git commit/patch provenance remains in `source.json`/`source.patch`.
-Changed package or captured extension bytes still fail compatibility checks;
-this is not permission to evaluate a different scientific model silently.
+New runs compare the SAGEflex package digest and configured implementation
+hashes. Identical editable and wheel installations can evaluate the same
+policy. The source record includes the Git revision and tracked package
+changes when available. Keep custom project modules under version control.
+Use the matching project revision for evaluation and checkpoint resume.
 
 Runs whose source document lacks `package_tree_sha256` use the legacy exact-source
 identity and require their recorded software. Their missing content evidence
@@ -41,10 +40,10 @@ results rather than requiring bitwise equality with an older report.
 
 ## Current interfaces
 
-Classes defined in the config use `<sageflex_config>:ClassName` in captured
-identities. Imported classes retain their module names, such as
-`envs.charging_env:ChargingEnv`. Use the recorded SAGEflex revision for
-older runs. Operational resume overrides keep the same source checks.
+The saved `config.py` imports classes and functions by module name, such as
+`envs.charging_env.ChargingEnv`. Keep the modules and dependencies available
+when you move a project. Use the recorded SAGEflex revision for older runs.
+Operational resume overrides keep the same source checks.
 See {doc}`checkpoints`.
 
 The CLI workflow, top-level Python

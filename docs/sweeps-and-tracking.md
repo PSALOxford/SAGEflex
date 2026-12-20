@@ -3,13 +3,16 @@
 SAGEflex schedules sweep runs locally in a deterministic order. Each
 candidate/seed pair uses the same training workflow as `sageflex train` and
 produces an ordinary run bundle. You can resume or evaluate each run separately.
-The sweep directory records scheduling and selection. The local run directories
-remain the experiment records.
+The sweep directory stores the base `config.py`. Each candidate and final
+fit has its own `config.py` with the actual parameter values and training
+seed. Use the candidate file to repeat that experiment directly.
 
 ## A small validation-selected sweep
 
-In a notebook, pass a `SweepSpec` to `sageflex.sweep` and set `base_config_path`
-relative to your working directory. See the [MAPPO example](tutorials/3_tuning_distnet_mappo.ipynb).
+In a notebook, pass the edited object as `SweepSpec(base_config=config, ...)`
+to tune it directly. `sageflex.sweep` takes a snapshot when the sweep starts.
+Each candidate and final fit gets an independent copy. See the
+[MAPPO example](tutorials/3_tuning_distnet_mappo.ipynb).
 The runner reads the selection objective from the base config. Use the resolved
 objective in the sweep report, not the unbound specification in the cell.
 
@@ -74,7 +77,8 @@ feasible they minimize worst violation first.
 
 Parameter names are exact dotted config paths. The loader removes the optional
 `algorithm.` prefix before applying an override. Nested config dictionaries use
-paths such as `constraint_penalties.soc_step`. Unknown paths cause an error.
+paths such as `constraint_penalties.soc_step`. Use a zero-based index for
+each list in a path, for example `agent_configs.0.devices.0.capacity`.
 Do not declare both `learning_rate` and `algorithm.learning_rate`: they name the
 same field. The sweep also rejects overrides of runner-owned fields, including
 training/evaluation/data-order seeds,
@@ -187,9 +191,7 @@ results/runs/<sweep>/
   selection.json            locked validation choice and final status
   final_evaluations.json    final-fit test reports and aggregate, when requested
   compilation_groups.json  compile and steady timings grouped by JAX structure
-  configs/                   deterministic validation-stage config sources
   runs/                      validation-stage ordinary run bundles
-  final_configs/             selected final-fit config sources
   final_runs/                fresh final-fit ordinary run bundles
 ```
 

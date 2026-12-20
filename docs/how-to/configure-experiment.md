@@ -5,12 +5,66 @@ For a runnable example in Python, choose a training notebook for
 [DistNetEnv](../tutorials/2_05_training_distnet_ippo.ipynb) or
 [TransDistNetEnv](../tutorials/2_10_training_transdistnet_ippo.ipynb).
 
-To edit a complete configuration, create a [research project](../reference/cli.md#research-projects)
+## Edit settings in Python
+
+```python
+import sageflex
+from sageflex.algorithms.ippo import IPPO
+from sageflex.envs import HEMS
+from sageflex.examples import three_site_dispatch
+
+config = three_site_dispatch(HEMS, IPPO)
+config.learning_rate = 0.001
+config.training_updates = 500
+config.num_parallel_envs = 128
+config.agent_configs[0]["devices"][0]["capacity"] = 2000.0
+
+training = sageflex.train(config)
+evaluation = sageflex.evaluate(training.run_directory)
+```
+
+The first device at site A now has a capacity of 2,000 kWh. Its power rating
+and target charge are separate settings. Edit the same object again and call
+`train` to start a new run. Evaluation and checkpoint resume use the saved
+settings for the chosen run.
+
+`episode_length` follows `hours / dt`. Match `dt` to the data interval and
+choose `steps_per_environment_per_update` for the rollout you want.
+
+## Reuse an experiment
+
+SAGEflex writes the final inputs to `config.py` in every run directory.
+A sweep saves its base configuration at the top level and the actual
+parameters and seed inside each training run.
+
+```python
+config = sageflex.load_config(training.run_directory / "config.py")
+config.agent_configs[0]["devices"][0]["capacity"] = 1500.0
+next_run = sageflex.train(config)
+```
+
+To repeat a run from the command line, run
+`sageflex train results/runs/<run>/config.py`. To resume an interrupted
+run at its last checkpoint, use `sageflex train --resume results/runs/<run>`.
+Keep the original run intact. Editing its files invalidates the recorded hashes.
+
+## Keep custom code reproducible
+
+Put your custom algorithms, environments, devices and reward functions in
+importable project modules. The generated `config.py` refers to the same
+modules. Keep your project code and dependencies under version control.
+If you define a class in a notebook, run its definition again before loading
+a configuration that imports it from `__main__`. Use named functions for
+configuration fields.
+
+## Use a Python file
+
+To share an experiment as a script, create a [research project](../reference/cli.md#research-projects)
 and save {download}`the discrete HEMS example <../../tests/configs/hems/ippo.py>`
 as `conf/ippo.py` inside it. Run the following commands from that project.
 This example uses five discrete actions per device and 15-minute time steps.
 
-Keep the config as a module-level Python dictionary named `config`.
+In that file, define a module-level Python dictionary named `config`.
 Import the environment class and assign it to `environment`.
 Import the required `AlgorithmDefinition` and assign it to `algorithm`.
 Use this pattern for both built-in and project-local algorithms.

@@ -42,7 +42,7 @@ outputs. Put experiment settings in `conf/` and sweep specifications in
 Use the same Python imports throughout the project. For example, import
 `envs/charging_env.py` with `from envs.charging_env import ChargingEnv`.
 SAGEflex adds the project root to the import path when it loads a config
-or sweep. A saved run uses its copy of the same package layout in `local_source/`.
+or sweep. Each run saves a `config.py` that imports from this same project.
 
 New training and sweep records go to `results/runs/`. Use `results/figures/`
 and `results/tables/` for exports and `results/anchor/` for reference results.
@@ -64,7 +64,8 @@ the package uses project-local schemas.
 ## Train and resume
 
 ```text
-sageflex train CONFIG [--resume RUN_DIR] [--resume-option FIELD=JSON ...]
+sageflex train CONFIG
+sageflex train --resume RUN_DIR [--resume-option FIELD=JSON ...]
 ```
 
 `CONFIG` is a Python file defining `config`. A fresh run creates an
@@ -72,7 +73,10 @@ authoritative run directory. `--resume` continues the checkpoint in the named
 directory only after source, configuration, dataset, and artifact identities
 match. It is not a warm start from an arbitrary policy.
 
-Keep `CONFIG` unchanged when resuming. Use repeatable `--resume-option` flags
+Use `sageflex train results/runs/<run>/config.py` to start a fresh run with
+the recorded settings. Resume loads that file and the checkpoint. Both
+commands require the project modules imported by the configuration.
+Use repeatable `--resume-option` flags
 for operational changes, such as `--resume-option log_each_update=true`.
 Scientific configuration cannot be overridden. See
 [resume options](checkpoints.md#resume) for allowed fields and JSON values.

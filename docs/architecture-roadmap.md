@@ -473,7 +473,7 @@ with sageflex.build_experiment(config, purpose="evaluation") as runtime:
     )
 ```
 
-`load_config` returns only immutable user intent. `build_experiment` returns an
+`load_config` returns editable experiment settings. `build_experiment` returns an
 `ExperimentRuntime` containing the resolved metadata, scenario source,
 environment, and environment parameters. Runtime objects never get written
 back into `ExperimentConfig`. `ExperimentRuntime` is a context manager that
@@ -508,17 +508,17 @@ comparison that proves the customization changed behavior.
 Separate user-authored configuration from built runtime objects:
 
 ```text
-ExperimentConfig (immutable user intent)
-    -> validate and resolve once
-ResolvedExperiment (paths, names, data identities, derived dimensions)
+Training config (editable dataclass)
+    -> copy settings and resolve the experiment
+Run snapshot (settings, data identities, derived dimensions)
     -> build
 ExperimentRuntime (scenario source, env, params, algorithm, logger)
 ```
 
 Rules:
 
-- config dataclasses are frozen;
-- mappings exposed by configs are immutable or copied during validation;
+- users can edit training dataclasses and their nested settings;
+- each experiment takes its own copy before building the runtime;
 - derived values such as `num_agents` and `action_dim` are not user fields;
 - providers, environments, and model parameters are never inserted into the
   user config;
@@ -1030,12 +1030,11 @@ Use a transparent directory rather than a database or tracking service:
 
 ```text
 runs/2026-07-31_153012_ippo_hems/
-  config.py                  original user config, copied as text
+  config.py                  final Python settings for replay
   resolved_config.json       normalized, serializable values
   metadata.json              versions, git state, shapes, device, timings
   source.json                module/qualified-name and source hashes
   source.patch               tracked dirty diff, when present
-  local_source/              referenced untracked/local modules, when needed
   dataset.json               release digest, local cache key, split IDs
   checkpoints/
     resume_<update>.msgpack  full learner and iterator state
@@ -1068,14 +1067,10 @@ At minimum, metadata records:
 - compilation and steady-state training time separately;
 - checkpoint format version.
 
-The copied config preserves config-local functions. Referenced untracked local
-modules are copied selectively into `local_source/`; the runner must not archive
-the entire repository or datasets. If a callable is a closure, lambda, generated
-object, or otherwise cannot be tied to captured source, metadata marks the run
-as non-reconstructable with the exact reason. JSON is never claimed to recreate
-Python callables by itself. Ad-hoc local training may proceed with that marker;
-`sageflex benchmark` and published reference-result generation fail unless both
-source provenance and portable dataset identity are reconstructable.
+Each training run writes the effective parameters to `config.py`. Configured
+classes and functions refer to their importable definitions. Researchers keep
+the corresponding project modules and dependencies available. The run records
+package and callable hashes and the original input text when supplied.
 
 Weights & Biases or another service may mirror these records, but local files
 are authoritative and training must work without a network account.
@@ -1381,7 +1376,7 @@ src/sageflex/
   __init__.py                 tiny, explicit public exports only
   api.py                      load_config, build_experiment, train, evaluate
   cli.py                      installable `sageflex` command
-  config.py                   immutable experiment config and resolution
+  config.py                   editable experiment configuration
 
   envs/
     builder.py                Python-side validation and construction

@@ -34,12 +34,14 @@ Python invokes the same workflow after data setup:
 import sageflex
 
 config = sageflex.load_config("conf/ippo.py")
+config.learning_rate = 0.001
 training = sageflex.train(config)
 print(training.run_directory)
 ```
 
-The return dataclass is provisional. The versioned run format is documented in
-{doc}`reference/run-artifacts`.
+The same edits work on configurations created in a notebook. Each call to
+`train` saves the final settings before the first update. See
+{doc}`reference/run-artifacts` for the run format.
 
 ## Custom profile providers
 
@@ -62,9 +64,9 @@ Implement `get_episode_profiles` and `get_episode_metadata`; the base class
 combines them in `get_episode`. For state-carry evaluation, implement
 `contiguous` with the source's continuous-segment boundaries.
 Forward the saved split IDs and any data-path override when constructing the
-underlying reader. The factory source is captured with the run; train, resume,
-and evaluate reconstruct the reader from the same saved config. A live reader
-object is not a configuration value.
+underlying reader. The run's `config.py` imports the factory from your
+project. Keep the factory module available so evaluation and resume can
+rebuild the reader.
 
 The CS4 example is `demonstration_projects/case_study_4/scripts/run.py`.
 Its independent-feeder data mapping stays in the benchmark, while training and
@@ -195,8 +197,7 @@ opens it only after `selection.json` names the policy.
 ## Resume the same run
 
 ```shell
-uv run sageflex train conf/ippo.py \
-  --resume results/runs/<run>
+uv run sageflex train --resume results/runs/<run>
 ```
 
 Resume validates source, resolved config, dataset, environment/layout,

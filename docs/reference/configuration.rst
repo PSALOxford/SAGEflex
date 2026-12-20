@@ -1,10 +1,11 @@
 Configuration reference
 =======================
 
-A config is executable Python containing one variable named ``config``. The
-loader validates it and returns the algorithm-specific frozen dataclass. Start
-with :doc:`../how-to/configure-experiment` for a project configuration or
-:doc:`../quickstart` for a runnable Python example.
+A training configuration is an editable Python dataclass. Get one from
+``three_site_dispatch`` or load a Python dictionary with ``sageflex.load_config``.
+Edit its fields, including nested device settings, before calling ``sageflex.train``.
+Each run records an independent snapshot. See :doc:`../quickstart` for an
+interactive example and :doc:`../how-to/configure-experiment` for project files.
 
 Shared fields
 -------------
@@ -12,7 +13,7 @@ Shared fields
 .. autoclass:: sageflex.algorithms.config.BaseTrainingConfig
    :members:
 
-``episode_length`` is resolved, not authored:
+``episode_length`` follows the current values of ``hours`` and ``dt``.
 
 .. math::
 
