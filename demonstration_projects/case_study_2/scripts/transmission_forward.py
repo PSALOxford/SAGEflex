@@ -23,7 +23,7 @@ def transmission_case(args, rng):
     from sageflex.networks import TransmissionNetwork
 
     if args.case in ("ACTIVSg25k", "ACTIVSg70k"):
-        from benchmarks.case_study_2.activsg import activsg_case
+        from scripts.activsg import activsg_case
 
         return activsg_case(args, rng)
     source = getattr(cases, args.case)()
@@ -116,7 +116,7 @@ class PandapowerBatchReference:
         )
         if setup["mode"] == "matpower":
             import pandapower as pp
-            from benchmarks.case_study_2.activsg import pandapower_model
+            from scripts.activsg import pandapower_model
 
             # Initialise the same Newton options as runpp without converting the large grid.
             seed = pp.networks.case9()
@@ -183,7 +183,7 @@ class PandapowerBatchReference:
 
 
 def write_table(document, output):
-    from benchmarks.case_study_2.distribution_forward import forward_table
+    from scripts.distribution_forward import forward_table
 
     text = forward_table(document, "transmission")
     output.mkdir(parents=True, exist_ok=True)

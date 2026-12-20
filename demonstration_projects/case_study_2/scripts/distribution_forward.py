@@ -376,7 +376,7 @@ def forward_table(document, kind):
     caption = (
         f"{family} power flow time per instance. Speedups are relative to "
         f"{reference} with 100 workers. The last column shows how many of the "
-        "$B$ instances converged. The benchmarks used an NVIDIA RTX PRO 5000 "
+        "$B$ instances converged. The original paper used an NVIDIA RTX PRO 5000 "
         "Blackwell GPU and an AMD EPYC 7453 CPU."
     )
     columns = (

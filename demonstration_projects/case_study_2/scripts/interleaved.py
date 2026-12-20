@@ -13,7 +13,7 @@ import uuid
 
 import numpy as np
 
-from benchmarks.case_study_2.distribution_gradient_time import prepare, save
+from scripts.distribution_gradient_time import prepare, save
 
 WARMUPS = 6
 REPEATS = 30
@@ -162,7 +162,7 @@ def time_phase(folder, phase, problems, case, batch, trace):
         reports[method] = {}
         calls[method], outputs[method] = jax_call(problem, phase, reports[method])
     if phase == "forward" and trace["kind"] == "transmission":
-        from benchmarks.case_study_2.gpusim2grid_forward import grid_from_network, sweep
+        from scripts.gpusim2grid_forward import grid_from_network, sweep
         import gpusim2grid
 
         net, powers = problems["native_gpu"][:2]
@@ -272,7 +272,7 @@ def run_gpu(output, cases, gpu, batches, omit_cudss_joint, inputs=None):
                 sys.executable,
                 "-u",
                 "-m",
-                "benchmarks.case_study_2.interleaved",
+                "scripts.interleaved",
                 case,
                 str(batch),
                 str(inputs or output / "inputs"),
@@ -280,7 +280,7 @@ def run_gpu(output, cases, gpu, batches, omit_cudss_joint, inputs=None):
             ]
             if f"{case}:{batch}" in omit_cudss_joint:
                 args.append("--omit-cudss-joint")
-            subprocess.run(args, env=environment, check=True)
+            subprocess.run(args, cwd=Path(__file__).resolve().parents[1], env=environment, check=True)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ import numpy as np
 
 
 def read_case(name):
-    path = Path(__file__).parent / "matpower" / f"{name}.m.gz"
+    path = Path(__file__).resolve().parents[1] / "data/matpower" / f"{name}.m.gz"
     with gzip.open(path, "rt") as stream:
         text = stream.read()
     case = {"baseMVA": float(re.search(r"mpc.baseMVA = ([\d.]+);", text)[1])}
@@ -25,7 +25,7 @@ def activsg_case(args, rng):
     import jax.numpy as jnp
     from sageflex.networks import TransmissionNetwork
     from sageflex.networks.transmission_nr_sparse import transmission_case_from_ppc
-    from benchmarks.case_study_2.transmission_forward import solve_transmission
+    from scripts.transmission_forward import solve_transmission
 
     case = read_case(args.case)
     bus, gen, base = case["bus"], case["gen"], case["baseMVA"]

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy import sparse
 
-from benchmarks.case_study_2.distribution_forward import (
+from demonstration_projects.case_study_2.scripts.distribution_forward import (
     CompactOpenDSSReference, compact_distribution_case, compact_reference_setup,
 )
 

@@ -40,7 +40,7 @@ def external_transmission(
 
 
 def write_table(document, output):
-    from benchmarks.case_study_2.distribution_gradient_accuracy import (
+    from scripts.distribution_gradient_accuracy import (
         table_groups,
         table,
     )

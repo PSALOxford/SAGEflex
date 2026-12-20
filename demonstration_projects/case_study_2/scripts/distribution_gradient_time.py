@@ -10,10 +10,10 @@ from pathlib import Path
 import time
 from types import SimpleNamespace
 import numpy as np
-from benchmarks.case_study_2.distribution_forward import distribution_case
-from benchmarks.case_study_2.transmission_forward import transmission_case
+from scripts.distribution_forward import distribution_case
+from scripts.transmission_forward import transmission_case
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 METHODS = {
     "native_gpu": "native_lu",
     "native_cpu": "native_lu",
@@ -353,7 +353,7 @@ def record_phase(record, path, progress, phase):
 
 
 def write_table(document, output):
-    from benchmarks.case_study_2.distribution_gradient_accuracy import (
+    from scripts.distribution_gradient_accuracy import (
         table_groups,
         table,
     )

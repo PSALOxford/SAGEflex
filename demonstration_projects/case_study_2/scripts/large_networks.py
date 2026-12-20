@@ -69,7 +69,7 @@ def paper_statistics(forward, gradients):
 def plot_large_networks(document, output):
     import matplotlib.pyplot as plt
     from matplotlib.patches import Patch
-    from benchmarks.paper_style import STYLE, save_figure
+    from visualisation.paper_style import STYLE, save_figure
 
     methods = [
         ("reference_1", "External CPU: 1 worker", "#9b5265", "o"),

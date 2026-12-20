@@ -15,17 +15,17 @@ def prepare_reference(setup, ready):
     _setup = setup
     if setup["kind"] == "distribution":
         if setup.get("representation") == "compact":
-            from benchmarks.case_study_2.distribution_forward import (
+            from scripts.distribution_forward import (
                 CompactOpenDSSReference,
             )
 
             _reference = CompactOpenDSSReference(setup)
         else:
-            from benchmarks.case_study_2.distribution_forward import OpenDSSReference
+            from scripts.distribution_forward import OpenDSSReference
 
             _reference = OpenDSSReference(setup["network"])
     else:
-        from benchmarks.case_study_2.transmission_forward import (
+        from scripts.transmission_forward import (
             PandapowerBatchReference,
         )
 
@@ -144,7 +144,7 @@ def measure_batches(network, solve_one, powers, args):
 def measure_external(inputs_directory, output, settings):
     """Measure persistent CPU pools; include dispatch and voltage return."""
     global _reference, _setup
-    from benchmarks.case_study_2.distribution_forward import CompactOpenDSSReference
+    from scripts.distribution_forward import CompactOpenDSSReference
 
     with (inputs_directory / "setup.pkl").open("rb") as stream:
         setup = pickle.load(stream)
@@ -215,8 +215,8 @@ def measure_native(inputs_directory, output, option, settings):
     """Build the selected solver and time the same saved load scenarios."""
     import jax
     from types import SimpleNamespace
-    from benchmarks.case_study_2.distribution_forward import distribution_case
-    from benchmarks.case_study_2.transmission_forward import transmission_case
+    from scripts.distribution_forward import distribution_case
+    from scripts.transmission_forward import transmission_case
 
     case = json.loads((inputs_directory / "case.json").read_text())
     solver = {
@@ -388,7 +388,7 @@ def collect_forward(root, cases, reference_catalogue=None, pooled=None):
 def plot_catalogue(document, output):
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
-    from benchmarks.paper_style import STYLE, save_figure
+    from visualisation.paper_style import STYLE, save_figure
 
     methods = [
         ("reference_1", "CPU (1 worker)", "#9b5265", "o"),

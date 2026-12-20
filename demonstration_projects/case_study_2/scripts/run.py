@@ -3,7 +3,7 @@
 import argparse
 from datetime import datetime, timezone
 import hashlib
-from importlib import metadata
+from importlib import metadata, resources
 import json
 import os
 from pathlib import Path
@@ -15,99 +15,17 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
-ROOT = Path(__file__).resolve().parents[2]
-CASES = {
-    "distribution": (
-        "bmatrixVal",
-        "4Bus-DY-Bal",
-        "4Bus-YY-Bal",
-        "4Bus-YY-Bal-xfmr",
-        "ieee13",
-        "13BusOxEmf",
-        "13BusXfmr",
-        "ieee123",
-        "eulv_reduced",
-        "n5_1",
-        "n5_2",
-        "n4_3",
-        "n2_5",
-        "n5_7",
-        "n3_5",
-        "n5_6",
-        "n4_1",
-        "n10_1",
-        "n4_2",
-        "n4_6",
-        "n10_3",
-        "n4_5",
-        "n10_5",
-        "n10_2",
-        "n5_4",
-        "n10_6",
-        "n5_8",
-        "n1_3",
-        "n1_2",
-        "n10_4",
-        "n3_4",
-        "n3_6",
-        "eulv",
-        "n1_1",
-        "n3_2",
-        "n5_5",
-        "n1_4",
-        "n3_3",
-        "n4_4",
-        "n3_1",
-        "n2_4",
-        "n2_3",
-        "n2_2",
-        "n2_1",
-        "n5_3",
-        "ieee8500",
-        "ieee8500_multi_10",
-        "ieee8500_multi_100",
-    ),
-    "transmission": (
-        "case4gs",
-        "case5",
-        "case6ww",
-        "case9",
-        "create_cigre_network_hv",
-        "case14",
-        "case24_ieee_rts",
-        "GBreducednetwork",
-        "case30",
-        "case_ieee30",
-        "case33bw",
-        "case39",
-        "case57",
-        "case89pegase",
-        "case118",
-        "case145",
-        "iceland",
-        "case_illinois200",
-        "case300",
-        "case1354pegase",
-        "GBnetwork",
-        "case2848rte",
-        "case2869pegase",
-        "case3120sp",
-        "case9241pegase",
-        "ACTIVSg25k",
-        "ACTIVSg70k",
-    ),
-}
-BATCH_SIZES = (1, 100)
-WORKERS = (1, 100)
-SEED = 0
-WARMUPS = 1
-REPEATS = 5
+ROOT = Path(__file__).resolve().parents[1]
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+
+from conf.config import BATCH_SIZES, CASES, REPEATS, SEED, WARMUPS, WORKERS
 
 
 def build_inputs(case, kind, output):
     import numpy as np
-    from benchmarks.case_study_2.distribution_forward import distribution_case
-    from benchmarks.case_study_2.transmission_forward import transmission_case
+    from scripts.distribution_forward import distribution_case
+    from scripts.transmission_forward import transmission_case
 
     settings = SimpleNamespace(
         case=case,
@@ -153,7 +71,7 @@ def build_inputs(case, kind, output):
 
 
 def execute_job(job):
-    from benchmarks.case_study_2.forward_catalogue import (
+    from scripts.forward_catalogue import (
         measure_native,
         measure_external,
     )
@@ -169,7 +87,7 @@ def execute_job(job):
     elif role == "external-forward":
         measure_external(inputs, root / role / case, settings)
     elif role == "external-gradient":
-        from benchmarks.case_study_2.distribution_gradient_accuracy import (
+        from scripts.distribution_gradient_accuracy import (
             measure_external_gradients,
         )
 
@@ -179,7 +97,7 @@ def execute_job(job):
             inputs, root / role / job["option"] / case, job["option"], settings
         )
     else:
-        from benchmarks.case_study_2.distribution_gradient_time import measure_gradients
+        from scripts.distribution_gradient_time import measure_gradients
 
         measure_gradients(
             case,
@@ -193,13 +111,13 @@ def execute_job(job):
 
 def write_tables(forward, gradients, figures):
     """Use the same six tables for a fresh run and the paper records."""
-    from benchmarks.case_study_2.large_networks import paper_statistics
-    from benchmarks.case_study_2 import distribution_forward, transmission_forward
-    from benchmarks.case_study_2 import (
+    from scripts.large_networks import paper_statistics
+    from scripts import distribution_forward, transmission_forward
+    from scripts import (
         distribution_gradient_time,
         transmission_gradient_time,
     )
-    from benchmarks.case_study_2 import (
+    from scripts import (
         distribution_gradient_accuracy,
         transmission_gradient_accuracy,
     )
@@ -215,13 +133,13 @@ def write_tables(forward, gradients, figures):
 
 
 def render(output, cases, reference_catalogue=None, rechecks=()):
-    from benchmarks.case_study_2.compare_pr import pooled_times
-    from benchmarks.case_study_2.distribution_gradient_accuracy import collect_gradients
-    from benchmarks.case_study_2.forward_catalogue import (
+    from scripts.compare_pr import pooled_times
+    from scripts.distribution_gradient_accuracy import collect_gradients
+    from scripts.forward_catalogue import (
         collect_forward,
         plot_catalogue,
     )
-    from benchmarks.case_study_2.large_networks import plot_large_networks
+    from scripts.large_networks import plot_large_networks
 
     figures = output / "figures"
     figures.mkdir(exist_ok=True)
@@ -235,16 +153,20 @@ def render(output, cases, reference_catalogue=None, rechecks=()):
 
 def run_experiments(output, cases, stage, gpu, timeout, omit_cudss_joint=()):
     output.mkdir(parents=True, exist_ok=True)
+    package = Path(str(resources.files("sageflex")))
     source_files = [
-        *sorted((ROOT / "src/sageflex").rglob("*.py")),
+        *sorted(package.rglob("*.py")),
+        *sorted((ROOT / "data/matpower").glob("*.gz")),
         *sorted(Path(__file__).parent.glob("*.py")),
-        ROOT / "benchmarks/paper_style.py",
+        *sorted((ROOT / "conf").glob("*.py")),
+        ROOT / "visualisation/paper_style.py",
         ROOT / "pyproject.toml",
         ROOT / "uv.lock",
     ]
     hashes = {}
     for path in source_files:
-        relative = path.relative_to(ROOT)
+        relative = (Path("src/sageflex") / path.relative_to(package)
+                    if path.is_relative_to(package) else path.relative_to(ROOT))
         hashes[str(relative)] = hashlib.sha256(path.read_bytes()).hexdigest()
         saved = output / "source" / relative
         saved.parent.mkdir(parents=True, exist_ok=True)
@@ -260,7 +182,7 @@ def run_experiments(output, cases, stage, gpu, timeout, omit_cudss_joint=()):
         source_sha256=hashes,
         python=sys.version,
         platform=platform.platform(),
-        cpu_model=subprocess.check_output(["lscpu"], text=True),
+        cpu_model=subprocess.check_output(["lscpu"], text=True) if shutil.which("lscpu") else platform.processor(),
         gpu_inventory=subprocess.check_output(
             [
                 "nvidia-smi",
@@ -268,8 +190,8 @@ def run_experiments(output, cases, stage, gpu, timeout, omit_cudss_joint=()):
                 "--format=csv",
             ],
             text=True,
-        ),
-        cpu_affinity=sorted(os.sched_getaffinity(0)),
+        ) if shutil.which("nvidia-smi") else "",
+        cpu_affinity=sorted(os.sched_getaffinity(0)) if sys.platform == "linux" else None,
         packages={
             name: metadata.version(name)
             for name in (
@@ -335,7 +257,7 @@ def run_experiments(output, cases, stage, gpu, timeout, omit_cudss_joint=()):
                 command = [
                     sys.executable,
                     "-m",
-                    "benchmarks.case_study_2.run",
+                    "scripts.run",
                     "--job",
                     str(path),
                 ]
@@ -388,7 +310,7 @@ def run_experiments(output, cases, stage, gpu, timeout, omit_cudss_joint=()):
                             f'{name} failed; inspect {path.with_suffix(".log")}'
                         )
     if stage == "all":
-        from benchmarks.case_study_2.interleaved import run_gpu
+        from scripts.interleaved import run_gpu
 
         run_gpu(output, cases, gpu, BATCH_SIZES, omit_cudss_joint)
         render(output, cases)
@@ -396,7 +318,9 @@ def run_experiments(output, cases, stage, gpu, timeout, omit_cudss_joint=()):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path)
+    destination = parser.add_mutually_exclusive_group(required=True)
+    destination.add_argument("--output", type=Path)
+    destination.add_argument("--job", type=Path, help=argparse.SUPPRESS)
     parser.add_argument(
         "--cases",
         nargs="+",
@@ -425,12 +349,18 @@ if __name__ == "__main__":
     parser.add_argument("--omit-cudss-joint", nargs="+", default=(), metavar="NETWORK:B",
                         help="Omit cuDSS value and gradient calls that exceed GPU memory.")
     parser.add_argument("--timeout", type=float, default=3600)
-    parser.add_argument("--job", type=Path)
     args = parser.parse_args()
+    if args.output is not None:
+        args.output = (ROOT / args.output).resolve()
+    if args.inputs is not None:
+        args.inputs = (ROOT / args.inputs).resolve()
+    if args.reference_catalogue is not None:
+        args.reference_catalogue = (ROOT / args.reference_catalogue).resolve()
+    args.rechecks = [(ROOT / path).resolve() for path in args.rechecks]
     if args.job:
         execute_job(json.loads(args.job.read_text()))
     elif args.stage == "gpu":
-        from benchmarks.case_study_2.interleaved import run_gpu
+        from scripts.interleaved import run_gpu
 
         run_gpu(args.output, args.cases, args.gpu, args.batches, args.omit_cudss_joint, args.inputs)
     elif args.stage == "plot":

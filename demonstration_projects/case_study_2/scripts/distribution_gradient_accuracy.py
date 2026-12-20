@@ -5,12 +5,12 @@ import csv
 import json
 import pickle
 import numpy as np
-from benchmarks.case_study_2.distribution_forward import (
+from scripts.distribution_forward import (
     OpenDSSReference,
     CompactOpenDSSReference,
 )
-from benchmarks.case_study_2.transmission_forward import PandapowerBatchReference
-from benchmarks.case_study_2.distribution_gradient_time import (
+from scripts.transmission_forward import PandapowerBatchReference
+from scripts.distribution_gradient_time import (
     DIRECTION_SEED,
     METHODS,
     digest,
@@ -57,7 +57,7 @@ def external_distribution(scales, *, reference, setup, normalization, rated):
 
 
 def independent_case(inputs_directory):
-    from benchmarks.case_study_2.transmission_gradient_accuracy import (
+    from scripts.transmission_gradient_accuracy import (
         external_transmission,
     )
 
@@ -464,7 +464,7 @@ def table(kind, cases, groups, metric):
         if kind == "transmission":
             title += " Where fewer than $2B$ checks were completed, subscripts give the count out of $2B$."
         continued = f"{kind} gradient error"
-    title += " The benchmarks used an NVIDIA RTX PRO 5000 Blackwell GPU and an AMD EPYC 7453 CPU."
+    title += " The original paper used an NVIDIA RTX PRO 5000 Blackwell GPU and an AMD EPYC 7453 CPU."
     label = f"app:joint-{kind}-{metric}"
     lines = [
         r"\begingroup",
