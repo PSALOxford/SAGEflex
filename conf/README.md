@@ -25,7 +25,7 @@ uv run sageflex train conf/hems/ippo_hedge_smoke.py
 ```
 
 Every runnable config starts with its required `data_path`, a subpath below the
-repository `data/` directory. `profile_assignments` lower in the file contains only
+project `data/` directory. `profile_assignments` lower in the file contains only
 static source assignments and their seed.
 Configs may deliberately share one verified package: the HEMS examples above
 all use `data/hems`, so initialization and verification happen once.
@@ -44,10 +44,9 @@ and algorithm.
 It expects the tutorial's verified `data/hedge-study` package and retains the
 four sample homes' converted demand and solar peak powers.
 
-## Figure 4 training examples
+## Three-site training examples
 
-Choose a file such as `conf/tutorials/distnet_mappo.py` in the
-[training matrix](../docs/tutorials/index.md). The notebooks prepare the
-profiles in `data/tutorial_three_sites`. The paper and notebooks share the
-site definitions in `conf/tutorials/figure4.py`. The learner settings and
-tutorial output paths are in `conf/tutorials/three_sites.py`.
+The [training notebooks](../docs/tutorials/index.md) use
+`sageflex.examples.three_site_dispatch`. To edit files instead, initialise
+the [three-site project](../demonstration_projects/three_site_dispatch/README.md).
+Both use the settings in `src/sageflex/examples/three_sites.py`.

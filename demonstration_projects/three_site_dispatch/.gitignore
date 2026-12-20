@@ -1,0 +1,15 @@
+.venv/
+.sageflex/
+__pycache__/
+.ipynb_checkpoints/
+.cache/
+*.log
+!/results/runs/
+!/results/figures/
+!/results/tables/
+/results/runs/*
+/results/figures/*
+/results/tables/*
+!/results/*/.gitkeep
+/data/three_sites/
+/data/charging/

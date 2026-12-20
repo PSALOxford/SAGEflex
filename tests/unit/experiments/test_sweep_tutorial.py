@@ -92,16 +92,16 @@ def test_tutorial_sweep_changes_only_learning_rate(monkeypatch):
 
 
 def test_notebook_sweep_derives_selection_from_relative_mappo_config(monkeypatch):
-    monkeypatch.chdir(ROOT / "conf" / "tutorials")
+    monkeypatch.chdir(ROOT / "demonstration_projects" / "three_site_dispatch" / "conf" / "distnet")
     grid = SweepSpec(
-        base_config_path="distnet_mappo.py",
+        base_config_path="mappo.py",
         parameters={"learning_rate": Grid((0.0005, 0.002))},
         train_seeds=(48,), seed_aggregation="mean",
         candidate_count=2, sampler_seed=42, execution="sequential",
     )
     spec = load_sweep_spec(grid)
 
-    assert Path(spec.base_config_path) == Path.cwd() / "distnet_mappo.py"
+    assert Path(spec.base_config_path) == Path.cwd() / "mappo.py"
     assert spec.validation_objective == "validation/episode_return_mean"
     assert spec.direction == "maximize"
 
