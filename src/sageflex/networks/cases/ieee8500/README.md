@@ -38,6 +38,6 @@ schematically. These symbol positions never enter the electrical equations.
 Saved drawing inputs contain no trained policy or fixed agent population.
 
 Recreate the bundle from those read-only inputs with
-`benchmarks/numerics/power_flow/import_ieee8500.py`. OpenDSS runs on a temporary
+`tests/benchmarks/numerics/power_flow/import_ieee8500.py`. OpenDSS runs on a temporary
 source copy. Installed SAGEflex loads only the exported arrays and does not
 need OpenDSS or access to the GradMA folder.

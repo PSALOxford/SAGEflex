@@ -33,7 +33,7 @@ def distribution_fixed_demand_indices(network_name: str) -> tuple[int, ...]:
     if network_name == "ieee8500" or network_name.startswith("ieee8500_multi_"):
         from sageflex.networks.ieee8500 import feeder_node_maps
 
-        with np.load(str(files("sageflex.data").joinpath("networks/ieee8500/network.npz"))) as archive:
+        with np.load(str(files("sageflex.networks").joinpath("cases/ieee8500/network.npz"))) as archive:
             num_feeders = 1 if network_name == 'ieee8500' else int(network_name.removeprefix('ieee8500_multi_'))
             node_maps = feeder_node_maps(archive['node_names'], num_feeders)
             return tuple(int(index) for mapped in node_maps
@@ -41,7 +41,7 @@ def distribution_fixed_demand_indices(network_name: str) -> tuple[int, ...]:
     import pandas as pd
     from sageflex.networks.Network_3ph_pf import Network_3ph, bus_loads_va
 
-    root = files("sageflex.data").joinpath("networks")
+    root = files("sageflex.networks").joinpath("cases")
     if network_name == "ieee13":
         buses = Network_3ph.ieee13_buses()
     elif network_name == "ieee123":

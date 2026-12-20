@@ -179,7 +179,7 @@ class DistributionNetwork:
             are excluded. Discovery reads package resources on the host.
             Parameterized ``ieee8500_multi_N`` names are not enumerated.
         """
-        root = files("sageflex.data").joinpath("networks")
+        root = files("sageflex.networks").joinpath("cases")
         csv_networks = (
             folder.name.removesuffix("_dss")
             for folder in root.iterdir()
