@@ -6,6 +6,7 @@ on:
     paths:
     - '.github/workflows/tests.yml'
     - 'src/sageflex/**'
+    - 'demonstration_projects/**'
     - 'conf/**'
     - 'ci/tests.sh'
     - 'ci/check_pr_build.sh'
@@ -13,7 +14,7 @@ on:
     - 'ci/check_multi_device.sh'
     - 'ci/prepare_verified_data.py'
     - 'tests/**'
-    - '!tests/unit/benchmarks/**'
+    - '!tests/benchmarks/**'
     - 'docs/**/*.py'
     - pyproject.toml
     - uv.lock
@@ -22,6 +23,7 @@ on:
     paths:
     - '.github/workflows/tests.yml'
     - 'src/sageflex/**'
+    - 'demonstration_projects/**'
     - 'conf/**'
     - 'ci/tests.sh'
     - 'ci/check_pr_build.sh'
@@ -29,7 +31,7 @@ on:
     - 'ci/check_multi_device.sh'
     - 'ci/prepare_verified_data.py'
     - 'tests/**'
-    - '!tests/unit/benchmarks/**'
+    - '!tests/benchmarks/**'
     - 'docs/**/*.py'
     - pyproject.toml
     - uv.lock
