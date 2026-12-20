@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 
 REALISTIC_DEFAULT_PROFILE_ROOT = (
-    Path(__file__).parent / "envs" / "realistic_default_data"
+    Path(__file__).parents[1] / "examples" / "datasets" / "realistic_default"
 )
 
 
@@ -580,7 +580,7 @@ def initialise_data_package(
     if output_path is None:
         while True:
             candidate = _read_answer(
-                "Which subpath below repository data/ should hold the package?\n"
+                "Which subpath below project data/ should hold the package?\n"
                 "Example answer: my-study",
                 input_fn,
             )
