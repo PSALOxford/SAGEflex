@@ -3,7 +3,7 @@
 import jax.numpy as jnp
 
 from sageflex.envs import DistNetEnv
-from charger import CHARGER
+from devices.charger import CHARGER
 
 
 class ChargingEnv(DistNetEnv):

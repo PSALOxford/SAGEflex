@@ -32,14 +32,14 @@ Inference policies still accept public `TimeStep` dictionaries. See the
 
 ## Complete MADDPG example
 
-Download {download}`maddpg.py <../../project_demo/maddpg.py>` and
-{download}`hems_maddpg.py <../../project_demo/hems_maddpg.py>`.
+Download {download}`maddpg.py <../../demonstration_projects/ev_charging/algorithms/maddpg.py>` and
+{download}`hems_maddpg.py <../../docs/tutorials/examples/hems_maddpg.py>`.
 Copy them into `projects/maddpg/`, then initialise data, verify it, and train:
 
 ```shell
 mkdir -p projects/maddpg
-cp project_demo/maddpg.py projects/maddpg/maddpg.py
-cp project_demo/hems_maddpg.py projects/maddpg/experiment.py
+cp demonstration_projects/ev_charging/algorithms/maddpg.py projects/maddpg/maddpg.py
+cp docs/tutorials/examples/hems_maddpg.py projects/maddpg/experiment.py
 uv run sageflex init-data --config projects/maddpg/experiment.py
 uv run sageflex verify-data data/tutorial_maddpg_24h \
   --config projects/maddpg/experiment.py

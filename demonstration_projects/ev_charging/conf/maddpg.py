@@ -1,7 +1,7 @@
 """Use the same charging sites with the project learner."""
 
-from config import config as charging
-from maddpg import MADDPG
+from conf.mappo import config as charging
+from algorithms.maddpg import MADDPG
 
 config = dict(charging)
 config["total_updates"] = config.pop("training_updates")

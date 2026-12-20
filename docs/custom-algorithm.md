@@ -9,8 +9,8 @@ loop in one module. Select it with an explicit `AlgorithmDefinition`; there
 is no registry or algorithm-name dispatch.
 
 For a complete implementation, download
-{download}`maddpg.py <../project_demo/maddpg.py>` and
-{download}`hems_maddpg.py <../project_demo/hems_maddpg.py>`.
+{download}`maddpg.py <../demonstration_projects/ev_charging/algorithms/maddpg.py>` and
+{download}`hems_maddpg.py <../docs/tutorials/examples/hems_maddpg.py>`.
 {doc}`how-to/maddpg` gives the equations and the commands to
 initialize data, verify it, train, evaluate and plot dispatch. Do not replace
 the example's objective with a toy loss just to exercise the interface.

@@ -7,7 +7,7 @@ This tutorial adapts MADDPG with n-step targets and the current-joint-action
 actor objective in Section 4. It does not implement the paper's policy ensembles.
 Download the implementation:
 
-{download}`Download maddpg.py <../../project_demo/maddpg.py>`
+{download}`Download maddpg.py <../../demonstration_projects/ev_charging/algorithms/maddpg.py>`
 
 The default experiment runs 500 updates. It
 matches the maintained HEMS IPPO experiment's fleet, physical horizon,
@@ -338,7 +338,7 @@ Read that file in mathematical order:
 
 ## 9. Create the experiment config
 
-Download {download}`hems_maddpg.py <../../project_demo/hems_maddpg.py>` and
+Download {download}`hems_maddpg.py <../../docs/tutorials/examples/hems_maddpg.py>` and
 save it as `projects/maddpg/experiment.py`.
 
 The downloaded config imports `MADDPG` and assigns it directly as

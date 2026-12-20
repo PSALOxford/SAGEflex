@@ -8,14 +8,14 @@ import pandas as pd
 import sageflex
 
 
-def prepare_profiles(config):
+def prepare_profiles(config, *, print_fn=print):
     daily = pd.read_csv(Path(__file__).with_name("profiles.csv"))
     scales = [0.80, 0.90, 1.00, 0.85, 0.95, 0.90, 0.86, 0.98, 0.92, 0.84, 0.94, 0.99]
     # Use one tariff, one building profile, two EV schedules and one feeder profile.
     answers = iter([
         "24", "60", str(len(scales)), "yes", "yes", "1,4", "no", "1", "no", "1:1,2:1,3:2,4:1",
     ])
-    destination = sageflex.init_data(config=config, input_fn=lambda prompt: next(answers))
+    destination = sageflex.init_data(config=config, input_fn=lambda prompt: next(answers), print_fn=print_fn)
     time = np.arange(len(daily) * len(scales))
     price = np.tile(daily.price_GBP_per_kWh, len(scales))
     pd.DataFrame({

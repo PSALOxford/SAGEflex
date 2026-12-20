@@ -4,14 +4,14 @@ import os
 
 from sageflex.algorithms.mappo import MAPPO
 from sageflex.envs.distnet_env import EnvironmentParameters
-from charging_env import ChargingEnv
+from envs.charging_env import ChargingEnv
 
 
 config = dict(
     algorithm=MAPPO, environment=ChargingEnv, network_name="ieee13",
     environment_options=dict(environment_parameters=EnvironmentParameters(capacity_scale=1.0)),
     hours=24, dt=1.0, action_type="continuous",
-    data_path="tutorial_ev_sessions",
+    data_path="data/charging",
     profile_assignments=dict(
         assignment=dict(
             agents="shared", devices=dict(demand="shared", charger="unique"),
@@ -33,7 +33,7 @@ config = dict(
     training_updates=400, updates_per_chunk=5, validation_interval_chunks=4,
     selection_strategy="validation", validation_seeds=(101,),
     validation_fraction=0.25, test_fraction=0.25,
-    runs_directory=os.getenv("SAGEFLEX_TUTORIAL_OUTPUT_ROOT", "runs/charging"),
+    runs_directory=os.getenv("SAGEFLEX_TUTORIAL_OUTPUT_ROOT", "results/runs"),
 )
 if os.getenv("SAGEFLEX_TUTORIAL_MODE") == "ci":
     config.update(num_parallel_envs=4, training_updates=2, updates_per_chunk=1, validation_interval_chunks=1)
