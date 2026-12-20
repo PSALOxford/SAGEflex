@@ -30,6 +30,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
+    from sageflex.project import DEMOS
+
+    init_parser = commands.add_parser("init", help="Create a research project or list the demonstrations.")
+    init_parser.add_argument("directory", nargs="?", help="New or empty project directory.")
+    contents = init_parser.add_mutually_exclusive_group()
+    contents.add_argument("--demo", choices=DEMOS, help="Initialise a specific demonstration project.")
+    contents.add_argument("--demos", action="store_true", help="Initialise every demonstration in its own folder.")
+    contents.add_argument("--list-demos", action="store_true", help="List the available demonstrations.")
+
     init_data_parser = commands.add_parser(
         "init-data",
         help="Interactively create a reusable profile-data package.",
@@ -172,6 +181,18 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> None:
     """Parse one command and import its numerical implementation lazily."""
     args = build_parser().parse_args(argv)
+    if args.command == "init":
+        from sageflex.project import DEMOS, init_project
+
+        if args.list_demos:
+            print("\n".join(DEMOS))
+            return
+        if not args.directory:
+            build_parser().error("sageflex init requires a directory or --list-demos")
+        destination = init_project(args.directory, demo=args.demo, demos=args.demos)
+        print(f"Created SAGEflex {'projects' if args.demos else 'project'} at {destination}")
+        return
+
     if args.command == "init-data":
         from sageflex.data.terminal import DataTerminalUI
 
