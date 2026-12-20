@@ -76,19 +76,4 @@ hardware-variation
 joint-constraints
 coupled-gradmap
 multiple-feeders
-Runtime archive <../benchmarks>
-Learning archive <../science-baselines>
 ```
-
-## Historical measurement records
-
-The earlier [runtime](../benchmarks.md) and [learning](../science-baselines.md)
-records describe their own source revisions. Do not combine them with the
-paper’s measurements. The pilot studies below include negative results.
-
-| Study | Retained evidence |
-| --- | --- |
-| Mild five-feeder congestion | {download}`Measurements and configurations <five-feeders.json>` |
-| Seasonal congestion | {download}`Full test with no overcurrent in either arm <congestion-coordination.json>` |
-| Higher background demand | {download}`Failed physical screens <congestion-demand-balance.json>` |
-| Cross-season frozen B | {download}`Reduced overcurrent with SOC/cost regressions <cross-season-congestion.json>` |

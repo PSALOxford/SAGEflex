@@ -1831,17 +1831,6 @@ update mean costs fall from 14.476 to 11.536, 19.142 to 16.811, 21.305 to
 18.398, and 21.255 to 18.411 GBP. This is practical end-to-end customization
 evidence, not a multi-seed convergence claim.
 
-The committed {doc}`benchmarks` evidence records CPU and GPU compile time,
-throughput, host/device memory, hardware, runtime, source, data, and exact
-replay commands. The {doc}`science-baselines` page is generated from three
-schema-validated, clean-source GPU records sharing one commit, lockfile, and
-dataset identity. Their three-seed held-out costs are 27.549373 ± 0.230003 GBP
-for HEMS, 921.683852 ± 104.531726 GBP for distribution, and 931.936549 ±
-93.691273 GBP for transmission-distribution. These are practical protocol
-calibrations, not convergence, feasibility, safety, or differentiability
-claims; all recorded constraint outcomes remain visible and only the dedicated
-HEMS fixture is certified.
-
 The `performance evidence` workflow now measures the accepted frozen
 state-layout spike plus the real HEMS profile-gather and network-scan paths at
 quick and acceptance sizes on relevant pull requests, `main` updates, and a

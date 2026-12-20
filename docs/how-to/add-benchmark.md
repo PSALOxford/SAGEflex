@@ -24,12 +24,9 @@ The default run should perform the complete experiment; explicit options may
 select a subset. Remote launch scripts should call the same `run.py`.
 
 See the {download}`paper experiment guide <../../demonstration_projects/PAPER.md>` for current examples.
-The `architecture` and `science` directories contain historical evidence,
-not a framework for new benchmarks. Keep raw measurements separate from plots;
-do not hand-edit results to match a figure.
+Keep raw measurements separate from plots. Do not hand-edit results to match a figure.
 
 Use a small correct-use check for changes to an entry point. Run expensive
 experiments only under their stated measurement protocol.
 
-See {doc}`../reproducibility/methodology`, {doc}`../benchmarks`, and
-{doc}`../science-baselines`.
+See {doc}`../reproducibility/methodology`.
