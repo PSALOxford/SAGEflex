@@ -46,8 +46,7 @@ def test_three_site_tutorials_load_without_a_demo_project(tmp_path, monkeypatch)
             assert config.data_path == "data/three_sites"
 
 
-def test_tutorial_configs_can_share_a_folder_without_overwriting_each_other(tmp_path, monkeypatch):
-    import sageflex
+def test_tutorial_configs_are_editable_without_generating_python_files(tmp_path, monkeypatch):
     from sageflex.algorithms.mappo import MAPPO
     from sageflex.envs import DistNetEnv
     from sageflex.examples import three_site_dispatch
@@ -55,8 +54,10 @@ def test_tutorial_configs_can_share_a_folder_without_overwriting_each_other(tmp_
     monkeypatch.chdir(tmp_path)
     base = three_site_dispatch(DistNetEnv, MAPPO, learning_rate=0.0005)
     shared = three_site_dispatch(DistNetEnv, MAPPO, split_battery=True, share_parameters=True)
-    assert sageflex.load_config(base.config_source_path).learning_rate == 0.0005
-    assert sageflex.load_config(shared.config_source_path).agent_parameter_groups == {
+    assert base.config_source_path is shared.config_source_path is None
+    assert not (tmp_path / "results").exists()
+    assert base.learning_rate == 0.0005
+    assert shared.agent_parameter_groups == {
         "A": "one_battery", "B": "one_battery",
     }
     assert (tmp_path / "data/three_sites/verification.json").is_file()

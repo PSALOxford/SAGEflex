@@ -136,7 +136,7 @@ class IPPOLearnerState:
     rollout_state: IPPORolloutState | None = None
 
 
-@dataclass(frozen=True)
+@dataclass
 class _IPPOConfig(BaseTrainingConfig):
     """Neural and rollout choices shared by IPPO constraint methods.
 
@@ -197,7 +197,7 @@ class _IPPOConfig(BaseTrainingConfig):
     """
 
 
-@dataclass(frozen=True)
+@dataclass
 class TrainingConfig(_IPPOConfig):
     """Fixed-penalty IPPO experiment configuration."""
 
@@ -205,7 +205,7 @@ class TrainingConfig(_IPPOConfig):
     """Number of PPO updates."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class PrimalDualTrainingConfig(_IPPOConfig):
     """IPPO policy optimisation with projected dual-ascent constraints."""
 

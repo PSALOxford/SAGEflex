@@ -2,12 +2,12 @@
 
 import json
 import os
-import tempfile
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import sageflex
+from sageflex.algorithm_tools.configuration import _build_config
 from sageflex.algorithms.gradmap import GRADMAP
 from sageflex.algorithms.qmix import QMIX
 from sageflex.project import project_root
@@ -235,7 +235,7 @@ def three_site_dispatch(
     """Prepare the example profiles and return a trainable, replayable configuration.
 
     Choose HEMS, DistNetEnv or TransDistNetEnv and IPPO, MAPPO, QMIX or GRADMAP.
-    The Python source stays available to sweeps, checkpoints and evaluation.
+    Edit the returned configuration directly before training or tuning.
     """
     scenario = {HEMS: "hems", DistNetEnv: "distribution", TransDistNetEnv: "coupled"}[environment]
     root = project_root()
@@ -243,19 +243,8 @@ def three_site_dispatch(
     if not profiles.exists():
         prepare_profiles(profiles, print_fn=lambda _: None)
 
-    # Give each call its own source so that later notebook edits cannot change a run.
-    directory = root / "results/runs/configs"
-    directory.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=directory, suffix=".py",
-        prefix=f"{scenario}_{algorithm.name}_", delete=False,
-    ) as source:
-        source.write(
-            f"from sageflex.algorithms.{algorithm.name} import {algorithm.name.upper()}\n"
-            "from sageflex.examples.three_sites import training_case\n\n"
-            f"config = training_case({scenario!r}, {algorithm.name.upper()},\n"
-            f"    training_updates={training_updates!r}, num_parallel_envs={num_parallel_envs!r},\n"
-            f"    learning_rate={learning_rate!r}, split_battery={split_battery!r},\n"
-            f"    share_parameters={share_parameters!r})\n"
-        )
-    return sageflex.load_config(source.name)
+    return _build_config(training_case(
+        scenario, algorithm, training_updates=training_updates,
+        num_parallel_envs=num_parallel_envs, learning_rate=learning_rate,
+        split_battery=split_battery, share_parameters=share_parameters,
+    ))

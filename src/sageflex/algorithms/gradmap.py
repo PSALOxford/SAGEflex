@@ -112,7 +112,7 @@ def _policy_hyperparameters(config: Any) -> tuple[str, float]:
     return config.activation, float(runtime_log_std)
 
 
-@dataclass(frozen=True)
+@dataclass
 class _GradMAPConfig(BaseTrainingConfig):
     """Policy, rollout, and proximal choices shared by both constraint modes."""
 
@@ -179,7 +179,7 @@ class _GradMAPConfig(BaseTrainingConfig):
     """Hidden activation, exactly ``"tanh"`` or ``"relu"``."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class TrainingConfig(_GradMAPConfig):
     """GradMAP with fixed differentiable constraint penalties."""
 
@@ -187,7 +187,7 @@ class TrainingConfig(_GradMAPConfig):
     """Number of fresh gradients followed by cached proximal updates."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class PrimalDualTrainingConfig(_GradMAPConfig):
     """GradMAP with projected dual-ascent constraints."""
 

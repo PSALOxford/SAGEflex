@@ -58,11 +58,10 @@ def project_root(config_path: str | Path | None = None) -> Path:
 
 def source_root(config_path: Path) -> Path:
     """Use one import root for live configs, standalone files and saved runs."""
-    snapshot = config_path.parent / "local_source"
-    if snapshot.is_dir():
-        return snapshot
     root = project_root(config_path)
-    if config_path.is_relative_to(root) and (root / "pyproject.toml").is_file():
+    saved_run = (config_path.parent / "metadata.json").is_file()
+    sweep = (config_path.parent / "sweep.json").is_file()
+    if config_path.is_relative_to(root) and (saved_run or sweep or (root / "pyproject.toml").is_file()):
         return root
     return config_path.parent
 

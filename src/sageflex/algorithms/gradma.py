@@ -110,7 +110,7 @@ def _policy_hyperparameters(config: Any) -> tuple[str, float]:
     return config.activation, float(runtime_log_std)
 
 
-@dataclass(frozen=True)
+@dataclass
 class _GradMAConfig(BaseTrainingConfig):
     """Policy and rollout choices shared by both GradMA constraint modes."""
 
@@ -159,7 +159,7 @@ class _GradMAConfig(BaseTrainingConfig):
     """Hidden activation, exactly ``"tanh"`` or ``"relu"``."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class TrainingConfig(_GradMAConfig):
     """GradMA with fixed differentiable constraint penalties."""
 
@@ -167,7 +167,7 @@ class TrainingConfig(_GradMAConfig):
     """Number of fresh environment-gradient policy updates."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class PrimalDualTrainingConfig(_GradMAConfig):
     """GradMA with projected dual-ascent constraints."""
 

@@ -137,7 +137,7 @@ def load_config(config_path: str | PathLike[str]) -> Any:
     Returns
     -------
     config : dataclass
-        Frozen configuration of the selected algorithm. It includes the
+        Editable configuration of the selected algorithm. It includes the
         resolved episode length and the configuration's source path.
 
     Notes
@@ -265,7 +265,9 @@ def build_experiment(
     ...     action_specs = runtime.environment.action_spec()
     """
     from sageflex.algorithms.api import build_environment_metadata
+    from sageflex.algorithm_tools.configuration import snapshot_config
 
+    config = snapshot_config(config)
     if purpose == "training" and config.training_device_ids is not None:
         from sageflex.env_tools.parallel import initialize_environment_collective
         initialize_environment_collective(config.training_device_ids)
@@ -373,7 +375,7 @@ def build_episode_provider(
 
 
 def train(
-    config: Any,
+    config: Any = None,
     *,
     config_path: str | None = None,
     resume_from: str | None = None,
@@ -383,14 +385,14 @@ def train(
 
     Parameters
     ----------
-    config : dataclass
-        Loaded algorithm configuration. Controls the environment, data,
-        training seed, parallel environments and update budget.
+    config : dataclass, optional
+        Editable experiment settings. Training takes an independent snapshot.
+        Omit this argument to resume from a saved run.
     config_path : str, optional
         Config source path. Defaults to the path retained by ``load_config``.
     resume_from : str, optional
         Existing run directory with a resumable checkpoint. A policy file is
-        insufficient. Source, data and scientific configuration must match.
+        insufficient. The saved configuration takes precedence over config.
     resume_options : mapping of str to object, optional
         Operational overrides when resuming, such as logging and tracking.
         Cannot change the algorithm, physical problem or training budget.
@@ -417,7 +419,10 @@ def train(
     >>> from sageflex.algorithms.ippo import IPPO
     >>> from sageflex.envs import HEMS
     >>> from sageflex.examples import three_site_dispatch
-    >>> config = three_site_dispatch(HEMS, IPPO, training_updates=2, num_parallel_envs=4)
+    >>> config = three_site_dispatch(HEMS, IPPO)
+    >>> config.learning_rate = 0.001
+    >>> config.training_updates = 2
+    >>> config.num_parallel_envs = 4
     >>> training = sageflex.train(config)
     >>> training.completed_updates
     2

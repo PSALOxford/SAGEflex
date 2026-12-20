@@ -470,12 +470,12 @@ def test_load_config_selects_one_project_local_algorithm_entry(
 
             ALGORITHM_NAME = "project_actor_critic"
 
-            @dataclass(frozen=True)
+            @dataclass
             class ProjectConfig(TrainingConfig):
                 def __post_init__(self):
                     super().__post_init__()
                     from algorithm_defaults import TRAINING_UPDATES
-                    object.__setattr__(self, "training_updates", TRAINING_UPDATES)
+                    self.training_updates = TRAINING_UPDATES
 
             def build(config, env):
                 from algorithm_implementation import build

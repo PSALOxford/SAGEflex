@@ -7,9 +7,9 @@ from collections.abc import Callable
 from sageflex.algorithms.api import AlgorithmDefinition
 
 
-@dataclass(frozen=True)
+@dataclass
 class BaseTrainingConfig:
-    """Immutable experiment settings shared by every algorithm.
+    """Editable experiment settings shared by every algorithm.
 
     Runtime objects such as providers, environments, learner state, and output
     handles never belong here. ``build_experiment`` resolves those objects once
@@ -73,9 +73,6 @@ class BaseTrainingConfig:
     dt: float = 0.25
     """Physical timestep in hours; ``0.25`` means 15 minutes."""
 
-    episode_length: int = field(init=False, metadata={"resolved": True})
-    """Resolved number of timesteps, derived exactly as ``hours / dt``."""
-
     updates_per_chunk: int = 10
     """Number of learner updates per chunk reported to the host."""
 
@@ -128,7 +125,7 @@ class BaseTrainingConfig:
     """Fraction of episodes held out for validation."""
 
     environment: type[Any] | None = None
-    """Required module-level environment class imported by the Python config.
+    """Environment class for the experiment.
 
     Built-in and project-local experiments both provide one
     :class:`~sageflex.envs.GridEnv` subclass directly. The artifact layer
@@ -161,11 +158,11 @@ class BaseTrainingConfig:
     """Profile storage mode: ``"auto"``, ``"memory"``, or ``"disk"``."""
 
     episode_provider_factory: Callable[..., Any] | None = None
-    """Optional module-level factory called by ``build_episode_provider``.
+    """Optional factory called by ``build_episode_provider``.
 
     Receives the config and keyword arguments ``purpose``, ``config_path``,
-    ``data_path`` and ``saved_split_episode_ids``. The saved Python config
-    imports this factory again for resume and evaluation. ``None`` uses Grain.
+    ``data_path`` and ``saved_split_episode_ids``. The run snapshot
+    preserves this factory for resume and evaluation. ``None`` uses Grain.
     """
 
     runs_directory: str = "results/runs"
@@ -210,11 +207,13 @@ class BaseTrainingConfig:
     """
 
     def __post_init__(self) -> None:
-        hours, dt = float(self.hours), float(self.dt)
-        episode_length = round(hours / dt)
-        object.__setattr__(self, "hours", hours)
-        object.__setattr__(self, "dt", dt)
-        object.__setattr__(self, "episode_length", episode_length)
+        self.hours = float(self.hours)
+        self.dt = float(self.dt)
+
+    @property
+    def episode_length(self) -> int:
+        """Number of steps for the current episode duration and time step."""
+        return round(self.hours / self.dt)
 
     @property
     def algorithm_name(self) -> str:

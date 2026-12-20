@@ -138,7 +138,7 @@ class MAPPOLearnerState:
     rollout_state: MAPPORolloutState | None = None
 
 
-@dataclass(frozen=True)
+@dataclass
 class _MAPPOConfig(BaseTrainingConfig):
     """Neural, rollout, and critic choices shared by MAPPO methods.
 
@@ -203,7 +203,7 @@ class _MAPPOConfig(BaseTrainingConfig):
     agent's observation, or environment global state plus local observation."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class TrainingConfig(_MAPPOConfig):
     """Fixed-penalty MAPPO experiment configuration."""
 
@@ -211,7 +211,7 @@ class TrainingConfig(_MAPPOConfig):
     """Number of PPO updates."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class PrimalDualTrainingConfig(_MAPPOConfig):
     """MAPPO policy optimisation with projected dual-ascent constraints."""
 

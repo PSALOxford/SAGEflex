@@ -97,7 +97,7 @@ QMIX_METRICS_TO_TRACK = MetricsToTrack(
 )
 
 
-@dataclass(frozen=True)
+@dataclass
 class _QMixConfig(BaseTrainingConfig):
     """Neural, exploration, replay, and target-network choices."""
 
@@ -130,14 +130,14 @@ class _QMixConfig(BaseTrainingConfig):
     evaluation_epsilon: float = 0.05
 
 
-@dataclass(frozen=True)
+@dataclass
 class TrainingConfig(_QMixConfig):
     """Fixed-penalty QMIX experiment configuration."""
 
     training_updates: int = 500
 
 
-@dataclass(frozen=True)
+@dataclass
 class PrimalDualTrainingConfig(_QMixConfig):
     """QMIX with projected dual-ascent constraint multipliers."""
 

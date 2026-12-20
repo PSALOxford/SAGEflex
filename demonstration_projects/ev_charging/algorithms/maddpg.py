@@ -60,7 +60,7 @@ METRICS_TO_TRACK = MetricsToTrack(
 )
 
 
-@dataclass(frozen=True)
+@dataclass
 class TrainingConfig(BaseTrainingConfig):
     """MADDPG choices kept next to the equations that use them."""
 
