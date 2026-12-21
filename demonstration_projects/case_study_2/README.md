@@ -9,8 +9,11 @@ and omit `.venv/`. Run `uv sync --locked` to create a new environment.
 Edit `CASES`, `WARMUPS` and `REPEATS` in `conf/config.py` before starting a run.
 The latter two settings control the CPU and auxiliary measurements, including
 CPU gradients. The interleaved GPU protocol keeps six warmups and 30 timed
-rounds to match PR 128. The paper uses batch sizes 1 and 100 and 100 reference
-workers for speedups.
+rounds to match PR 128. The main text uses one persistent CPU worker at
+batch size 1 and 100 persistent workers at batch size 100. The appendix
+tables and the `speedup` field in `comparison.json` use 100 workers at both
+batch sizes. CPU timing includes dispatch and the return of voltages.
+GPU timing ends when the result is ready on the device.
 
 ## Redraw the paper results
 
@@ -57,6 +60,41 @@ covers the RTX A6000 and RTX PRO 5000 Blackwell. The benchmark checks that
 the sweep uses double precision. It loads the second environment's packages
 after the project environment so its libraries cannot replace JAX.
 
+## Check complex voltages and gradients
+
+Use a separate CPU process and inputs prepared locally with `--stage inputs`.
+For example, from the project root on Linux run
+
+```bash
+uv sync --locked --extra benchmarks
+source .venv/bin/activate
+export JAX_PLATFORMS=cpu OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+run=results/runs/accuracy
+cases=(case14 case118 GBnetwork ieee13 ieee123 ieee8500)
+python -m scripts.run --stage inputs --output "$run" --cases "${cases[@]}"
+for case in "${cases[@]}"; do
+    python -m scripts.check_phasors "$run" "$case"
+done
+```
+
+Each `diagnostic-<case>.json` records the multiplier hash, convergence
+counts and maxima over paired converged scenarios. The load-scale derivative
+requires nonzero base loads. The unloaded `bmatrixVal` case uses separate
+synthetic perturbations in the timing study. The comparison uses
+pandapower's bus ordering or OpenDSS conductors mapped to energised phases.
+Both sides use the same slack reference. Angles wrap to the principal
+interval in radians. Complex voltages are compared in pu before the
+public float32 magnitude conversion. A separate field gives the error
+after conversion. The `2e-5` pu acceptance tolerance in the paper applies
+to magnitudes only.
+
+The first scenario runs both alone and in the full batch. The scalar
+derivative scales all active P and Q loads together. Compare it with a
+centred external difference of step `0.001`. The scaled error divides the
+absolute difference by the larger of one and the absolute external
+derivative. The case14 check also limits Newton to one iteration to check
+failure reporting. These diagnostics do not contribute to the timings.
+
 ## Run a new experiment
 
 These Linux commands use the paper workstation's CPU and GPU numbers.
@@ -74,6 +112,7 @@ taskset -c 0-15,32-35,52-111 python -m scripts.run --output "$cs2" --stage cpu -
 taskset -c 36-51 python -m scripts.run --output "$cs2" --stage gpu --gpu 0 --omit-cudss-joint ieee8500_multi_100:100
 mapfile -t auxiliary < <(python -c 'from conf.config import CASES; print(*(n for names in CASES.values() for n in names if n != "ACTIVSg25k"), sep="\n")')
 taskset -c 36-51 python -m scripts.run --output "$cs2" --stage auxiliary --gpu 0 --timeout 7200 --cases "${auxiliary[@]}"
+cp "$cs2/protocol-auxiliary.json" "$cs2/protocol-aux-first.json"
 JAX_USE_SIMPLIFIED_JAXPR_CONSTANTS=true taskset -c 36-51 python -m scripts.run --output "$cs2" --stage auxiliary --gpu 0 --timeout 7200 --cases ACTIVSg25k
 python -m scripts.run --output "$cs2" --stage plot
 python -m scripts.compare_pr "$cs2"

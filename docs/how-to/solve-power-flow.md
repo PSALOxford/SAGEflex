@@ -20,10 +20,12 @@ with the same shapes, dtypes and static settings reuse the compiled code.
 `jax.vmap` and `jax.grad` compose with these methods. You can still JIT a
 larger training or analysis function to compile its other operations too.
 
-Run the complete CPU example from the repository root after installation:
+[Install SAGEflex](../installation.md) and activate the environment.
+Download {download}`solve_power_flow.py <../examples/solve_power_flow.py>`
+and run it in the download directory.
 
 ```shell
-JAX_PLATFORMS=cpu uv run python docs/examples/solve_power_flow.py
+python solve_power_flow.py
 ```
 
 The example solves IEEE13, case14, and a two-feeder coupled case. It also shows
@@ -63,11 +65,12 @@ exports that are present in the package; it is not an arbitrary DSS importer.
 Distribution voltage magnitudes use each bus's nominal line-to-neutral base,
 including buses on the secondary side of a transformer.
 
-The standard installation includes pandapower and PYPOWER. Run the
-balanced AC network example on CPU.
+The standard installation includes pandapower and PYPOWER. Download
+{download}`solve_pandapower.py <../examples/solve_pandapower.py>` to
+solve a balanced AC network.
 
 ```shell
-JAX_PLATFORMS=cpu uv run python docs/examples/solve_pandapower.py
+python solve_pandapower.py
 ```
 
 The example imports case39 on the host. Only SAGEflex/JAX executes the
@@ -77,11 +80,11 @@ subsequent solves and derivatives:
 :language: python
 ```
 
-On a compatible Linux/NVIDIA GPU, use the existing cuDSS option:
+If you selected [CUDA 13 with cuDSS](../installation.md#choose-a-backend)
+for an NVIDIA GPU, use the same script with the cuDSS solver.
 
 ```shell
-uv sync --locked --dev --extra cuda13-spineax
-uv run python docs/examples/solve_pandapower.py --solver spineax_cudss
+python solve_pandapower.py --solver spineax_cudss
 ```
 
 Use `TransmissionNetwork.from_pandapower(your_network, ...)` for a network
@@ -157,10 +160,13 @@ the complete KCL Jacobian at the current operating point.
 
 ## CPU sparse direct solves with KLU
 
-KLU is installed with SAGEflex. Run the complete CPU example with
+KLU is installed with SAGEflex. Download
+{download}`solve_cpu_sparse.py <../examples/solve_cpu_sparse.py>` and
+run it in the CPU environment. On an accelerator host, set
+`JAX_PLATFORMS=cpu` before starting Python.
 
 ```shell
-JAX_PLATFORMS=cpu uv run python docs/examples/solve_cpu_sparse.py
+python solve_cpu_sparse.py
 ```
 
 Select `transmission_linear_solver="sparsax_klu"` for Newton--Raphson on CPU.
@@ -189,13 +195,19 @@ and memory boundaries are in {doc}`../reproducibility/network-coverage`.
 
 ## Inspect or reuse a solution
 
-Every solve returns `PowerFlowOutput`: `status`, typed `measurements`,
-`substation_p_kW`, `substation_q_kVAr`, and `solver_state`. The solver does not
-update the network object. Pass numerical state back through `solver_state`
-to reuse cuDSS factors. Native solvers and CPU KLU return `()`. KLU manages
-its numeric cache internally. Transmission solves use the case voltage start
-by default. Pass the previous voltage magnitude and angle explicitly to start
-at that operating point.
+Every solve returns a `PowerFlowOutput` with `status`, typed `measurements`,
+`substation_p_kW`, `substation_q_kVAr` and `solver_state`. The solver leaves
+the network object unchanged.
+
+For a transmission solve with cuDSS, pass the returned `solver_state` to the
+next call with the same batch layout to reuse factor storage. In a coupled
+network this applies to the transmission component. Distribution solves
+return `()` with every backend. Native and CPU KLU transmission solves also
+return `()`. KLU manages its numeric cache internally.
+
+Transmission solves start from the case voltages by default. To start a
+standalone transmission solve from a previous solution, pass its voltage
+magnitudes and angles as `initial_voltage_pu` and `initial_angle_rad`.
 
 Check `status.converged` before interpreting results or derivatives. A failed
 solve retains its actual arrays; it does not return the previous successful

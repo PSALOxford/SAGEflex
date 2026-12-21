@@ -26,6 +26,25 @@ does not predict timings on other JAX backends or the cost of an
 implicit gradient. The [experiment code](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/case_study_2)
 measures forward solves, gradients and gradient accuracy separately.
 
+The [archived forward measurements](https://github.com/PSALOxford/SAGEflex/blob/main/demonstration_projects/case_study_2/results/anchor/ec4c6cd/comparison.json)
+give the following ratios for the RTX PRO 5000 Blackwell. The CPU column
+uses one worker at batch 1 and 100 persistent workers at batch 100. It
+covers the largest network in each family. The cuDSS column uses the
+geometric mean over all matched, fully converged networks.
+
+| Network family | Batch | CPU time / native time | cuDSS time / native time | Matched networks |
+| --- | ---: | ---: | ---: | ---: |
+| Transmission | 1 | 117.23 | 1.16 | 26 |
+| Transmission | 100 | 13.36 | 1.65 | 24 |
+| Distribution | 1 | 152.21 | 1.35 | 48 |
+| Distribution | 100 | 8.30 | 1.28 | 48 |
+
+On the 70,000-bus transmission network and the 853,503-node distribution
+network, respectively, the [joint solve](https://github.com/PSALOxford/SAGEflex/blob/main/demonstration_projects/case_study_2/results/anchor/ec4c6cd/gradient-comparison.json)
+adds 15.4% and 48.9% to forward time at batch 100. Joint time includes
+both the forward solve and the reverse pass. These percentages refer to
+the two largest cases.
+
 ## Direct solvers
 
 The default `native_lu` uses [native JAX](../concepts/sparse-power-flow.md)
@@ -33,6 +52,37 @@ for both the forward solve and the adjoint. It needs no CUDA-specific
 solver library. `spineax_cudss` calls cuDSS on NVIDIA hardware.
 `sparsax_klu` uses KLU on CPU. [Choose the backend explicitly](../how-to/solve-power-flow.md);
 the hardware does not change the solver setting.
+
+### Reading solver diagnostics
+
+`status.residual` describes the nonlinear forward problem. For transmission,
+it is the maximum absolute active or reactive mismatch in pu. The CS2
+protocol uses `1e-8` pu. For the three-phase sparse admittance model,
+the solver compares sums of absolute complex voltage and current changes
+with `1e-3` V and `1e-3` A. The final current check also includes the
+largest absolute Kirchhoff current law (KCL) mismatch. The compact
+IEEE8500 model checks the maximum complex voltage change in pu and
+a row-scaled KCL mismatch, both at `1e-8`. Compare convergence flags
+within a model. The residual scalars use different units across models.
+
+The native direct solver also checks restricted-pivot linear solutions.
+The row test compares each residual with `1e-11` times the sum of the
+absolute matrix-vector terms and the absolute right-hand side. An
+inconclusive test can lead to refinement or wider pivoting. Dense and
+fully pivoted paths can return directly. This internal decision does
+not certify every final adjoint or set the nonlinear stopping tolerance.
+
+The transmission reverse pass solves the transposed Newton system.
+The three-phase sparse model and the native compact model use KCL
+coordinates. Compact KLU and cuDSS still transform the KCL adjoint to
+the fixed-point residual coordinates. Removing that transformation alone
+would change the differentiated equation. A failed nonlinear solve
+invalidates the implicit gradient. For a converged solve, check adjoint
+diagnostics and compare sensitivities independently.
+
+The [CS2 accuracy command](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/case_study_2#check-complex-voltages-and-gradients)
+compares complex phasors, wrapped angles and magnitudes with independent
+references. The paper uses `2e-5` pu as its magnitude acceptance threshold. Actual errors depend on the case and inputs.
 
 ## Indirect solvers: prototype limitations
 
