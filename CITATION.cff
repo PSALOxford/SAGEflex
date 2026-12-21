@@ -1,6 +1,7 @@
 cff-version: 1.2.0
 message: >-
-  If you use SAGEflex in research, cite the software using this metadata.
+  If you use SAGEflex in your research, please cite the preprint and
+  report the software version or commit you used.
 title: SAGEflex
 version: 1.0.0
 type: software
@@ -19,3 +20,29 @@ authors:
     email: thomas.morstyn@eng.ox.ac.uk
 repository-code: https://github.com/PSALOxford/SAGEflex
 license: Apache-2.0
+preferred-citation:
+  type: unpublished
+  status: preprint
+  title: "SAGEflex: A Platform for Scalable Agent-based Grid-Edge Flexibility"
+  authors:
+    - family-names: Zhou
+      given-names: Yihong
+      affiliation: University of Oxford
+    - family-names: Cope
+      given-names: Dylan
+      affiliation: University of Oxford
+    - family-names: Zeng
+      given-names: Hongtai
+      affiliation: University of Oxford
+    - family-names: Dasgupta
+      given-names: Abhishek
+      affiliation: University of Oxford
+    - family-names: Briant
+      given-names: James
+      affiliation: University of Oxford
+    - family-names: Foerster
+      given-names: Jakob
+      affiliation: University of Oxford
+    - family-names: Morstyn
+      given-names: Thomas
+      affiliation: University of Oxford

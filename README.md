@@ -72,8 +72,9 @@ though cuDSS was faster on some networks.
 ## Training a million agents on a million-node network
 
 GradMAP trained **1,020,000 agents** without parameter sharing on a
-**1,024,206-node network**. Training took **2.26 hours** on four NVIDIA
-GH200 GPUs, excluding setup, compilation and warm-up.
+**1,024,206-node network**. Four NVIDIA GH200 GPUs completed **400 updates**
+(614,400 environment steps across 16 parallel environments) in **1.80 hours**.
+This includes runner overhead and excludes setup, compilation and warm-up.
 
 <p align="center">
   <img src="docs/_static/gallery/million_agents_topology.png" width="610" alt="120 IEEE8500 feeders connected to one high-voltage bus, with one feeder enlarged below.">
@@ -82,16 +83,12 @@ GH200 GPUs, excluding setup, compilation and warm-up.
 *All 120 IEEE8500 feeders share one high-voltage bus. The rings show the
 layout, not electrical connections.*
 
-<!-- ![GradMAP cost relative to the naive controller, voltage violations and terminal state violations by environment steps and elapsed update time](docs/_static/gallery/million_agents_training.png)
-
-*Each point represents one batch. Negative cost differences favour GradMAP.
-The time axis sums update intervals and excludes checkpoint writes.* -->
-
-Across 31 held-out days, GradMAP reduced mean daily cost by **12.63%** and
-the sum of normalised constraint violations by **87.68%** relative to the
+Across 31 held-out days, GradMAP reduced mean daily cost by **12.67%** and
+the sum of normalised constraint violations by **87.59%** relative to the
 naive controller. This run used one training seed. Some violations remained.
 
 [Experiment setup](demonstration_projects/case_study_4/README.md#cs4-local-and-remote) ·
+[Training curves](docs/_static/gallery/million_agents_training.png) ·
 [Measurements and figure sources](docs/_static/gallery/million_agents.json)
 
 ## Quickstart
@@ -188,9 +185,33 @@ animation = sageflex.animate_run("results/runs/<run>", save_path="dispatch.gif")
 
 ## Citation
 
-If you use SAGEflex in your research, cite the software using [CITATION.cff](CITATION.cff).
+If you use SAGEflex in your research, please cite the preprint and report
+the software version or commit you used. See [CITATION.cff](CITATION.cff)
+for the citation metadata.
+
+```bibtex
+@unpublished{zhou_sageflex,
+  title  = {{SAGEflex: A Platform for Scalable Agent-based Grid-Edge Flexibility}},
+  author = {Zhou, Yihong and Cope, Dylan and Zeng, Hongtai and Dasgupta, Abhishek
+            and Briant, James and Foerster, Jakob and Morstyn, Thomas},
+  note   = {Preprint, University of Oxford}
+}
+```
 
 ## Contributing
 
 See the [developer guide](docs/contributing.md) for tests, documentation
-builds and contribution guidelines. SAGEflex uses the [Apache 2.0 licence](LICENSE).
+builds and contribution guidelines.
+
+## Licence
+
+SAGEflex is licensed under the [Apache License 2.0](LICENSE), which permits
+both commercial and non-commercial use of the software.
+
+The datasets distributed with SAGEflex are subject to their respective
+licences and terms of use. Users are responsible for verifying that their
+intended use, including commercial use, complies with the applicable terms
+and for obtaining any necessary permissions.
+
+See [Data Licences and Attribution](src/sageflex/examples/datasets/realistic_default/DATA_LICENSES.md)
+for details.
