@@ -2,11 +2,26 @@
 
 ## Execution source versus provenance
 
-New runs compare the SAGEflex package digest and configured implementation
-hashes. Identical editable and wheel installations can evaluate the same
-policy. The source record includes the Git revision and tracked package
-changes when available. Keep custom project modules under version control.
-Use the matching project revision for evaluation and checkpoint resume.
+Training records a digest of the entire installed package and separate hashes
+for the selected algorithm, environment, network, devices and episode provider.
+Keep custom project modules under version control. When the project loader
+imports a module again, its contents must match the training record.
+The initial record lives in `source.json`. If validation first imports a
+policy dependency, the runner records its digest in
+`metadata.json` under `details.validation_project_files`. Both evaluation
+and checkpoint resume use these records.
+
+Ordinary evaluation checks the scientific configuration, data, normalization,
+environment, shapes, selected implementations and policy. A change confined to
+the package digest, such as editing a plotting function, emits a warning.
+The evaluation report records the executing source. Matching entry points
+alone cannot establish that all their dependencies are equivalent.
+
+Use `sageflex.evaluate(run, strict_source=True)` or
+`sageflex evaluate RUN_DIR --strict-source` to require the recorded package
+contents too. Checkpoint resume always uses this stricter comparison because
+the learner continues with saved optimizer and rollout state. An editable
+installation and a wheel can match when they contain the same package files.
 
 Runs whose source document lacks `package_tree_sha256` use the legacy exact-source
 identity and require their recorded software. Their missing content evidence
@@ -132,7 +147,7 @@ implicit VJP; solver reports and convergence semantics are unchanged.
 | `primal_steps_per_dual` | `policy_updates_per_dual_update` |
 | `constraint_coeffs` | `constraint_penalties` |
 | `constraint_lrs` | `dual_learning_rates` |
-| `constraint_regime` | `constraint_mode` |
+| `constraint_regime` / `constraint_mode` | `AlgorithmDefinition.primal_dual` for training and `selection_criterion` for validation |
 | `transmission_num_iterations` | `transmission_max_iterations` |
 | `test_prop` / `validation_prop` | `test_fraction` / `validation_fraction` |
 | `split_seed` | `training_episode_order_seed` |

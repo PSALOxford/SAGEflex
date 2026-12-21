@@ -26,7 +26,11 @@ evaluation = sageflex.evaluate(training.run_directory)
 The first device at site A now has a capacity of 2,000 kWh. Its power rating
 and target charge are separate settings. Edit the same object again and call
 `train` to start a new run. Evaluation and checkpoint resume use the saved
-settings for the chosen run.
+settings for the chosen run. NumPy scalars work for numeric settings.
+The training snapshot uses Python integers for batch sizes and chunk intervals
+so larger counts do not overflow a small NumPy integer. To reuse an external
+verified profile package, set `config.data_path` to its absolute path.
+Both strings and `pathlib.Path` objects work.
 
 `episode_length` follows `hours / dt`. Match `dt` to the data interval and
 choose `steps_per_environment_per_update` for the rollout you want.
@@ -77,7 +81,8 @@ from an untrusted issue, run directory, archive, or repository.
 
 ## Change one scientific choice at a time
 
-1. Set `data_path` first. It is a subdirectory below project `data/`.
+1. Set `data_path`. Relative paths resolve under the project `data/` directory.
+   An absolute path points directly to the dataset.
 2. Choose `algorithm`, `environment`, `network_name`, and `action_type`.
 3. Set physical `hours` and `dt`. Do not set the derived `episode_length`.
 4. Define agents and their ordered devices in `agent_configs`.
@@ -86,8 +91,30 @@ from an untrusted issue, run directory, archive, or repository.
 7. Set `hidden_dims`, for example `(128, 64, 32)`. Use `actor_hidden_dims` and
    `critic_hidden_dims` for separate actor/critic structures when present.
 
-`constraint_mode` is derived from the algorithm and must not be chosen in a
-normal config.
+## Choose how to select a policy
+
+The default `selection_strategy="final"` saves the last policy. To compare
+checkpoints, use `"validation"` with a validation split and validation seeds.
+The three-site example already supplies both. For example, to rank standard
+GradMAP policies by feasibility and cost, set the following before training.
+
+```python
+from sageflex.algorithms.gradmap import GRADMAP
+from sageflex.envs import HEMS
+from sageflex.examples import three_site_dispatch
+
+config = three_site_dispatch(HEMS, GRADMAP)
+config.selection_strategy = "validation"
+config.selection_criterion = "constraint"
+config.feasibility_tolerance = 1e-3
+```
+
+GradMAP still learns with fixed penalties. Omit `selection_criterion` to
+rank by penalized return instead. Primal-dual algorithms always use
+constraint-based validation. See [policy selection](../training.md#select-a-policy-without-test-leakage)
+for the ranking rules.
+
+## Check a configuration file
 
 Validate the file without starting training:
 

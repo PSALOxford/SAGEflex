@@ -179,17 +179,30 @@ inference parameters only.
 
 ## Select a policy without test leakage
 
-`selection_strategy="validation"`
-: Requires a positive validation fraction and non-empty validation seeds.
-  Update zero and configured later boundaries are evaluated on the same
-  chronological validation episodes. Soft-constrained algorithms select by
-  equal-seed-mean return. Primal-dual algorithms apply the declared feasibility
-  tolerance before cost. Training does not stop early.
+The default `selection_strategy="final"` selects the last training policy
+directly. It needs no validation split, validation seeds or feasibility tolerance.
 
-`selection_strategy="final"`
-: Requires no validation split or validation seeds and intentionally publishes
-  the final update. Use it for smoke checks or a final fit whose protocol was
-  selected elsewhere. It is never a fallback for failed validation selection.
+With `selection_strategy="validation"`, set a positive `validation_fraction`
+and non-empty `validation_seeds`. SAGEflex evaluates update zero and later
+validation boundaries on the same chronological episodes. Training continues
+to the configured budget.
+
+| Training algorithm | Default `selection_criterion` | Other supported criterion |
+| --- | --- | --- |
+| Standard, with fixed penalties | `"reward"` | `"constraint"` |
+| Primal-dual (PRDL) | `"constraint"` | None |
+
+- **Reward** maximizes mean validation episode return, including fixed
+  constraint penalties. Each validation seed has equal weight.
+- **Constraint** requires `feasibility_tolerance`. A checkpoint is feasible if
+  the largest seed mean of total normalized violation is at most the tolerance.
+  Feasible checkpoints rank first, by lower mean economic cost and then lower
+  violation. Infeasible checkpoints rank by lower violation and then lower cost.
+
+Exact ties keep the earlier checkpoint. The criterion only ranks policies.
+It leaves rewards, gradients and multiplier updates unchanged. A feasible
+validation score does not guarantee physical feasibility at each time step
+or during training.
 
 Test data remains inaccessible to training and model selection. Evaluation
 opens it only after `selection.json` names the policy.

@@ -118,7 +118,10 @@ configuration and verified provider.
   device implementations by name and hash. A checkout also records its Git
   revision and tracked changes to the library and dependency files. Installed
   packages use the package version and content digest. SAGEflex compares
-  execution content independently of installation paths.
+  execution content independently of installation paths. The project loader
+  records imported modules by relative path and hash. The original config
+  file may include setup code that the saved effective config no longer needs.
+  See [source compatibility](compatibility.md) for evaluation and resume.
   Keep a matching copy of your project. SAGEflex records references to
   custom code and marks external source requirements in
   `source.non_reconstructable_reasons`.
@@ -132,8 +135,14 @@ configuration and verified provider.
 
 `selection.json`
 : The validation or final-selection rule, score, update, and exact policy
-  artifact. A lower economic cost is better; selection is never made from test
-  results.
+  artifact. Validation records `selection_criterion` and the evidence used to
+  rank policies. Final selection records a null criterion and score because
+  it makes no comparison. New runs bind the selected policy to the run
+  identity and its SHA-256 digest. Validation keeps the hashes of earlier best policies so
+  that resume from an earlier checkpoint can verify the weights it selects.
+  Evaluation checks the weight file against its digest. A cost plot can
+  match recorded results to the selection without reopening the weights.
+  Test scores never determine policy selection.
 
 `tracking.json`
 : Local execution identity and optional W&B mirror state, including offline
@@ -143,7 +152,7 @@ configuration and verified provider.
 : Pointer/summary for the latest evaluation. The immutable report under
   `evaluations/` binds run identity, policy hash, protocol, seeds, episode
   membership, per-seed results, aggregate KPIs, and elapsed time. Its `runtime`
-  describes this evaluation, not the original training process. `protocol_id`
+  includes the source record for this evaluation. `protocol_id`
   hashes the scientific protocol; `evaluation_id` hashes the complete report
   except its own ID and recursive `wall_time_seconds` fields. Different backend
   results coexist without overwriting evidence; exact numerical repetitions on

@@ -17,11 +17,13 @@ Pass the run directory from [training](reference/train.rst) to
 sageflex evaluate results/runs/<run>
 ```
 
-SAGEflex opens and validates the run bundle. It loads the copied config using
-compatible source code, rebuilds the dataset with the recorded content identity,
-and loads the inference policy named by `selection.json`. Algorithm,
-environment, layout/shape, source, dataset, normalization, and config
-fingerprints are checked before policy parameters are decoded or applied.
+SAGEflex loads the recorded effective configuration, split and normalization
+identity. It checks the environment, shapes, algorithm and selected
+implementations before applying the policy named by `selection.json`.
+If only the package digest differs, evaluation warns and records the current
+source in `evaluation.json`. To require the training package contents, call
+`sageflex.evaluate(training.run_directory, strict_source=True)` or add
+`--strict-source` to the command. See [source compatibility](reference/compatibility.md).
 
 ## Independent held-out evaluation
 
@@ -455,13 +457,14 @@ research question specifically requires physical state continuity.
 
 Training selects a policy from validation records only when the config declares
 `selection_strategy="validation"`, a positive `validation_fraction`, and non-empty
-`validation_seeds`. `selection.json` records the explicit soft/hard constraint
-mode and its evidence. Soft RL maximizes equal-seed-mean episode return. Hard
-RL first applies the declared feasibility tolerance to the worst seed, then
-minimizes mean cost; if infeasible, it minimizes violation first. The separate
-`selection_strategy="final"` mode requires no validation split or seeds and
-names the final training policy explicitly. Test data is opened only by
-evaluation, never as a fallback model-selection split.
+`validation_seeds`. The [validation criterion](training.md#select-a-policy-without-test-leakage)
+and its evidence are recorded in `selection.json`. Evaluation loads the selected
+policy directly. Standard algorithms report the fixed-penalty return even when
+validation ranked policies by constraint violation and cost. Primal-dual
+algorithms report cost and violations without a fixed-penalty return.
+
+The default `selection_strategy="final"` names the final training policy
+without validation or a feasibility tolerance. Only evaluation opens test data.
 
 Training runtimes may access train/validation; evaluation runtimes may access
 train/test. Normalization always comes from the recorded training episode IDs.

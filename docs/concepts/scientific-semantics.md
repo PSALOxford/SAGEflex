@@ -84,10 +84,10 @@ r_{a,t} = -\frac{\widetilde C_{a,t}}{1000}
 - C^{\mathrm{failure}}_t.
 $$
 
-Constraint signals remain separate. A soft-constrained algorithm adds fixed
-penalties in its learning objective. A primal-dual algorithm updates
-multipliers. Neither method projects, shields, or verifies an action.
-Neither method guarantees that a rollout satisfies all constraints.
+Constraint signals remain separate. Standard algorithms apply fixed penalties.
+Primal-dual algorithms update multipliers. The validation criterion only ranks
+saved policies. It cannot enforce physical feasibility during training or
+guarantee that a rollout satisfies all constraints.
 
 ## Constraint values
 

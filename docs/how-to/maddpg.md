@@ -304,7 +304,7 @@ MADDPG = AlgorithmDefinition(
     build_learner=build_learner,
     load_policy=load_policy,
     decode_policy_config=decode_policy_config,
-    constraint_mode="soft",
+    primal_dual=False,
     metrics_to_track=METRICS_TO_TRACK,
 )
 ```
@@ -312,6 +312,11 @@ MADDPG = AlgorithmDefinition(
 The experiment config imports this object and assigns it directly to
 `config["algorithm"]`. Built-in and project-local algorithms use the same
 path, without decorator registration or a catalogue.
+
+Here `primal_dual=False` identifies MADDPG as a fixed-penalty algorithm.
+Validation defaults to `selection_criterion="reward"`. Choosing
+`"constraint"` with a feasibility tolerance changes which policy is saved
+as the best checkpoint and leaves the MADDPG losses unchanged.
 
 The module's `learn` function owns its host-side training loop. `_update_chunk`
 reads one profile batch per numerical update, with optional seed batching.

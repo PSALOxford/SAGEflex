@@ -69,11 +69,12 @@ The file path `base_config_path` is relative to the sweep file. Keep the sweep,
 base config, data, child runs and final refits in the same SAGEflex project.
 Each nested project owns its own `data/`, `uv.lock` and `results/runs/`.
 
-The sweep selection rule and feasibility tolerance are derived from the base
-config's algorithm. Soft algorithms maximize validation return. Hard
-primal-dual algorithms use the base config's `feasibility_tolerance`, require
-all successful seed runs to be feasible, and then minimize cost; when none is
-feasible they minimize worst violation first.
+Set `selection_criterion` on the base training config. All sweep candidates
+use the same [validation ranking](training.md#select-a-policy-without-test-leakage)
+and tolerance. Standard algorithms default to `"reward"`. To rank a standard
+algorithm by feasibility and cost, set `selection_criterion="constraint"`
+and `feasibility_tolerance` on that config. PRDL uses this criterion by default
+and requires it for validation.
 
 Parameter names are exact dotted config paths. The loader removes the optional
 `algorithm.` prefix before applying an override. Nested config dictionaries use
@@ -137,13 +138,16 @@ available for evaluation or explicit checkpoint resume with `sageflex train`.
 
 Sweep child configs must declare `selection_strategy="validation"`, a positive
 `validation_fraction`, and non-empty `validation_seeds`. Each validation boundary
-records one metric row per validation seed in `metrics.jsonl`; `selection.json`
-names that complete seed set and the mode-specific evidence. Every validation
-seed reuses the same chronological validation timeline and changes only the
-environment RNG. Soft selection averages returns; hard selection averages cost
-but uses the worst seed violation for feasibility. Across training seeds,
-SAGEflex applies the sweep's declared mean or median to return/cost, preserves
-worst-seed hard feasibility, and breaks exact score ties by stable candidate ID.
+records one metric row per validation seed in `metrics.jsonl`. Every seed uses
+the same chronological timeline and changes only the environment RNG.
+For each training seed, validation averages returns or costs over validation
+seeds and uses the largest seed-mean violation for feasibility.
+
+Across training seeds, the sweep applies the declared mean or median to
+return or cost. Reward selection maximizes this aggregate return. Constraint
+selection requires every training seed to pass the tolerance for a candidate
+to count as feasible. It ranks feasible candidates by cost then worst violation,
+and infeasible ones by worst violation then cost. Exact ties use candidate ID.
 All declared training seeds must finish. There is no pruning callback or failed
 seed recovery. The runner propagates errors instead of changing the experiment.
 
@@ -267,12 +271,11 @@ The modes have exact meanings:
 - `online` requires the W&B dependency and `WANDB_API_KEY` or an existing
   `wandb login` session.
 
-Both enabled modes require an explicit `tracking_entity` user or organization.
-Together, `tracking_entity`, `tracking_project`, and the per-run stable local
-tracking ID define the remote identity. SAGEflex allocates that opaque ID once,
-records it in the run directory, and supplies it to each W&B session
-instead of depending on a machine's current default account. Offline capture
-still needs no credentials.
+Online tracking requires an explicit `tracking_entity` user or organization.
+Together, `tracking_entity`, `tracking_project` and the stable local tracking
+ID identify the remote run. SAGEflex allocates this ID once and records it in
+the run directory. Offline capture can leave `tracking_entity=None` and needs
+no credentials.
 
 Install the optional dependency only when needed:
 
@@ -319,14 +322,13 @@ bundle fingerprints; it is not used as the remote W&B run ID.
 
 W&B is a view and transport for small summaries. It is never the source of
 truth for candidate generation, validation selection, checkpoints, or
-reconstruction. Formal soft-RL runs use complete episodes and send one
-`episode_return_mean` scalar at each logged training boundary with no return
-standard deviation; enable smoothing on that line in the W&B UI to display a
-rolling-window mean.
+reconstruction. Fixed-penalty runs send `episode_return_mean` at logged
+training boundaries. Enable smoothing on that line in the W&B UI to display
+a rolling-window mean.
 
-Each validation boundary mirrors one three-scalar aggregate only. Soft RL sends
-return, cost, and mean normalized violation; hard RL sends cost, worst-seed
-normalized violation, and feasibility. Complete per-seed constraint and solver
+Each validation boundary sends three summary metrics. Reward selection sends
+return, cost and mean normalized violation. Constraint selection sends cost,
+worst-seed normalized violation and feasibility. Complete per-seed constraint and solver
 diagnostics remain in the local `metrics.jsonl`.
 
 Built-in RL training mirrors keep the outcome curves small while retaining the
