@@ -29,10 +29,10 @@ def plot_response(off_run, on_run, target):
         for site, power, colour in zip("ABC", trace["agent_action_power_kW"].T,
                                         ("#147a70", "#aa5371", "#39699e")):
             battery.stairs(power, hours, baseline=None, color=colour, label=site, lw=1.8)
-        if target == "substation":
-            low = high = trace["substation_power_kW"]
+        if target == "pcc":
+            low = high = trace["slack_power_kW"]
             bounds = (-600, 800)
-            label = "PCC import (kW)"
+            label = "Total PCC power (kW)"
         elif target == "voltage":
             low = np.min([trace[f"v_min_{p}_pu"] for p in "ABC"], axis=0)
             high = np.max([trace[f"v_max_{p}_pu"] for p in "ABC"], axis=0)
@@ -43,7 +43,7 @@ def plot_response(off_run, on_run, target):
             low, high = current.min(axis=1), current.max(axis=1)
             bounds = (None, 98)
             label = "Line 21–22 current (A)"
-        if target != "substation":
+        if target != "pcc":
             grid.stairs(high, hours, baseline=low, fill=True, color="#c8dce9")
             grid.stairs(low, hours, baseline=None, color="#39699e")
         grid.stairs(high, hours, baseline=None, color="#183b56")

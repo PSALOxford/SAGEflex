@@ -29,7 +29,7 @@ config = {
         "temp_step": 1.0,
         "temp_end": 1.0,
         "gen_ramp": 0.0,
-        "substation": 1.0,
+        "pcc": 1.0,
     },
     "dual_updates": 1,
     "policy_updates_per_dual_update": 1,

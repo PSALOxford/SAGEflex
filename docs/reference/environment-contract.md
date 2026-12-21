@@ -85,19 +85,20 @@ The built-in physical state fields are:
 | `stored_energy_kWh` | kWh | Battery energy, not fractional SOC |
 | `indoor_temperature_degC` | °C | Indoor temperature |
 | `previous_generator_power_kW` | kW | Previous output; positive means generation |
-| `substation_p_kW` | kW | Network exchange; positive means import |
+| `slack_p_kW` | kW | Network exchange; positive means import |
 
-The first three fields use device order and shape `(D,)`; substation power is
+The first three fields use device order and shape `(D,)`. Slack power is
 a scalar. `build_state` receives these names at both reset and step. Custom
 derived fields must be computed there. The provisional `max_line_loading`
 field retains its existing environment-specific units: amperes for grid
-environments, absolute substation power in kW for HEMS. Use named telemetry
+environments, absolute PCC power in kW for HEMS. Use named telemetry
 fields when comparing different environments.
 
-These state names replace `soc`, `indoor_temp`, `previous_generator_power`,
-and `substation_power`. Equations, array order, telemetry names and constraint
-names are unchanged. Old checkpoints retain their recorded source version;
-do not rewrite their state keys to bypass artifact compatibility checks.
+Rollout telemetry records `slack_power_kW` and `slack_reactive_power_kVAr`.
+In HEMS the slack supplies the shared PCC. Use `pcc` for its normalised
+constraint and `pcc_kW` for its raw margin and violation. See the
+[field migration table](compatibility.md) for earlier names. Replay older
+checkpoints with their recorded source version.
 
 `reset_from_state` accepts physical initial arrays in `physical_state_fields`
 order and converts them to `float32`. Supply `(D,)` arrays with the documented

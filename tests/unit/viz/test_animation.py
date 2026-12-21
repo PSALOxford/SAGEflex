@@ -153,7 +153,7 @@ def test_hems_dispatch_preserves_totals_and_state_timing(tmp_path):
 
     env, trace = custom_trace()
     env.network = CopperPlateNetwork.create(
-        num_meters=2, substation_import_limit_kW=10.0, substation_export_limit_kW=8.0
+        num_meters=2, pcc_import_limit_kW=10.0, pcc_export_limit_kW=8.0
     )
     env.device_types_list = ("battery", "heat_pump", "gen") * 2
     env.device_to_agent = np.array([0, 0, 0, 1, 1, 1])
@@ -163,7 +163,7 @@ def test_hems_dispatch_preserves_totals_and_state_timing(tmp_path):
         "indoor_temp_degC": np.tile([0., 18., 0., 0., 22., 0.], (3, 1)),
         "device_net_load_kW": np.tile([0., 3., -1., 0., 2., -3.], (3, 1)),
         "agent_net_load_kW": np.tile([2., -1.], (3, 1)),
-        "substation_power_kW": np.ones(3),
+        "slack_power_kW": np.ones(3),
         "import_price_GBP_per_kWh": np.tile([.12, .24], (3, 1)),
         "export_price_GBP_per_kWh": np.full((3, 2), .06),
     })

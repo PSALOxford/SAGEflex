@@ -33,7 +33,7 @@ def test_direct_solve_static_controls_and_dynamic_network_parameters():
             base_sw=distribution.feeder.base_sw * load_scale,
             base_sd=distribution.feeder.base_sd * load_scale,
         ))
-        return scaled.solve_pf().substation_p_kW
+        return scaled.solve_pf().slack_p_kW
 
     gradient = jax.grad(import_power)(jnp.float64(1))
     difference = (import_power(1.001) - import_power(0.999)) / 0.002
@@ -60,7 +60,7 @@ def test_cpu_direct_transmission_root_and_gradient(case_name):
         return network.solve_pf(p * scale, q * scale)
 
     def objective(scale):
-        return solve(scale).substation_p_kW / 1e6
+        return solve(scale).slack_p_kW / 1e6
 
     scales = jnp.asarray([[1.0, 1.01], [1.02, 1.03]], dtype=jnp.float64)
     solved = jax.jit(jax.vmap(jax.vmap(solve)))(scales)
@@ -77,7 +77,7 @@ def test_cpu_direct_transmission_root_and_gradient(case_name):
     limited = jax.jit(lambda: network.solve_pf(p, q, max_iterations=1))()
     failed_gradient = jax.jit(jax.grad(lambda s: network.solve_pf(
         p * s, q * s, max_iterations=1,
-    ).substation_p_kW))(jnp.float64(1))
+    ).slack_p_kW))(jnp.float64(1))
     assert not bool(limited.status.converged)
     assert np.isnan(failed_gradient)
 
@@ -96,7 +96,7 @@ def test_cpu_direct_distribution_matches_explicit_z_and_gradient(network_name):
         return network.solve_pf(wye_load_kVA=wye * scale, delta_load_kVA=delta * scale)
 
     def objective(scale):
-        return solve(scale).substation_p_kW / 1000
+        return solve(scale).slack_p_kW / 1000
 
     actual = jax.jit(solve)(jnp.float64(1))
     expected = jax.jit(reference.solve_pf)()
@@ -105,7 +105,7 @@ def test_cpu_direct_distribution_matches_explicit_z_and_gradient(network_name):
         actual.measurements.bus_voltage_pu, expected.measurements.bus_voltage_pu,
         atol=2e-6, rtol=2e-6,
     )
-    np.testing.assert_allclose(actual.substation_p_kW, expected.substation_p_kW, rtol=2e-6)
+    np.testing.assert_allclose(actual.slack_p_kW, expected.slack_p_kW, rtol=2e-6)
     gradient = jax.jit(jax.grad(objective))(jnp.float64(1))
     difference = (objective(1.001) - objective(0.999)) / 0.002
     np.testing.assert_allclose(gradient, difference, rtol=2e-3, atol=1e-7)
@@ -121,7 +121,7 @@ def test_cpu_direct_nested_batches_and_scan_keep_fixed_y_factors_usable():
 
     def objective(scale):
         solved = network.solve_pf(wye_load_kVA=wye * scale, delta_load_kVA=delta * scale)
-        return solved.substation_p_kW / 1000
+        return solved.slack_p_kW / 1000
 
     scales = jnp.asarray([[0.95, 1.0], [1.02, 1.04]], dtype=jnp.float64)
     gradients = jax.jit(jax.vmap(jax.vmap(jax.grad(objective))))(scales)

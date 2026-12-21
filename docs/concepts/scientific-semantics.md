@@ -133,7 +133,7 @@ Its numerical value retains an hours factor and changes with time resolution.
 Use raw constraint KPIs to interpret physical violations.
 
 The maintained device constraints are battery state-of-charge step/end,
-heat-pump temperature step/end, and generator ramp. HEMS adds substation
+heat-pump temperature step/end, and generator ramp. HEMS adds PCC
 capacity. DistNet adds voltage. TransDistNet adds distribution voltage,
 transmission voltage, and optional transmission line flow. Solver failure is a
 separate status, termination, telemetry, and evaluation KPI rather than a

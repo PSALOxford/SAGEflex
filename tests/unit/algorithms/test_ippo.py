@@ -929,7 +929,7 @@ def test_ippo_learner_runs_multiple_updates(verified_profile_data: Path):
             "soc_end": 2.5,
             "temp_step": 3.5,
             "temp_end": 4.5,
-            "substation": 5.5,
+            "pcc": 5.5,
         },
         agent_configs=_agent_configs(),
         profile_assignments=_profile_data(verified_profile_data),

@@ -243,10 +243,17 @@ Every model returns `PowerFlowOutput`:
 | Field | Meaning |
 | --- | --- |
 | `solver_state` | Persistent numerical PyTree, not RL state; stateless models return `()` |
-| `substation_p_kW` | float32 scalar active import; transmission reports solved slack generation, coupled models sum feeder imports before coupling scales |
-| `substation_q_kVAr` | float32 scalar reactive import in the same boundary convention |
+| `slack_p_kW` | float32 scalar active power supplied by the slack in kW |
+| `slack_q_kVAr` | float32 scalar reactive power supplied by the slack in kVAr |
 | `status` | `SolverStatus`: bool convergence, float32 residual, int32 iteration count |
 | `measurements` | Fixed-shape model-specific PyTree below |
+
+Positive slack power supplies the modelled network. The copper plate sums
+meter imports at the shared point of common coupling (PCC). Distribution
+networks sum the slack phases, and standalone transmission networks sum
+net injections at the slack buses. A coupled network reports the sum of
+the **unscaled distribution imports**. Its transmission slack injection
+is a separate quantity.
 
 `initial_solver_state()` supplies the initial numerical state. Transmission
 cuDSS returns factor storage that subsequent calls can reuse with the same

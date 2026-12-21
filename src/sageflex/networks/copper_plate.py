@@ -35,8 +35,8 @@ class CopperPlateNetwork:
     """Lossless aggregate network with import/export capacity parameters."""
 
     num_meters: int = struct.field(pytree_node=False)
-    substation_import_limit_kW: float = struct.field(pytree_node=False)
-    substation_export_limit_kW: float = struct.field(pytree_node=False)
+    pcc_import_limit_kW: float = struct.field(pytree_node=False)
+    pcc_export_limit_kW: float = struct.field(pytree_node=False)
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
     @property
@@ -53,17 +53,17 @@ class CopperPlateNetwork:
         cls,
         *,
         num_meters: int,
-        substation_import_limit_kW: float,
-        substation_export_limit_kW: float,
+        pcc_import_limit_kW: float,
+        pcc_export_limit_kW: float,
     ) -> "CopperPlateNetwork":
         """Validate static capacity parameters outside JAX tracing."""
         return cls(
             num_meters=int(num_meters),
-            substation_import_limit_kW=float(
-                np.float32(float(substation_import_limit_kW))
+            pcc_import_limit_kW=float(
+                np.float32(float(pcc_import_limit_kW))
             ),
-            substation_export_limit_kW=float(
-                np.float32(float(substation_export_limit_kW))
+            pcc_export_limit_kW=float(
+                np.float32(float(pcc_export_limit_kW))
             ),
         )
 
@@ -88,8 +88,8 @@ class CopperPlateNetwork:
     ) -> NetworkNumericBounds:
         """A lossless copper plate preserves aggregate P/Q magnitudes."""
         return NetworkNumericBounds(
-            substation_p_abs_kW=np.float32(aggregate_p_abs_kW),
-            substation_q_abs_kVAr=np.float32(aggregate_q_abs_kVAr),
+            slack_p_abs_kW=np.float32(aggregate_p_abs_kW),
+            slack_q_abs_kVAr=np.float32(aggregate_q_abs_kVAr),
             voltage_abs_pu=np.float32(1.0),
             line_current_abs_A=np.float32(0.0),
             line_flow_abs_MVA=np.float32(0.0),
@@ -106,23 +106,23 @@ class CopperPlateNetwork:
     ) -> PowerFlowOutput:
         """Aggregate float32 ``(A,)`` meter injections without padding."""
 
-        substation_p_kW = jnp.sum(p_kW, dtype=jnp.float32)
-        substation_q_kVAr = jnp.sum(q_kVAr, dtype=jnp.float32)
+        slack_p_kW = jnp.sum(p_kW, dtype=jnp.float32)
+        slack_q_kVAr = jnp.sum(q_kVAr, dtype=jnp.float32)
         finite = jnp.all(
             jnp.stack(
                 (
                     jnp.all(jnp.isfinite(p_kW)),
                     jnp.all(jnp.isfinite(q_kVAr)),
-                    jnp.isfinite(substation_p_kW),
-                    jnp.isfinite(substation_q_kVAr),
+                    jnp.isfinite(slack_p_kW),
+                    jnp.isfinite(slack_q_kVAr),
                 )
             )
         )
         residual = jnp.where(finite, 0.0, jnp.inf).astype(jnp.float32)
         return PowerFlowOutput(
             solver_state=(),
-            substation_p_kW=substation_p_kW,
-            substation_q_kVAr=substation_q_kVAr,
+            slack_p_kW=slack_p_kW,
+            slack_q_kVAr=slack_q_kVAr,
             status=SolverStatus(
                 converged=jnp.asarray(finite, dtype=jnp.bool_),
                 residual=residual,

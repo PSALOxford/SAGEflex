@@ -537,7 +537,7 @@ class TransmissionNetwork:
         Returns
         -------
         power_flow : PowerFlowOutput
-            Float32 solved slack generation in kW/kVAr; convergence, pu residual
+            Float32 net slack injection in kW/kVAr; convergence, pu residual
             and actual Newton count; float32 ``bus_voltage_pu`` and
             ``bus_angle_rad`` of shape ``(N_bus,)``, and ``line_flow_MVA`` of
             shape ``(N_line,)``. Two-ended ``line_current_A`` has shape
@@ -601,8 +601,8 @@ class TransmissionNetwork:
         )
         return PowerFlowOutput(
             solver_state=solver_state,
-            substation_p_kW=(jnp.real(slack_power).sum() * 1000.0).astype(jnp.float32),
-            substation_q_kVAr=(jnp.imag(slack_power).sum() * 1000.0).astype(
+            slack_p_kW=(jnp.real(slack_power).sum() * 1000.0).astype(jnp.float32),
+            slack_q_kVAr=(jnp.imag(slack_power).sum() * 1000.0).astype(
                 jnp.float32
             ),
             status=SolverStatus(

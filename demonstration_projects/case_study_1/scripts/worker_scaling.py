@@ -1202,15 +1202,7 @@ def plot_worker_scaling(cpu_records, gpu_records, output, gpu_batch_size=100):
             )
             endpoint = max(row["num_agents"] for row in gpu)
             endpoint_gpu = next(row for row in gpu if row["num_agents"] == endpoint)
-            axis.text(
-                0.97,
-                0.62,
-                f"N={endpoint}",
-                transform=axis.transAxes,
-                ha="right",
-                fontsize=6.5,
-            )
-            for index, workers in enumerate((10, 100)):
+            for workers in (10, 100):
                 selected = [row for row in cpu if row["num_envs"] == workers]
                 plot_measured_work(
                     axis,
@@ -1228,18 +1220,27 @@ def plot_worker_scaling(cpu_records, gpu_records, output, gpu_batch_size=100):
                 if gpu_rate is not None and cpu_rate is not None:
                     ratio = gpu_rate / cpu_rate
                     label = f"{ratio:,.0f}" if ratio >= 100 else f"{ratio:.1f}"
-                    axis.text(
-                        0.97,
-                        0.53 - index * 0.09,
-                        f"GPU/CPU{workers}: {label}×",
-                        transform=axis.transAxes,
-                        ha="right",
-                        fontsize=6.5,
-                        color="#303030",
+                    # The outer arrow passes around the 100-worker measurement.
+                    axis.annotate(
+                        "",
+                        xy=(endpoint, gpu_rate),
+                        xytext=(endpoint, cpu_rate),
+                        arrowprops=dict(
+                            arrowstyle="->", color=CPU_COLOURS[workers], lw=0.7,
+                            connectionstyle="arc3,rad=0.26" if workers == 10 else "arc3",
+                        ),
+                    )
+                    axis.annotate(
+                        f"{label}×",
+                        xy=(endpoint, math.sqrt(gpu_rate * cpu_rate)),
+                        xytext=(-3, -1 if workers == 10 else 5),
+                        textcoords="offset points",
+                        color=CPU_COLOURS[workers],
+                        ha="right", va="center", fontsize=7,
                     )
             axis.set_xscale("log")
             axis.set_yscale("log")
-            axis.set_xlim(min(populations) / 1.1, max(populations) * 1.1)
+            axis.set_xlim(min(populations) / 1.1, max(populations) * 1.6)
             ticks = sorted({10, 100, 1000, max(populations)})
             axis.set_xticks(ticks, [str(population) for population in ticks])
             axis.xaxis.set_minor_formatter(NullFormatter())
@@ -1367,7 +1368,7 @@ if os.environ.get("CS1_WORKER") != "epymarl":
                 adjoint_diagnostic=adjoint_diagnostic,
             )
             return power_flow.replace(
-                substation_p_kW=jnp.sum(p_kW), substation_q_kVAr=jnp.sum(q_kVAr)
+                slack_p_kW=jnp.sum(p_kW), slack_q_kVAr=jnp.sum(q_kVAr)
             )
 
     class TransNetEnv(GridEnv):
@@ -1439,7 +1440,7 @@ if os.environ.get("CS1_WORKER") != "epymarl":
             voltage = measurements.bus_voltage_pu
             next_state = state.replace(
                 network_state=power_flow.solver_state,
-                substation_p_kW=power_flow.substation_p_kW,
+                slack_p_kW=power_flow.slack_p_kW,
                 v_min_A=jnp.min(voltage),
                 v_max_A=jnp.max(voltage),
                 v_min_B=jnp.min(voltage),

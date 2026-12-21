@@ -85,7 +85,7 @@ config = dict(
         "temp_step": 100.0,
         "temp_end": 100.0,
         "gen_ramp": 0.0,
-        "substation": 100.0,
+        "pcc": 100.0,
     },
     # Every home uses the same complete source trajectory for each listed data
     # group. assignment_seed matters only for stochastic assignment modes.

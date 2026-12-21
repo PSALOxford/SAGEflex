@@ -95,7 +95,7 @@ baseline so that baseline replaces the selected transmission load. Changing
 experiments.
 
 `TransDistNetEnv` uses a one-way PV-bus embedding: the feeder's active
-substation power replaces the fixed active load at the selected transmission
+slack power replaces the fixed active load at the selected transmission
 bus, that bus has fixed voltage magnitude, and transmission-side reactive
 power is solved by the NR system. There is no voltage feedback or repeated
 transmission-distribution iteration.
@@ -137,10 +137,10 @@ class LossyCopperNetwork:
     meter_to_bus: jnp.ndarray  # int32 (A,)
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
     loss_fraction: float = struct.field(pytree_node=False, default=0.05)
-    substation_import_limit_kW: float = struct.field(
+    pcc_import_limit_kW: float = struct.field(
         pytree_node=False, default=10.0
     )
-    substation_export_limit_kW: float = struct.field(
+    pcc_export_limit_kW: float = struct.field(
         pytree_node=False, default=8.0
     )
 
@@ -175,8 +175,8 @@ class LossyCopperNetwork:
                 dtype=np.float32,
             )
         return NetworkNumericBounds(
-            substation_p_abs_kW=p_bound,
-            substation_q_abs_kVAr=np.float32(aggregate_q_abs_kVAr),
+            slack_p_abs_kW=p_bound,
+            slack_q_abs_kVAr=np.float32(aggregate_q_abs_kVAr),
             voltage_abs_pu=np.float32(1.0),
             line_current_abs_A=np.float32(0.0),
             line_flow_abs_MVA=np.float32(0.0),
@@ -187,23 +187,23 @@ class LossyCopperNetwork:
             p_kW, q_kVAr, self.meter_to_bus.shape[0]
         )
         loss_kW = jnp.sum(jnp.abs(p_kW), dtype=jnp.float32) * self.loss_fraction
-        substation_p_kW = jnp.sum(p_kW, dtype=jnp.float32) + loss_kW
-        substation_q_kVAr = jnp.sum(q_kVAr, dtype=jnp.float32)
+        slack_p_kW = jnp.sum(p_kW, dtype=jnp.float32) + loss_kW
+        slack_q_kVAr = jnp.sum(q_kVAr, dtype=jnp.float32)
         finite = jnp.all(
             jnp.stack(
                 (
                     jnp.all(jnp.isfinite(p_kW)),
                     jnp.all(jnp.isfinite(q_kVAr)),
-                    jnp.isfinite(substation_p_kW),
-                    jnp.isfinite(substation_q_kVAr),
+                    jnp.isfinite(slack_p_kW),
+                    jnp.isfinite(slack_q_kVAr),
                     jnp.isfinite(loss_kW),
                 )
             )
         )
         return PowerFlowOutput(
             solver_state=(),
-            substation_p_kW=substation_p_kW,
-            substation_q_kVAr=substation_q_kVAr,
+            slack_p_kW=slack_p_kW,
+            slack_q_kVAr=slack_q_kVAr,
             status=SolverStatus(
                 converged=finite,
                 residual=jnp.where(finite, 0.0, jnp.inf).astype(jnp.float32),
@@ -311,7 +311,7 @@ runtime non-finite result as a failed solve.
 `numeric_bounds(aggregate_p_abs_kW, aggregate_q_abs_kVAr)` receives the
 experiment-specific, reduction-safe aggregate input magnitudes as exact
 `np.float32` scalars. It returns exact scalar bounds for every successful
-substation P/Q output, voltage magnitude, line-current component, and
+slack P/Q output, voltage magnitude, line-current component, and
 transmission line flow. Set a measurement bound to zero only when that
 measurement does not exist. A lossy or otherwise transforming network must
 include its own arithmetic and directed rounding, as above; the environment
@@ -342,9 +342,9 @@ At minimum, test:
    `injection_component_abs_limit`, with a safe boundary case accepted and a
    meter or aggregate bound above the limit rejected before tracing;
 3. exact non-negative finite `NetworkNumericBounds` covering successful
-   substation P/Q and measurement components after network-specific
+   slack P/Q and measurement components after network-specific
    transformations;
-4. the meter map and substation P/Q on a small hand-computable case;
+4. the meter map and slack P/Q on a small hand-computable case;
 5. converged, forced-failure, and non-finite paths;
 6. termination, finite penalty, diagnostics, and KPI applicability;
 7. compilation time, steady-state throughput, and peak memory on a

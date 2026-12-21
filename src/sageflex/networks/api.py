@@ -31,9 +31,11 @@ class PowerFlowOutput:
     solver_state : PyTree
         Numerical factor state for the next solve; stateless models use ``()``.
         This is not environment state or a previous voltage solution.
-    substation_p_kW, substation_q_kVAr : float32 array, scalar
-        Active/reactive import in kW/kVAr. Standalone transmission reports
-        solved slack generation; coupled models sum unscaled feeder imports.
+    slack_p_kW, slack_q_kVAr : float32 array, scalar
+        Active and reactive slack injection in kW and kVAr. The copper plate
+        sums meter imports at the PCC. Distribution sums slack phases and
+        transmission sums net injections at slack buses. Coupled networks
+        sum the distribution imports before applying the coupling scales.
     status : SolverStatus
         Scalar convergence flag, residual and iteration count. Residual units
         depend on the selected physical solver.
@@ -48,8 +50,8 @@ class PowerFlowOutput:
     """
 
     solver_state: Any  # fixed-structure numerical state, not RL state
-    substation_p_kW: chex.Array  # float32 scalar, positive means import
-    substation_q_kVAr: chex.Array  # float32 scalar, positive means import
+    slack_p_kW: chex.Array  # float32 scalar, positive means import
+    slack_q_kVAr: chex.Array  # float32 scalar, positive means import
     status: SolverStatus
     measurements: Any  # network-specific fixed-shape typed PyTree
 
@@ -58,8 +60,8 @@ class PowerFlowOutput:
 class NetworkNumericBounds:
     """Exact np.float32 scalar bounds for successful network outputs."""
 
-    substation_p_abs_kW: np.float32  # scalar, absolute active power
-    substation_q_abs_kVAr: np.float32  # scalar, absolute reactive power
+    slack_p_abs_kW: np.float32  # scalar, absolute active power
+    slack_q_abs_kVAr: np.float32  # scalar, absolute reactive power
     voltage_abs_pu: np.float32  # scalar, every bus/meter voltage magnitude
     line_current_abs_A: np.float32  # scalar, every line-current component
     line_flow_abs_MVA: np.float32  # scalar, every transmission line flow
@@ -118,10 +120,10 @@ class NetworkBlock(Protocol):
 def validate_network_power(
     power_flow_output: PowerFlowOutput, bounds: NetworkNumericBounds
 ) -> PowerFlowOutput:
-    """Mark out-of-domain substation power as a failed network solve."""
+    """Mark out-of-domain slack power as a failed network solve."""
     output_domain_valid = jnp.logical_and(
-        jnp.abs(power_flow_output.substation_p_kW) <= bounds.substation_p_abs_kW,
-        jnp.abs(power_flow_output.substation_q_kVAr) <= bounds.substation_q_abs_kVAr,
+        jnp.abs(power_flow_output.slack_p_kW) <= bounds.slack_p_abs_kW,
+        jnp.abs(power_flow_output.slack_q_kVAr) <= bounds.slack_q_abs_kVAr,
     )
     return power_flow_output.replace(
         status=power_flow_output.status.replace(

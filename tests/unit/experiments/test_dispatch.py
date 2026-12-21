@@ -208,7 +208,7 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
             for curve in figure.axes[0].patches
         }
         np.testing.assert_allclose(power_curves["fixed_load power"], 0.5)
-        grid_import = power_curves.pop("grid import")
+        grid_import = power_curves.pop("Total PCC power")
         np.testing.assert_allclose(sum(power_curves.values()), grid_import, atol=1e-5)
 
         with patch(
@@ -225,7 +225,7 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
         selected_grid_import = next(
             curve.get_data().values
             for curve in selected_figure.axes[0].patches
-            if curve.get_label() == "grid import"
+            if curve.get_label() == "Total PCC power"
         )
         np.testing.assert_array_equal(selected_grid_import, grid_import)
 

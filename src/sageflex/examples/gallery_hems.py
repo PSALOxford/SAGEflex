@@ -43,7 +43,7 @@ config = dict(
     },
     constraint_penalties={
         "soc_step": 50.0, "soc_end": 50.0, "temp_step": 50.0,
-        "temp_end": 50.0, "gen_ramp": 50.0, "substation": 50.0,
+        "temp_end": 50.0, "gen_ramp": 50.0, "pcc": 50.0,
     },
     agent_configs=heterogeneous_grid_agent_configs(),
 )

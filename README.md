@@ -95,10 +95,12 @@ naive controller. This run used one training seed. Some violations remained.
 
 [Install SAGEflex](docs/installation.md) for your CPU, NVIDIA GPU, AMD GPU or Google TPU.
 
-### Solve IEEE13 and differentiate substation imports
+### Solve IEEE13 and differentiate slack power
 
-Scale all wye and delta loads together. The derivative gives the change
-in substation import, in kW, per unit change in the load multiplier.
+Scale the active and reactive power of all wye and delta loads by the same
+factor. At `scale = 1`, `power_kW` is the active power supplied at the slack
+bus, including network losses. `sensitivity` is its derivative with respect
+to this single load multiplier.
 
 ```python
 import jax
@@ -113,11 +115,14 @@ def feeder_import(scale):
         wye_load_kVA=wye_kVA * scale,
         delta_load_kVA=delta_kVA * scale,
     )
-    return flow.substation_p_kW
+    return flow.slack_p_kW
 
 power_kW, sensitivity = jax.value_and_grad(feeder_import)(1.0)
 print(power_kW, sensitivity)
 ```
+
+Increasing all loads by 1% raises imports by approximately
+`0.01 * sensitivity`, or 35.5 kW at this operating point.
 
 ### Train and evaluate a policy
 

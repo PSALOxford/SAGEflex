@@ -47,7 +47,7 @@ config = dict(
         "temp_step": 50.0,
         "temp_end": 50.0,
         "gen_ramp": 0.0,
-        "substation": 50.0,
+        "pcc": 50.0,
     },
     gamma=0.9999,
     gae_lambda=0.95,

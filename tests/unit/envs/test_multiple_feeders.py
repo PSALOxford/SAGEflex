@@ -172,7 +172,7 @@ def test_exact_feeder_batches_preserve_independent_physics_and_meter_order(
         )
         np.testing.assert_allclose(
             solved.measurements.feeder_p_kW[index],
-            independent.substation_p_kW,
+            independent.slack_p_kW,
             rtol=2e-6,
         )
         np.testing.assert_allclose(
@@ -181,7 +181,7 @@ def test_exact_feeder_batches_preserve_independent_physics_and_meter_order(
             rtol=2e-6,
         )
     np.testing.assert_allclose(
-        solved.substation_p_kW, solved.measurements.feeder_p_kW.sum()
+        solved.slack_p_kW, solved.measurements.feeder_p_kW.sum()
     )
 
 

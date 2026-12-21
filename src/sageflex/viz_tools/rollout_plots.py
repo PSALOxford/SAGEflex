@@ -13,7 +13,7 @@ import numpy as np
 from sageflex.networks.distribution import DistributionNetwork
 from sageflex.networks.transmission_distribution import TransmissionDistributionNetwork
 
-from sageflex.viz_tools.network_series import substation_power_series
+from sageflex.viz_tools.network_series import slack_power_series
 
 if TYPE_CHECKING:
     from sageflex.evaluation.rollouts import RolloutTrace
@@ -190,7 +190,7 @@ def plot_rollout(
     export_price_hist = np.asarray(
         telemetry["export_price_GBP_per_kWh"], dtype=np.float32
     ).T
-    substation_power_hist = substation_power_series(telemetry)
+    slack_power_hist = slack_power_series(telemetry)
     # Failed iterates remain in telemetry for diagnosis, not in operating curves.
     (
         v_min_A_hist,
@@ -250,13 +250,13 @@ def plot_rollout(
         else np.zeros((env.num_agents, T), dtype=np.float32)
     )
     network = env.network
-    has_substation_panel = "substation" in env.global_constraint_names
-    if has_substation_panel and (
-        not hasattr(network, "substation_import_limit_kW")
-        or not hasattr(network, "substation_export_limit_kW")
+    has_pcc_panel = "pcc" in env.global_constraint_names
+    if has_pcc_panel and (
+        not hasattr(network, "pcc_import_limit_kW")
+        or not hasattr(network, "pcc_export_limit_kW")
     ):
         raise TypeError(
-            "The 'substation' task contract requires network import/export "
+            "The 'pcc' task contract requires network import/export "
             "capacity attributes."
         )
     if isinstance(network, TransmissionDistributionNetwork):
@@ -282,7 +282,7 @@ def plot_rollout(
     matplotlib.rcParams.update({"font.size": 13})
 
     network_rows = 2 if has_transmission_panel else 1
-    network_columns = 1 if has_substation_panel else 3
+    network_columns = 1 if has_pcc_panel else 3
     if has_transmission_panel:
         network_columns = 4
     fig = plt.figure(
@@ -362,17 +362,17 @@ def plot_rollout(
             fontweight="bold",
         )
 
-    if has_substation_panel:
+    if has_pcc_panel:
         ax_sub = fig.add_subplot(gs[4, :])
         ax_sub.step(
             timesteps,
-            substation_power_hist[:T],
+            slack_power_hist[:T],
             where="post",
             color="steelblue",
-            label="Substation Power",
+            label="Total PCC power",
         )
-        import_limit = float(network.substation_import_limit_kW)
-        export_limit = float(network.substation_export_limit_kW)
+        import_limit = float(network.pcc_import_limit_kW)
+        export_limit = float(network.pcc_export_limit_kW)
         ax_sub.axhline(
             import_limit,
             color="r",
@@ -386,7 +386,7 @@ def plot_rollout(
             label=f"Max Export ({export_limit:.1f} kW)",
         )
         ax_sub.axhline(0, color="gray", linestyle=":", linewidth=0.8)
-        ax_sub.set_ylabel("Substation Power (kW)")
+        ax_sub.set_ylabel("Total PCC power (kW)")
         ax_sub.set_xlabel("Time step")
         ax_sub.legend(loc="upper right")
         ax_sub.grid(True)

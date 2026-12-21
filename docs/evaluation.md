@@ -369,9 +369,9 @@ The compact figure uses these conventions:
 - the system panel includes every device type, including custom passive loads;
   PV/generator meter contributions are negative, so all components sum with
   the same consumption-positive sign convention;
-- any difference between the sum of agent meters and the substation appears
+- any difference between the sum of agent meters and slack power appears
   separately as network demand and losses;
-- agent meter and substation power are positive for import and negative for
+- agent meter and slack power are positive for import and negative for
   export;
 - battery state is shown as percent of configured capacity;
 - heat-pump electricity is in kW and indoor temperature is in degrees Celsius;

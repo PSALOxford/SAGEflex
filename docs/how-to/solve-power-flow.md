@@ -196,7 +196,7 @@ and memory boundaries are in {doc}`../reproducibility/network-coverage`.
 ## Inspect or reuse a solution
 
 Every solve returns a `PowerFlowOutput` with `status`, typed `measurements`,
-`substation_p_kW`, `substation_q_kVAr` and `solver_state`. The solver leaves
+`slack_p_kW`, `slack_q_kVAr` and `solver_state`. The solver leaves
 the network object unchanged.
 
 For a transmission solve with cuDSS, pass the returned `solver_state` to the

@@ -610,7 +610,7 @@ def test_distnet_valid_rollout_plot_and_animation_use_network(
             assert np.isnan(voltage_range.get_ydata()).all()
     plt.close(figure)
 
-    recorded_power = rollout.telemetry["substation_power_kW"].copy()
+    recorded_power = rollout.telemetry["slack_power_kW"].copy()
     with patch("sageflex.viz_tools.dispatch.plt.close", wraps=plt.close) as close:
         plot_dispatch(
             env,
@@ -623,14 +623,14 @@ def test_distnet_valid_rollout_plot_and_animation_use_network(
         curve.get_label(): curve.get_data().values
         for curve in dispatch_figure.axes[0].patches
     }
-    for label in ("grid import", "network demand and losses"):
+    for label in ("Total slack power", "network demand and losses"):
         assert np.all(np.isfinite(power_curves[label]) == converged)
     for curve in dispatch_figure.axes[0].patches:
         # A missing measurement or episode boundary must not look like a
         # physical jump down to zero caused by a histogram's closing baseline.
         assert curve.get_data().baseline is None
     np.testing.assert_array_equal(
-        rollout.telemetry["substation_power_kW"], recorded_power
+        rollout.telemetry["slack_power_kW"], recorded_power
     )
     if not converged:
         assert any(
@@ -1184,7 +1184,7 @@ def test_distribution_voltage_outputs_preserve_pre_margin_equations():
         time_step.constraints.normalised_global_violations["voltage"],
         legacy_normalised,
     )
-    np.testing.assert_allclose(next_state.substation_p_kW, result.substation_p_kW)
+    np.testing.assert_allclose(next_state.slack_p_kW, result.slack_p_kW)
 
 
 def test_step_rewards_are_authoritative_normalised_cost_objective():

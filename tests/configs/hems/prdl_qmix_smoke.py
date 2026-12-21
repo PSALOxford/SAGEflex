@@ -28,7 +28,7 @@ config = {
         "temp_step": 150.0,
         "temp_end": 150.0,
         "gen_ramp": 0.0,
-        "substation": 150.0,
+        "pcc": 150.0,
     },
     "dual_updates": 1,
     "policy_updates_per_dual_update": 1,

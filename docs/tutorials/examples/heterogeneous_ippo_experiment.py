@@ -67,7 +67,7 @@ config = dict(
     # These are soft reward weights; they do not guarantee feasible actions.
     constraint_penalties=dict(
         soc_step=2000.0, soc_end=500.0, temp_step=2000.0,
-        temp_end=500.0, gen_ramp=0.0, substation=500.0,
+        temp_end=500.0, gen_ramp=0.0, pcc=500.0,
     ),
     # Profile sharing does not imply sharing neural parameters.
     profile_assignments={

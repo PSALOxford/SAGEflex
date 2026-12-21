@@ -27,7 +27,7 @@ def main():
     jax.block_until_ready(power_flow)
     print('Converged:', bool(power_flow.status.converged))
     print('Iterations:', int(power_flow.status.iterations))
-    print('Substation kW/kVAr:', float(power_flow.substation_p_kW), float(power_flow.substation_q_kVAr))
+    print('Slack kW/kVAr:', float(power_flow.slack_p_kW), float(power_flow.slack_q_kVAr))
     meter_types = np.resize(['battery', 'heat_pump', 'gen'], arguments.meters)
     axis = sageflex.plot_network(network, meter_types=meter_types)
     axis.figure.savefig(arguments.output, dpi=220, bbox_inches='tight')

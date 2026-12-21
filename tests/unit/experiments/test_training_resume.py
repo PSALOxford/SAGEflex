@@ -295,8 +295,8 @@ class MeterEfficiencyNetwork(CopperPlateNetwork):
 from custom_network import MeterEfficiencyNetwork
 config['environment_options'] = dict(network=MeterEfficiencyNetwork(
     num_meters=1,
-    substation_import_limit_kW=20.0,
-    substation_export_limit_kW=20.0,
+    pcc_import_limit_kW=20.0,
+    pcc_export_limit_kW=20.0,
 ))
 """,
         encoding="utf-8",

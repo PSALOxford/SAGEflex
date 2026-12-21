@@ -136,7 +136,7 @@ def load_objective(scales, power, loads, state, *, solve, slots, rows, normaliza
     specified = power.at[slots].add((scales - 1.0) * loads)
     flow = solve(specified, state)
     objective = (
-        flow.substation_p_kW / normalization
+        flow.slack_p_kW / normalization
         + 0.1 * flow.measurements.bus_voltage_pu[rows].mean()
     )
     return objective, flow

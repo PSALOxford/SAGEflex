@@ -45,7 +45,7 @@ config = dict(
         # economically cheap policies that repeatedly request infeasible SOC.
         "soc_step": 200.0,
         "soc_end": 200.0,
-        "substation": 200.0,
+        "pcc": 200.0,
     },
     agent_configs=[
         dict(

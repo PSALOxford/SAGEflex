@@ -61,7 +61,7 @@ config = dict(
     validation_interval_chunks=5,
     validation_fraction=0.25,
     test_fraction=0.25,
-    constraint_penalties=dict(soc_step=2000.0, soc_end=500.0, substation=200.0),
+    constraint_penalties=dict(soc_step=2000.0, soc_end=500.0, pcc=200.0),
     tracking_mode="disabled",
     agent_configs=[
         dict(

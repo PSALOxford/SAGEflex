@@ -243,8 +243,8 @@ class TransmissionDistributionNetwork:
             aggregate_q_abs_kVAr,
         )
         return NetworkNumericBounds(
-            substation_p_abs_kW=distribution_bounds.substation_p_abs_kW,
-            substation_q_abs_kVAr=distribution_bounds.substation_q_abs_kVAr,
+            slack_p_abs_kW=distribution_bounds.slack_p_abs_kW,
+            slack_q_abs_kVAr=distribution_bounds.slack_q_abs_kVAr,
             voltage_abs_pu=max(
                 distribution_bounds.voltage_abs_pu,
                 _SUCCESSFUL_COMPONENT_ABS_LIMIT,
@@ -287,8 +287,8 @@ class TransmissionDistributionNetwork:
         Returns
         -------
         power_flow : PowerFlowOutput
-            Float32 scalar substation P/Q is the sum of unscaled feeder slack
-            imports in kW/kVAr, not transmission slack generation. Measurements
+            Float32 scalar slack P/Q sums the unscaled distribution imports
+            in kW/kVAr. Transmission slack injection is separate. Measurements
             contain both layers and ``feeder_p_kW`` of shape ``(N_feeders,)``.
             Overall status requires every feeder and transmission to converge.
             Residual is the maximum layer residual, with no single physical
@@ -352,8 +352,8 @@ class TransmissionDistributionNetwork:
                 feeder_steps[index] = jax.tree.map(
                     lambda array: array[position], batched_steps
                 )
-        feeder_p = jnp.stack([step.substation_p_kW for step in feeder_steps])
-        feeder_q = jnp.stack([step.substation_q_kVAr for step in feeder_steps])
+        feeder_p = jnp.stack([step.slack_p_kW for step in feeder_steps])
+        feeder_q = jnp.stack([step.slack_q_kVAr for step in feeder_steps])
         feeder_status = jax.tree.map(
             lambda *arrays: jnp.stack(arrays), *(step.status for step in feeder_steps)
         )
@@ -436,8 +436,8 @@ class TransmissionDistributionNetwork:
                 distribution=tuple(step.solver_state for step in feeder_steps),
                 transmission=transmission_result.solver_state,
             ),
-            substation_p_kW=jnp.sum(feeder_p),
-            substation_q_kVAr=jnp.sum(feeder_q),
+            slack_p_kW=jnp.sum(feeder_p),
+            slack_q_kVAr=jnp.sum(feeder_q),
             status=status,
             measurements=TransmissionDistributionMeasurements(
                 distribution=distribution_measurements,

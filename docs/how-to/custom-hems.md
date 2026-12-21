@@ -94,9 +94,9 @@ device section of {doc}`../custom-environment` shows the schema boundary.
 
 1. `cumulative_command` remembers the sum of earlier commands.
 2. Each home sends one scalar action, broadcast to both batteries.
-3. Each agent observes standard HEMS features, 5 kW substation
+3. Each agent observes standard HEMS features, 5 kW PCC
    headroom, and its command memory.
-4. The substation constraint uses one explicit 5 kW threshold.
+4. The PCC constraint uses one explicit 5 kW threshold.
 5. The reward penalizes large commands with a small quadratic term.
 
 The state update is ordinary JAX code:

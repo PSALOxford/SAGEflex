@@ -391,7 +391,7 @@ class CentralHEMS(HEMS):
     def get_global_state(self, state, observations):
         return jnp.concatenate((
             state.stored_energy_kWh, state.indoor_temperature_degC, state.previous_generator_power_kW,
-            state.substation_p_kW[None],
+            state.slack_p_kW[None],
         ))
 ```
 
@@ -1003,7 +1003,7 @@ A focused custom-environment suite should cover:
     for wrong type, shape, dtype, name, count, sign, and finiteness;
 17. startup rejection when device, owner, cost, constraint, reactive-power, or
     network-wide aggregation can exceed a finite float32 bound;
-18. network-declared successful substation P/Q bounds covering any loss or
+18. network-declared successful slack P/Q bounds covering any loss or
     transformation before task constraint normalization.
 
 Run:

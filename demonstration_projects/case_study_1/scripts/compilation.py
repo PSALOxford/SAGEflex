@@ -722,7 +722,7 @@ def training_config(job):
     assignments = {}
     penalties = {"soc_step": 50.0, "soc_end": 50.0}
     if environment == "HEMS":
-        penalties["substation"] = 50.0
+        penalties["pcc"] = 50.0
     else:
         assignments["distribution_demand"] = "shared"
         distribution = dict(
@@ -1525,7 +1525,7 @@ def plot_jit_boundaries(records, output):
                     np.maximum(means - deviations, np.finfo(float).tiny),
                     means + deviations,
                     color=COLOURS[boundary],
-                    alpha=0.12,
+                    alpha=0.32,
                     linewidth=0,
                 )
             axis.set_xscale("log")

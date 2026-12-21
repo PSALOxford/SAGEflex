@@ -51,7 +51,7 @@ from .types import (
 class State(EnvState):
     """Fixed-shape physical and network state for grid-control problems."""
 
-    substation_p_kW: chex.Array  # float32 scalar, kW
+    slack_p_kW: chex.Array  # float32 scalar, kW
     v_min_A: chex.Array  # float32 scalar, pu
     v_max_A: chex.Array  # float32 scalar, pu
     v_min_B: chex.Array  # float32 scalar, pu
@@ -174,7 +174,7 @@ class GridEnv:
         indoor_temperature_degC: chex.Array,
         previous_generator_power_kW: chex.Array,
         profile_values: ProfileValues,
-        substation_p_kW: chex.Array,
+        slack_p_kW: chex.Array,
         v_min_A: chex.Array,
         v_max_A: chex.Array,
         v_min_B: chex.Array,
@@ -195,7 +195,7 @@ class GridEnv:
                 previous_generator_power_kW, dtype=dtype
             ),
             profile_values=profile_values,
-            substation_p_kW=jnp.asarray(substation_p_kW, dtype=dtype),
+            slack_p_kW=jnp.asarray(slack_p_kW, dtype=dtype),
             v_min_A=jnp.asarray(v_min_A, dtype=dtype),
             v_max_A=jnp.asarray(v_max_A, dtype=dtype),
             v_min_B=jnp.asarray(v_min_B, dtype=dtype),
@@ -300,7 +300,7 @@ class GridEnv:
             indoor_temperature_degC=physical_state["indoor_temperature_degC"],
             previous_generator_power_kW=physical_state["previous_generator_power_kW"],
             profile_values=profile_values,
-            substation_p_kW=0.0,
+            slack_p_kW=0.0,
             v_min_A=1.0,
             v_max_A=1.0,
             v_min_B=1.0,
@@ -1074,7 +1074,7 @@ class GridEnv:
                 "previous_generator_power_kW"
             ],
             profile_values=next_profiles,
-            substation_p_kW=state_after_network.substation_p_kW,
+            slack_p_kW=state_after_network.slack_p_kW,
             v_min_A=state_after_network.v_min_A,
             v_max_A=state_after_network.v_max_A,
             v_min_B=state_after_network.v_min_B,

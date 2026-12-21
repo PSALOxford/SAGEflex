@@ -754,7 +754,7 @@ device bounds with reduction-error guards and rejects unsafe configurations
 before tracing.
 
 `NetworkStep` has a small common shell: updated network state, scalar
-substation P/Q, and `SolverStatus(converged: bool[], residual: float32[],
+slack P/Q, and `SolverStatus(converged: bool[], residual: float32[],
 iterations: int32[])`. Its `measurements` field is a network-specific typed
 pytree. A copper-plate network uses an empty measurements pytree; a distribution
 network may return typed bus-voltage and line-loading arrays. The contract never
@@ -1621,7 +1621,7 @@ Acceptance:
 - exact-size typed batching and no-padding memory properties remain intact;
 - unsafe device, owner, local-cost, named-constraint, reactive-power, and
   network-input reductions are rejected at startup from explicit float32 bounds;
-- every network declares finite successful-output bounds for substation power
+- every network declares finite successful-output bounds for slack power
   and physical measurements, and environment shells independently turn an
   out-of-domain output into the documented solver-failure path;
 - each independent state, profile, and network PR reports compile time,

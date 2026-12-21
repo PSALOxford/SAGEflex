@@ -523,8 +523,8 @@ def test_rollout_network_outputs_match_the_completed_transition():
         episode_index=0,
     )
 
-    assert rollout.telemetry["substation_power_kW"][0] == pytest.approx(
-        float(expected_state.substation_p_kW)
+    assert rollout.telemetry["slack_power_kW"][0] == pytest.approx(
+        float(expected_state.slack_p_kW)
     )
     assert rollout.telemetry["v_min_A_pu"][0] == pytest.approx(
         float(expected_state.v_min_A)
@@ -532,8 +532,8 @@ def test_rollout_network_outputs_match_the_completed_transition():
     assert rollout.telemetry["v_max_A_pu"][0] == pytest.approx(
         float(expected_state.v_max_A)
     )
-    assert rollout.telemetry["substation_power_kW"][0] != pytest.approx(
-        float(state.substation_p_kW)
+    assert rollout.telemetry["slack_power_kW"][0] != pytest.approx(
+        float(state.slack_p_kW)
     )
 
 
@@ -642,7 +642,7 @@ def test_transmission_failure_keeps_distribution_power_in_plots(tmp_path):
 
     from sageflex.viz_tools.dispatch import plot_dispatch
     from sageflex.viz_tools.grid import animate_rollout_grid
-    from sageflex.viz_tools.network_series import substation_power_series
+    from sageflex.viz_tools.network_series import slack_power_series
 
     env = _env()
     _force_solver_status(
@@ -660,11 +660,11 @@ def test_transmission_failure_keeps_distribution_power_in_plots(tmp_path):
         jax.random.PRNGKey(0),
         include_grid_telemetry=True,
     )
-    expected_power = rollout.telemetry["substation_power_kW"].copy()
+    expected_power = rollout.telemetry["slack_power_kW"].copy()
     assert not np.any(rollout.telemetry["network_solver_converged"])
     assert np.all(rollout.telemetry["distribution_power_flow_converged"])
 
-    np.testing.assert_array_equal(substation_power_series(rollout.telemetry), expected_power)
+    np.testing.assert_array_equal(slack_power_series(rollout.telemetry), expected_power)
     animation = animate_rollout_grid(env, rollout, show=False)
     try:
         animation._func(0)
@@ -693,14 +693,14 @@ def test_transmission_failure_keeps_distribution_power_in_plots(tmp_path):
             save_path=tmp_path / "partial-failure.png",
             title="Feeder power",
         )
-    grid_import = next(
+    slack_power = next(
         curve
         for curve in close.call_args.args[0].axes[0].patches
-        if curve.get_label() == "grid import"
+        if curve.get_label() == "Total slack power"
     )
-    np.testing.assert_array_equal(grid_import.get_data().values, expected_power)
+    np.testing.assert_array_equal(slack_power.get_data().values, expected_power)
     np.testing.assert_array_equal(
-        rollout.telemetry["substation_power_kW"], expected_power
+        rollout.telemetry["slack_power_kW"], expected_power
     )
     for axis in plt.gcf().axes:
         for line in axis.lines:

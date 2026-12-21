@@ -115,7 +115,7 @@ def _metadata(
         action_type=action_type,
         action_cardinalities=action_cardinalities,
         agent_constraint_names=("soc_step",),
-        global_constraint_names=("substation",),
+        global_constraint_names=("pcc",),
     )
 
 
@@ -128,7 +128,7 @@ class _MetadataEnv:
         "home_1": SimpleNamespace(shape=(2,), dtype=np.float32),
     }
     agent_constraint_names = ["soc"]
-    global_constraint_names = ["substation"]
+    global_constraint_names = ["pcc"]
 
     def observation_spec(self):
         return {

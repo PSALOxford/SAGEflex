@@ -48,7 +48,7 @@ def _environment(environment=HEMS, action_type="continuous"):
         agent_configs=agents, hours=4, dt=1.0, episode_provider=provider,
         action_type=action_type,
         environment_parameters=EnvironmentParameters(
-            substation_import_limit=0.01, substation_export_limit=0.01,
+            pcc_import_limit=0.01, pcc_export_limit=0.01,
         ),
     )
     return env, provider, agents
@@ -67,7 +67,7 @@ def test_parallel_gradmap_preserves_unequal_episode_updates(checkpoint):
         agent_configs=agents, hours=4, dt=1.0, num_parallel_envs=4,
         steps_per_environment_per_update=4, hidden_dims=(8,), proximal_updates=3,
         dual_updates=3, policy_updates_per_dual_update=1,
-        dual_learning_rates={"substation": 1.0},
+        dual_learning_rates={"pcc": 1.0},
         initial_proximal_coefficient=100.0,
         checkpoint_environment_step=checkpoint,
     )

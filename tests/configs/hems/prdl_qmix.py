@@ -28,7 +28,7 @@ config = {
         "temp_step": 150.0,
         "temp_end": 150.0,
         "gen_ramp": 0.0,
-        "substation": 150.0,
+        "pcc": 150.0,
     },
     # 20 dual updates x 50 QMIX updates = 1000 policy updates.
     "dual_updates": 20,

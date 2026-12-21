@@ -385,7 +385,7 @@ def export_measurements(records, output, hems_records=None, coupled_records=None
 def target_headroom(environment, traces):
     """Smallest target-grid headroom per interval; negative means violation."""
     if environment == "hems":
-        power = np.stack([day["substation_power_kW"] for day in traces])
+        power = np.stack([day["slack_power_kW"] for day in traces])
         return np.minimum(800 - power, 600 + power)
     if environment == "distribution":
         low = np.stack(
@@ -403,6 +403,45 @@ def target_headroom(environment, traces):
         return np.minimum(low - 0.95, 1.05 - high)
     loading = np.stack([day["transmission_line_loading"] for day in traces])
     return 1 - loading.max(axis=(-1, -2))
+
+
+def plot_connections(ax, environment):
+    """Locate sites A, B and C on the networks used in Figure 4."""
+    ax.set(xlim=(0, 53), ylim=(33, 0))
+    ax.set_axis_off()
+    grey = "#687580"
+    if environment == "hems":
+        ax.text(26.5, 5, "PCC", ha="center", va="center", fontsize=7)
+        ax.plot([7, 46], [15, 15], color=grey, lw=0.9)
+        ax.vlines([7, 26.5, 46], [15, 10, 15], 22, color=grey, lw=0.6)
+        sites = [(7, 22, "A"), (26.5, 22, "B"), (46, 22, "C")]
+    elif environment == "distribution":
+        # Only the paths from the source through 632 and 671 to the two ends.
+        ax.plot([26.5, 26.5], [2, 14], color=grey, lw=0.7)
+        ax.plot([8, 26.5, 45], [22, 14, 22], color=grey, lw=0.7)
+        ax.plot(26.5, 14, "o", color=grey, ms=2)
+        ax.text(23, 7, "A (632)", ha="right", va="center", fontsize=7)
+        sites = [(26.5, 7, ""), (8, 22, "B (675)"), (45, 22, "C (680)")]
+    else:
+        from pypower.case30 import case30
+
+        # Coordinates in bus-number order. Use the actual Case30 branch list.
+        xy = np.array([
+            (1, 9), (3, 15), (7, 4), (11, 9), (1, 21), (11, 16), (6, 22),
+            (10, 21), (15, 12), (23, 16), (16, 8), (19, 4), (14, 1), (24, 1),
+            (32, 4), (24, 7), (23, 11), (32, 8), (32, 12), (30, 15),
+            (26, 22), (35, 21), (38, 5), (38, 16), (43, 17), (46, 12),
+            (46, 23), (14, 24), (51, 16), (52, 22),
+        ])
+        branches = case30()["branch"][:, :2].astype(int) - 1
+        ax.plot(*xy[branches].T, color="#9da6ae", lw=0.45)
+        ax.plot(*xy.T, "o", color=grey, ms=1.3)
+        limited_branch = np.array([21, 22]) - 1
+        ax.plot(*xy[limited_branch].T, color="#b34132", lw=1.5)
+        sites = [(*xy[bus - 1], f"{name} ({bus})") for name, bus in zip("ABC", (7, 21, 30))]
+    for x, y, name in sites:
+        ax.plot(x, y, "s", color="#172c3a", ms=3)
+        ax.text(min(x, 46), 29.5, name, ha="center", va="center", fontsize=7)
 
 
 @plt.rc_context()
@@ -477,17 +516,15 @@ def plot_dispatch(output, *, save_figure=True):
         handletextpad=0.46, fontsize=7.6,
     )
 
-    label(5, 129, "Battery power (kW)", rotation=90, fontsize=7.6)
-    locations = (
-        ("", "", ""),
-        ("Upstream", "Downstream", "Downstream"),
-        ("Bus 7", "Bus 21", "Bus 30"),
-    )
-    network_titles = ("PCC power (kW)", "Phase voltage (pu)", "Current / limit (%)")
+    label(5, 143, "Battery power (kW)", rotation=90, fontsize=7.6)
+    network_titles = ("Total PCC power (kW)", "Phase voltage (pu)", "Current / limit (%)")
     for column, (environment, title) in enumerate(zip(ENVIRONMENTS, TITLES)):
         left = 34 + 71 * column
         centre = left + 26.5
         label(centre, 61, title, weight="bold", fontsize=7.7)
+        connections = fig.add_axes([0, 0, 1, 1])
+        place_panel(connections, left, 66, 53, 33)
+        plot_connections(connections, environment)
         label(centre, 194, network_titles[column], fontsize=7.35)
         with (
             np.load(output / f"{environment}_ignored.npz") as ignored,
@@ -495,20 +532,21 @@ def plot_dispatch(output, *, save_figure=True):
         ):
             policies = ((False, ignored), (True, limited))
             for row, battery in enumerate(BATTERIES):
-                top = 77 + 39 * row
-                ax = panel(left, top, 53, 28, (-320, 320), (-250, 0, 250))
+                top = 103 + 29 * row
+                ax = panel(left, top, 53, 22, (-320, 320), (-250, 0, 250))
                 ax.tick_params(labelleft=column == 0)
                 ax.axhline(0, color="#b7b7b7", lw=0.44)
                 if column == 0:
-                    label(13, top + 14, "ABC"[row], weight="bold")
-                label(centre, top - 5, locations[column][row], fontsize=7.3)
+                    label(13, top + 11, "ABC"[row], weight="bold")
                 for with_penalty, trace in policies:
                     plot_trace(ax, trace["device_action_power_kW"][:, battery], with_penalty)
 
             if environment == "hems":
                 ax = panel(left, 204, 53, 74, (-1550, 1180), (-1500, -600, 0, 800), show_time=True)
                 for with_penalty, trace in policies:
-                    power = trace["substation_power_kW"]
+                    # The paper's ec4c6cd archive predates the slack field name.
+                    key = "slack_power_kW" if "slack_power_kW" in trace else "substation_power_kW"
+                    power = trace[key]
                     shade_excess(ax, np.minimum(power, -600), -600)
                     shade_excess(ax, np.maximum(power, 800), 800)
                     plot_trace(ax, power, with_penalty)

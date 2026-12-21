@@ -18,7 +18,7 @@ def main():
     )
     feeder_pf = distribution.solve_pf()
     print("IEEE13:", feeder_pf.status)
-    print("Feeder import (kW):", float(feeder_pf.substation_p_kW))
+    print("Feeder import (kW):", float(feeder_pf.slack_p_kW))
 
     # Replace both load vectors, keeping wye and delta connections distinct.
     wye_kVA = distribution.feeder.base_sw / 1000.0
@@ -28,7 +28,7 @@ def main():
         return distribution.solve_pf(
             wye_load_kVA=wye_kVA * scale,
             delta_load_kVA=delta_kVA * scale,
-        ).substation_p_kW
+        ).slack_p_kW
 
     scales = jnp.asarray([0.7, 0.8, 1.0], dtype=jnp.float64)
     print("Batched feeder imports (kW):", jax.vmap(feeder_import)(scales))

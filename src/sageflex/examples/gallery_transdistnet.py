@@ -41,7 +41,7 @@ config.update(
         ),
     },
 )
-config["constraint_penalties"].pop("substation")
+config["constraint_penalties"].pop("pcc")
 config["constraint_penalties"].update(
     distribution_voltage=50.0, transmission_voltage=50.0, transmission_current=50.0,
 )

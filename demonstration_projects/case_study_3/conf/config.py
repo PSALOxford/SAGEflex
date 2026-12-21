@@ -80,12 +80,12 @@ def learning_config(
         "gen_ramp": 50.0,
     }
     if environment == "hems":
-        penalties["substation"] = 50.0
+        penalties["pcc"] = 50.0
         options = {
             "environment_parameters": HEMSParameters(
                 capacity_scale=capacity_scale,
-                substation_import_limit=4.0 * agents,
-                substation_export_limit=4.0 * agents,
+                pcc_import_limit=4.0 * agents,
+                pcc_export_limit=4.0 * agents,
             )
         }
         network = "hems"

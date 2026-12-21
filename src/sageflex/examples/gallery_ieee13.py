@@ -26,7 +26,7 @@ config.update(
         distribution_derivative="implicit",
     )},
 )
-config["constraint_penalties"].pop("substation")
+config["constraint_penalties"].pop("pcc")
 config["constraint_penalties"]["voltage"] = 50.0
 config["profile_assignments"]["assignment"]["network"] = {"distribution_demand": "shared"}
 config["profile_assignments"]["assignment"]["devices"].pop("heat_pump")

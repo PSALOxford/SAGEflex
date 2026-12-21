@@ -163,11 +163,17 @@ implicit VJP; solver reports and convergence semantics are unchanged.
 | `debug_per_update` | `log_each_update` |
 | `run_root` | `runs_directory` |
 | `capacity_scaler` | `capacity_scale` |
-| `substation_cap` / `substation_cap_reverse` | `substation_import_limit` / `substation_export_limit` |
+| `substation_p_kW` / `substation_q_kVAr` | `slack_p_kW` / `slack_q_kVAr` |
+| `substation_p_abs_kW` / `substation_q_abs_kVAr` | `slack_p_abs_kW` / `slack_q_abs_kVAr` |
+| `substation_power_kW` / `substation_reactive_power_kVAr` | `slack_power_kW` / `slack_reactive_power_kVAr` |
+| HEMS `substation` / `substation_kW` | `pcc` / `pcc_kW` |
+| `substation_import_limit` / `substation_export_limit` | `pcc_import_limit` / `pcc_export_limit` |
+| `substation_import_limit_kW` / `substation_export_limit_kW` | `pcc_import_limit_kW` / `pcc_export_limit_kW` |
+| `substation_cap` / `substation_cap_reverse` | `pcc_import_limit` / `pcc_export_limit` |
 | `nonlinear_eff_mode` | `use_nonlinear_efficiency` |
 | `DeviceSpec.block_cls` | `DeviceSpec.block_class` |
 | `ConstraintSpec.*_margin_result_field` | `ConstraintSpec.*_margin_field` |
-| `substation_reverse_cap_kW` | `substation_export_limit_kW` |
+| `substation_reverse_cap_kW` | `pcc_export_limit_kW` |
 | `ScenarioBatch` | `EpisodeBatchWithMetadata` |
 | `ScenarioSnapshot` / `ScenarioIterator` | `EpisodeScheduleSnapshot` / `EpisodeBatchIterator` |
 | `PolicyInfo.info_names` / `values` | `PolicyDiagnostics.diagnostic_names` / `agent_diagnostics` |

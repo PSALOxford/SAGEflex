@@ -863,7 +863,7 @@ def animate_rollout(
     if (
         topology is None
         and isinstance(network, CopperPlateNetwork)
-        and {"device_net_load_kW", "agent_net_load_kW", "substation_power_kW"} <= tel.keys()
+        and {"device_net_load_kW", "agent_net_load_kW", "slack_power_kW"} <= tel.keys()
     ):
         kinds = np.asarray(env.device_types_list)
         power = np.asarray(tel["device_net_load_kW"])
@@ -874,10 +874,10 @@ def animate_rollout(
         heading = "Household dispatch and PCC power"
         network_name = "HEMS"
         draw_map = partial(_homes, env, power, np.asarray(tel["agent_net_load_kW"]), row, extra)
-        pcc = np.asarray(tel["substation_power_kW"])
+        pcc = np.asarray(tel["slack_power_kW"])
         limits = [
-            -float(env.network.substation_export_limit_kW),
-            float(env.network.substation_import_limit_kW),
+            -float(env.network.pcc_export_limit_kW),
+            float(env.network.pcc_import_limit_kW),
         ]
         right.append(
             _panel(

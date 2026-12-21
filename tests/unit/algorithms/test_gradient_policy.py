@@ -114,11 +114,11 @@ def test_bad_adjoint_components_are_reported_without_rejecting_finite_learning(d
             state, flow, voltage = super().network_step(state, p, q)
             imports = attach_implicit_vjp(residual, partial_adjoint,
                 p, p, (), (), True, adjoint_diagnostic)
-            return state, flow.replace(substation_p_kW=imports.sum()), voltage
+            return state, flow.replace(slack_p_kW=imports.sum()), voltage
 
         def rewards(self, previous, actions, devices, agents, flow, next_state, costs, constraints):
             return super().rewards(previous, actions, devices, agents, flow, next_state,
-                costs, constraints) - .01 * flow.substation_p_kW
+                costs, constraints) - .01 * flow.slack_p_kW
 
     agents = _agent_configs()
     provider = _provider_for(agents, episode_length=2, num_parallel_envs=2, network_requirements=())
@@ -340,7 +340,7 @@ def test_gradma_reads_solver_status_without_a_named_voltage_constraint() -> None
         dt=1.0,
         steps_per_environment_per_update=2,
         training_updates=1,
-        constraint_penalties={"substation": 1.0},
+        constraint_penalties={"pcc": 1.0},
         agent_configs=agent_configs,
         profile_assignments={},
     )

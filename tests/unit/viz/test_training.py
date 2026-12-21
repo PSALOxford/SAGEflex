@@ -55,7 +55,7 @@ def _record(
             {
                 "normalized_constraint_violation_mean": normalized_violation,
                 "agent/soc_step/frequency": 0.25,
-                "global/substation/frequency": 0.0,
+                "global/pcc/frequency": 0.0,
             }
         )
         if episode_return is not None:
@@ -201,7 +201,7 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
             {
                 "environment": {
                     "agent_constraint_names": ["soc_step"],
-                    "global_constraint_names": ["substation"],
+                    "global_constraint_names": ["pcc"],
                 }
             }
         ),

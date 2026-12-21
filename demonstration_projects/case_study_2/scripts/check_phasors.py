@@ -126,7 +126,7 @@ def measure(folder: Path, case: str) -> None:
             flow = network.solve_pf(
                 p, jnp.asarray(powers[0].imag), max_iterations=1, convergence_tolerance=1e-12
             )
-            return flow.substation_p_kW, flow.status
+            return flow.slack_p_kW, flow.status
 
         (_, status), grad = jax.jit(jax.value_and_grad(failed, has_aux=True))(powers[0].real)
         record.update(

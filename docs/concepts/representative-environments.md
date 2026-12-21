@@ -20,7 +20,7 @@ Use a home energy management system (HEMS) when several devices share one
 point of common coupling (PCC). Only their **net power** crosses this
 connection. HEMS does not solve for voltages or line currents.
 
-Here, three sites share a substation. The export limit restricts how much
+Here, three sites share a point of common coupling (PCC). The export limit restricts how much
 solar power they can sell together. At peak solar output, the batteries
 increase their charging power by similar amounts. This reduces exports
 through the PCC.

@@ -62,11 +62,11 @@ def experiment(environment, constrained=True, *, algorithm=GRADMAP):
         options = dict(
             environment_parameters=HEMSParameters(
                 capacity_scale=1.0,
-                substation_import_limit=800.0,
-                substation_export_limit=600.0,
+                pcc_import_limit=800.0,
+                pcc_export_limit=600.0,
             )
         )
-        penalties["substation"] = 5000.0 if constrained else 0.0
+        penalties["pcc"] = 5000.0 if constrained else 0.0
     elif environment == "distribution":
         env_class, network = DistNetEnv, "ieee13"
         # Same phase: 632 is upstream; 675 and 680 end different branches from 671.
