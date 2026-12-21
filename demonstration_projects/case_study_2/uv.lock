@@ -3185,6 +3185,7 @@ cuda12 = [
 ]
 cuda13-spineax = [
     { name = "jax", extra = ["cuda13"], marker = "extra == 'extra-14-sageflex-study-cuda13-spineax'" },
+    { name = "nvidia-cudss-cu13" },
     { name = "spineax" },
 ]
 
@@ -3201,6 +3202,7 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.25.1" },
     { name = "matplotlib", specifier = ">=3.10.6" },
     { name = "numba", marker = "extra == 'benchmarks'", specifier = ">=0.63,<1" },
+    { name = "nvidia-cudss-cu13", marker = "extra == 'cuda13-spineax'", specifier = "==0.8.0.10" },
     { name = "opendssdirect-py", marker = "extra == 'benchmarks'", specifier = ">=0.9,<0.10" },
     { name = "optax", specifier = ">=0.2.1" },
     { name = "pandapower", specifier = ">=3.5.6,<4" },

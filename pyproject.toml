@@ -40,6 +40,7 @@ cuda12 = ["jax[cuda12]==0.11.*"]
 cuda13-spineax = [
     "jax[cuda13]==0.11.*",
     "spineax==0.0.5",
+    "nvidia-cudss-cu13==0.8.0.10",
 ]
 tpu = ["jax[tpu]==0.11.*"]
 tracking = ["wandb>=0.22.1"]
@@ -55,6 +56,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build]
 include = ["/src/sageflex/**"]
+exclude = ["/src/sageflex/networks/cases/eulv_dss/zCalcs.xlsx"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sageflex"]
