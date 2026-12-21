@@ -172,7 +172,11 @@ def test_offline_mode_needs_dependency_but_no_credentials(tmp_path):
     directory = _run_directory(tmp_path)
     wandb = _FakeWandb(api_key=None)
 
-    tracker = _create(directory, mode="offline", wandb_module=wandb, environ={})
+    tracker = create_experiment_tracker(
+        directory, mode="offline", local_run_id="sageflex-run-1",
+        local_sweep_id="sageflex-sweep-2", entity=None, project="sageflex-tests",
+        resolved_config={"seed": 7}, wandb_module=wandb, environ={},
+    )
     tracker.log_chunk(3, {"economic_cost": 4.5})
     tracker.log_evaluation(
         3,
@@ -200,12 +204,12 @@ def test_offline_mode_needs_dependency_but_no_credentials(tmp_path):
     assert "figures" in state["upload_policy"]["excluded"]
 
 
-def test_enabled_tracking_requires_an_explicit_entity(tmp_path):
+def test_online_tracking_requires_an_explicit_entity(tmp_path):
     directory = _run_directory(tmp_path)
     with pytest.raises(ValueError, match="requires an entity"):
         create_experiment_tracker(
             directory,
-            mode="offline",
+            mode="online",
             local_run_id="sageflex-run-1",
             local_sweep_id=None,
             entity=None,
