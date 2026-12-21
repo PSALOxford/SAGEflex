@@ -29,7 +29,8 @@ configuration uses native direct LU for training and evaluation.
 
 Use `--config conf/config_isambard_gh200x4.py` for the paper settings.
 Without `--config` the local driver uses two devices, four concurrent
-environments and cuDSS. This is a separate experiment.
+environments and cuDSS. Evaluation checks the saved run identity and uses
+the solver recorded at training, including cuDSS for this local default.
 
 For the Isambard run, prepare a separate Linux ARM environment in the project
 root. Use the verified CS4 dataset and the locked CUDA 12 packages. The
@@ -50,6 +51,7 @@ The second job replays the recorded batches on four separate GPUs. The first
 worker also evaluates the final policy and naive controls on each test day.
 
 ```bash
+export SBATCH_ACCOUNT=your_slurm_account
 cs4=scripts
 job=$(sbatch --parsable "$cs4/run_isambard_gh200x4.sh")
 sbatch --dependency="afterok:$job" "$cs4/evaluate_isambard_gh200x4.sh" "$job"
@@ -80,7 +82,12 @@ episode/key records and state transfers but excluding later checkpoint
 and metric publication, construction and compilation. Missing paired observations
 remain gaps, not interpolated values. The held-out table uses all 31 test days;
 dispatch displays days 8, 17 and 25. Training and evaluation use native LU.
-The training job is 9485590 and the dependent evaluation job is 9485591.
+The manuscript uses the [16 December training record](results/anchor/isambard-20261216/training.json)
+and [held-out measurements](results/anchor/isambard-20261216/evaluation/paper_metrics.json)
+from jobs 9485590 and 9485591. The 6,482.36 s total includes 98.92 s of runner
+overhead. The training curve sums 6,383.44 s of updates. Both exclude 176.46 s
+of compilation and warm-up. The November runs in the source archive are earlier
+experiments with different timing and results.
 Four single-GPU workers replay disjoint recorded update batches.
 The held-out evaluator uses one GPU. These workers
 change neither the physical networks nor the recorded episode/key pairing.

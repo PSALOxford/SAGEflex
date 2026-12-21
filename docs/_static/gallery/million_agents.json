@@ -1,11 +1,7 @@
 {
-  "description": "README gallery of the completed CS4 independent-fleet experiment on four GH200 GPUs: Isambard training job 8946996 completed on 28 November 2026 and postprocessing job 8947017 completed on 29 November 2026.",
+  "description": "CS4 paper experiment on 16 December 2026. The November results remain in the measurement archive.",
   "training": {
-    "source_revision": null,
-    "source_base_commit": "01cffc3",
-    "source_archive_sha256": "04cdaa761c5e1a2d71ae61091d12141d98054c77798600a641cc3bc0ec6ecf2c",
-    "source_package_sha256": "07e8851d356313178017dda3486ab24fe2204b9833657ec19295620cfd565843",
-    "source_scope": "Captured working tree includes uncommitted rollout-continuation and training changes; the executed archive is not a clean checkout of the base commit.",
+    "source_package_sha256": "bcbc09b22d03d5ecc7a2f8b71277ece90ae18a04ea86b0fc2bbee3690a2fe800",
     "algorithm": "GradMAP with primal-dual updates",
     "seed": 42,
     "feeders": 120,
@@ -30,23 +26,24 @@
     "training_days": 365,
     "steps_per_episode": 96,
     "dt_hours": 0.25,
-    "recorded_training_workflow_seconds": 8119.592827146,
-    "training_plot_time": "Cumulative recorded update intervals, including data reads, episode/key records and state transfers; excluding later checkpoint and metric publication, setup, and compilation/warmup.",
+    "recorded_training_workflow_seconds": 6482.356801416958,
+    "training_plot_time": "Sum of update intervals. The total training time also includes runner overhead. Both exclude compilation and warm-up.",
     "training_plot_smoothing": "None; each fresh batch is shown.",
     "cost_difference": "GradMAP minus naive, with matching episode IDs and physical random keys.",
-    "policy_sha256": "4de5d231b3c3c57c73e9577854870507123eea597e271d25b5cdb8ee9a3b932f",
+    "policy_sha256": "f35f664d0938b60dae8a5da966977e24b2560ba6024c77dfacb0380feae028ff",
     "gpu_count": 4,
-    "plotted_update_seconds": 8021.528299077327,
-    "compilation_and_warmup_seconds": 343.7529286509962,
+    "plotted_update_seconds": 6383.436535435147,
+    "compilation_and_warmup_seconds": 176.4558486189926,
     "environment_steps": 614400,
     "dataset_fingerprint": "78a6feb24f1dff45b5404b1d273a6f35be0887b082e73901ee5c0552f60c8b91",
     "checkpoint_environment_step": true,
     "allocator": "cuda_async",
-    "training_job_id": 8946996
+    "training_job_id": 9485590,
+    "source_fingerprint": "c592c6e072401f4a4cb4b97e758691d590ecec2c81d0d6b336d0e22f4cb966f2",
+    "runner_seconds": 98.9202659818111
   },
   "evaluation": {
-    "source_revision": null,
-    "source_package_sha256": "07e8851d356313178017dda3486ab24fe2204b9833657ec19295620cfd565843",
+    "source_package_sha256": "bcbc09b22d03d5ecc7a2f8b71277ece90ae18a04ea86b0fc2bbee3690a2fe800",
     "gpu": "NVIDIA GH200",
     "cpu": "NVIDIA Grace",
     "linear_solver": "native_lu",
@@ -54,29 +51,39 @@
     "reset": "Nominal independent reset for each day; deterministic actions.",
     "naive_controller": "Zero normalized commands with full device dynamics, not an optimized controller.",
     "daily_cost_GBP": {
-      "gradmap": 774490.0812672031,
+      "gradmap": 774067.5249582106,
       "naive": 886417.5490950308
     },
     "aggregate_normalized_violation": {
-      "gradmap": 0.04522306981618662,
+      "gradmap": 0.0455722642626189,
       "naive": 0.3671838237336957
     },
-    "cost_reduction_percent": 12.62694628982669,
-    "aggregate_violation_reduction_percent": 87.68380661317336,
-    "metric_definition": "Mean episode sums over 96 steps; the aggregate follows the public evaluator's ordered sum of normalized constraint magnitudes, not violation frequencies.",
-    "scope": "One training seed and repeated network geometry. Device capacities, six battery-curve coefficients and placements are independently sampled per distribution network; household source assignments and weather remain shared. Some network, device and terminal violations remain. Training and evaluation use the same captured source package and native LU solver.",
+    "cost_reduction_percent": 12.674616409785832,
+    "aggregate_violation_reduction_percent": 87.58870589689411,
+    "metric_definition": "Mean daily cost in GBP and mean daily sum of normalized constraint magnitudes over 31 independent days of 96 steps.",
+    "scope": "One training seed. The 120 distribution networks share household profile assignments and weather. Device settings and placements are sampled independently per network. Some constraint violations remain.",
     "gpu_count": 1,
-    "evaluation_job_id": 8947017
+    "evaluation_job_id": 9485591,
+    "network_failures": {
+      "GradMAP": 0,
+      "Naive": 0
+    }
   },
   "sources": {
-    "metrics": "benchmarks/case_study_4/results/anchor/isambard-20261128-repeat/paper_metrics.json",
-    "metrics_sha256": "fd29ec6f1e46e9ca5219531abaa13b715320c1eb21f5796b29fa316c133caa2b",
-    "plot_data": "benchmarks/case_study_4/results/anchor/isambard-20261128-repeat/paper_data.npz",
-    "plot_data_sha256": "91742741680061b1d88cf065ebfeb23253a835f097fd0c947255e003061eb65d",
-    "sampled_fleet": "benchmarks/case_study_4/results/anchor/training/fleet-sampling.npz",
+    "training": "demonstration_projects/case_study_4/results/anchor/isambard-20261216/training.json",
+    "training_sha256": "ea821a3afb58fb89173f3f2e3e8bf10101a342d955a5667c2529d43051b51366",
+    "training_curves": "demonstration_projects/case_study_4/results/anchor/isambard-20261216/training.npz",
+    "training_curves_sha256": "8b381bc5798a6fdf916b29626a1d52b1993f666ceb3d692f6c0771efa43860c6",
+    "metrics": "demonstration_projects/case_study_4/results/anchor/isambard-20261216/evaluation/paper_metrics.json",
+    "metrics_sha256": "e1db2eab9ac7a902b3d68bf0b8a70aa704e0c8891b15ec906875b1667251a012",
+    "plot_data": "demonstration_projects/case_study_4/results/anchor/isambard-20261216/evaluation/paper_data.npz",
+    "plot_data_sha256": "185609962f1123e4c2d627948d6e6ce542f5ba02c178f7738786c624ab398f0d",
+    "sampled_fleet": "demonstration_projects/case_study_4/results/anchor/training/fleet-sampling.npz",
     "sampled_fleet_sha256": "69f66d5fbee23ca5d078ee61e829f11655fd4ef7d6f50790668158534aaf8a7b",
-    "configuration": "benchmarks/case_study_4/conf/config_isambard_gh200x4.py",
-    "plot_entry": "benchmarks/case_study_4/scripts/run.py"
+    "configuration": "demonstration_projects/case_study_4/conf/config_isambard_gh200x4.py",
+    "configuration_sha256": "b00196eb93eb559e22c6464aeadafc4158e533582abb0fecdaa949c9aeff803b",
+    "plot_entry": "demonstration_projects/case_study_4/scripts/run.py",
+    "plot_entry_sha256": "698faa085553e0c4179909f0d2fc701f5ea7e6c59e0051e2d454610dfd6fab92"
   },
   "exports": {
     "million_agents_topology.png": {
@@ -85,14 +92,11 @@
       "height": 2200
     },
     "million_agents_training.png": {
-      "sha256": "5005a250ab295344848174791ca3b378f200adac7a23f4ba93f43e3770752a4a",
-      "width": 1800,
-      "height": 1506
+      "sha256": "42b75f12e1df47cb67d881c074071596d1bcca2bad1631855451491e4019af21",
+      "width": 1170,
+      "height": 980,
+      "source": "Manuscript figure cs4-arc/arc_gradmap_training.png from the 16 December measurements."
     }
   },
-  "historical_export_commands": [
-    "JAX_PLATFORMS=cpu MPLBACKEND=Agg uv run python benchmarks/case_study_4/run.py --stage plot --output benchmarks/case_study_4/results/readme-gallery",
-    "pdftoppm -singlefile -scale-to 2200 -png benchmarks/case_study_4/results/readme-gallery/ieee8500_120_concentric.pdf docs/_static/gallery/million_agents_topology",
-    "pdftoppm -singlefile -scale-to 1800 -png benchmarks/case_study_4/results/readme-gallery/arc_gradmap_training.pdf docs/_static/gallery/million_agents_training"
-  ]
+  "checksum_scope": "SHA-256 of repository files with LF line endings for text."
 }
