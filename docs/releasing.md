@@ -4,8 +4,10 @@ orphan: true
 
 # Release checklist
 
-The manual `Release checks` workflow builds and installs a candidate. It has
-no credentials or step that can create a tag, hosted release, or package upload.
+The manual `Release checks` workflow prepares verified test profiles and
+runs the unit suite. It records the commit and distribution checksums, then
+installs the wheel in a fresh environment and runs the CPU quickstart and
+power flow example outside the checkout. It has read-only repository access.
 
 ## Prepare one version
 
@@ -37,14 +39,61 @@ Install the built wheel into a fresh environment and run `sageflex --help` plus
 the CPU quickstart. If compiled behavior changed, also regenerate the relevant
 clean CPU/GPU benchmark evidence rather than copying prior measurements.
 
+Review the generated HTML tree and its downloads separately from the
+source checkout. Publish only `docs/_build/html/` after approval. Keep the
+Sphinx cache, private benchmark records and original trial identifiers out
+of the site. The site substitutes `~/` for home directories in historical
+JSON downloads. Check the numerical fields against the original records.
+Audit Git history separately before changing repository visibility.
+
+Keep the four-home HEDGE example bundled for Tutorial 1. Offer the extended
+CLNR profiles as a separate optional download.
+
+## Build the CLNR archive
+
+Obtain the original [CLNR TC1a trial data](https://www.networkrevolution.co.uk/resources/project-data/).
+Put `CustomerTestCellDefinition.csv`, `HalfHourlyDataSource.csv` and
+`TrialMonitoringDataHH.csv` in one directory. With SAGEflex installed, run
+the following command in an empty output directory.
+
+```shell
+python /path/to/SAGEflex/ci/package_clnr.py /path/to/trial
+```
+
+Check the three source digests, [calendar and count](reference/data.md#extended-household-demand)
+and the three archive members. Only `demand.npy`, `provenance.json` and
+`DATA_LICENSES.md` belong in `clnr-data/`. Keep the resulting ZIP and
+SHA-256 sidecar together for offline use. Do not bundle raw meter IDs or
+the separate paper input archive with the demand shapes.
+
+To try the local archive in a new project, stay in the output directory
+and set `SAGEFLEX_RESOURCES` to that directory. In a POSIX shell run
+
+```bash
+export SAGEFLEX_RESOURCES="$PWD"
+sageflex init homes
+cd homes
+sageflex download clnr-data
+```
+
+The original TC1a files yield 2,116 profiles. Confirm that the
+[24-household HEMS example](reference/data.md#extended-household-demand)
+uses distinct profiles and that a second download preserves local edits.
+
 ## Prepare project archives
 
 Run `uv run python ci/package_demos.py dist/demos` from the checkout.
 Each archive has a version and SHA-256 sidecar. The wheel supplies the
-project's local SAGEflex dependency. For a private reproduction bundle,
-follow the {download}`paper guide <../demonstration_projects/PAPER.md>` to include
-verified inputs. Check the distribution rights of every dataset before
-publishing it. Keep large household profiles outside the wheel.
+project's local SAGEflex dependency. Follow the
+{download}`paper guide <../demonstration_projects/PAPER.md>` to package
+`distnet`, `policy_gallery` and `cs4_ieee8500_single_device_20261116`
+with `ci/package_benchmarks.py --dataset`. Test each download inside its
+project. Keep large household profiles outside the wheel.
+For a combined offline bundle, include the verified inputs in the demos.
+The `--include-inputs` build checks the certified files. It rejects
+additional profile files except for `verification.json`, `encoding.json`,
+`provenance.json` and `DATA_LICENSES.md`. Keep trial identifiers out of
+these metadata files.
 
 Set `SAGEFLEX_RESOURCES` to the absolute archive directory and test the
 installed wheel in an empty directory. Run `sageflex init study --demos`
