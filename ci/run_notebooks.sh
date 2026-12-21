@@ -12,10 +12,14 @@ uv run python "$REPO_ROOT/ci/prepare_verified_data.py" \
 
 export SAGEFLEX_TUTORIAL_MODE=ci
 export SAGEFLEX_TUTORIAL_TRACKING=disabled
-# Never resume a notebook sweep created from a different source identity.
-NOTEBOOK_OUTPUT_ROOT="$(mktemp -d)"
+# Keep each sweep fresh and inside its project so the saved policy can
+# import the guide's custom environment during final evaluation.
+mkdir -p "$REPO_ROOT/results"
+NOTEBOOK_OUTPUT_ROOT="$(mktemp -d "$REPO_ROOT/results/nb.XXXXXXXX")"
 trap 'rm -rf -- "$NOTEBOOK_OUTPUT_ROOT"' EXIT
 export SAGEFLEX_TUTORIAL_OUTPUT_ROOT="$NOTEBOOK_OUTPUT_ROOT"
+# Leave room for the full evaluation digest on Windows.
+export SAGEFLEX_TUTORIAL_SWEEP_DIR="$NOTEBOOK_OUTPUT_ROOT/ippo"
 
 uv run --with nbmake pytest --nbmake "$REPO_ROOT/docs/tutorials/" "$REPO_ROOT/docs/how-to/" -v --nbmake-timeout=1800
 uv run --group docs python "$REPO_ROOT/ci/check_notebook_outputs.py"
