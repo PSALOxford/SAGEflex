@@ -44,7 +44,7 @@ def owning_project(start: Path) -> Path | None:
 
 def project_root(config_path: str | Path | None = None) -> Path:
     """Resolve the nearest SAGEflex project. Plain configs can also use a Python project."""
-    start = Path.cwd() if config_path is None else Path(config_path).expanduser().resolve().parent
+    start = Path.cwd().resolve() if config_path is None else Path(config_path).expanduser().resolve().parent
     project = owning_project(start)
     if project is not None:
         return project
@@ -116,8 +116,8 @@ def copy_paper_inputs(archive: Path, name: str, destination: Path) -> None:
                 shutil.copyfileobj(source, output)
 
 
-def _release_demo(name: str, root: Path, directory: Path | None) -> None:
-    """Use a version-matched local or hosted demo archive."""
+def _extract_release(name: str, root: Path, directory: Path | None) -> None:
+    """Verify and extract a version-matched local or hosted archive."""
     from urllib.request import urlretrieve
 
     release = version("sageflex")
@@ -134,6 +134,30 @@ def _release_demo(name: str, root: Path, directory: Path | None) -> None:
                 raise ValueError(f"Checksum mismatch for {archive}")
             with ZipFile(stream) as bundle:
                 bundle.extractall(root)
+
+
+def download_dataset(dataset: str) -> Path:
+    """Install a versioned profile archive in the project without replacing local data."""
+    destination = project_root() / "data" / dataset
+    if destination.exists():
+        print(f"Keeping existing {destination}")
+        return destination
+
+    resources = os.getenv("SAGEFLEX_RESOURCES")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent) as temporary:
+        root = Path(temporary)
+        _extract_release(f"profiles-{dataset}", root, Path(resources) if resources else None)
+        profiles = root / dataset
+        description = dataset
+        if dataset == "clnr-data":
+            import numpy as np
+
+            count = np.load(profiles / "demand.npy", mmap_mode="r", allow_pickle=False).shape[0]
+            description = f"{count} CLNR household profiles"
+        profiles.rename(destination)
+    print(f"Installed {description} in {destination}")
+    return destination
 
 
 def init_project(directory: str | Path, *, demo: str | None = None, demos: bool = False) -> Path:
@@ -158,7 +182,7 @@ def init_project(directory: str | Path, *, demo: str | None = None, demos: bool 
         if not resources and Path(__file__).parent.parent.name == "src" and checkout.is_dir():
             copy_demo(checkout, root)
         else:
-            _release_demo(demo, root, Path(resources) if resources else None)
+            _extract_release(demo, root, Path(resources) if resources else None)
 
     for name in PACKAGES:
         folder = root / name
@@ -173,5 +197,5 @@ def init_project(directory: str | Path, *, demo: str | None = None, demos: bool 
         if archive.is_file() and not (root / "data" / dataset).exists():
             copy_paper_inputs(archive, demo, root)
         if not (root / "data" / dataset).exists():
-            print(f"{demo} can redraw its anchor results. Training requires data/{dataset}.")
+            print(f"{demo} can redraw its anchor results. For training, run `sageflex download {dataset}` in {root}.")
     return root

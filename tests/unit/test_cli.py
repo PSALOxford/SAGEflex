@@ -47,9 +47,39 @@ assert not loaded, loaded
     assert result.returncode == 0, result.stderr
     assert "sageflex train" not in result.stderr
     assert (
-        "{init,init-data,verify-data,train,evaluate,plot-dispatch,sweep}"
+        "{init,download,init-data,verify-data,train,evaluate,plot-dispatch,sweep}"
         in result.stdout
     )
+
+
+def test_download_households_checks_archive_and_preserves_local_edits(tmp_path, monkeypatch, capsys):
+    import hashlib
+    from importlib.metadata import version
+    from zipfile import ZipFile
+
+    import numpy as np
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SAGEFLEX_RESOURCES", str(tmp_path))
+    archive = tmp_path / f"sageflex-profiles-clnr-data-{version('sageflex')}.zip"
+    profiles = np.arange(21 * 48, dtype=np.float32).reshape(21, 1, 48)
+    np.save(tmp_path / "demand.npy", profiles)
+    with ZipFile(archive, "w") as bundle:
+        bundle.write(tmp_path / "demand.npy", "clnr-data/demand.npy")
+    checksum = archive.with_suffix(".zip.sha256")
+    checksum.write_text("0" * 64)
+    target = tmp_path / "data/clnr-data/demand.npy"
+    with pytest.raises(ValueError, match="Checksum mismatch"):
+        cli.main(["download", "clnr-data"])
+    assert not target.exists()
+
+    checksum.write_text(hashlib.sha256(archive.read_bytes()).hexdigest())
+    cli.main(["download", "clnr-data"])
+    assert "21 CLNR household profiles" in capsys.readouterr().out
+    np.testing.assert_array_equal(np.load(target), profiles)
+    np.save(target, profiles[:2])
+    cli.main(["download", "clnr-data"])
+    np.testing.assert_array_equal(np.load(target), profiles[:2])
 
 
 def test_init_creates_independent_demo_outside_the_checkout(tmp_path, monkeypatch):

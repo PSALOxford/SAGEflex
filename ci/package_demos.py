@@ -3,11 +3,11 @@
 from argparse import ArgumentParser
 from hashlib import file_digest
 from importlib.metadata import version
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from package_benchmarks import verified_profile_files
 from sageflex.project import DEMOS, DIRECTORIES, PAPER_DATASETS, copy_demo, copy_paper_inputs
 
 
@@ -25,11 +25,10 @@ def package_demo(name: str, destination: Path, *, include_inputs: bool) -> None:
             inputs = checkout / f"sageflex-inputs-{version('sageflex')}.zip"
             copy_paper_inputs(inputs, name, project)
             folder = project / "data" / dataset
-            hashes = json.loads((folder / "verification.json").read_text())["files"]
-            for filename, expected in hashes.items():
-                with (folder / filename).open("rb") as stream:
-                    if file_digest(stream, "sha256").hexdigest() != expected:
-                        raise ValueError(f"Profile differs from verification.json in {name}/{filename}")
+            allowed = set(verified_profile_files(folder))
+            for path in folder.rglob("*"):
+                if path.is_file() and path not in allowed:
+                    raise ValueError(f"Unexpected paper input in {name}: {path.relative_to(folder)}")
         with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=3) as bundle:
             for path in sorted(project.rglob("*")):
                 relative = path.relative_to(project)
@@ -38,7 +37,7 @@ def package_demo(name: str, destination: Path, *, include_inputs: bool) -> None:
                 bundle.write(path, relative)
     with archive.open("rb") as stream:
         digest = file_digest(stream, "sha256").hexdigest()
-    archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii", newline="\n")
     print(archive)
 
 

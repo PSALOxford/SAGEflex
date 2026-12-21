@@ -1,0 +1,51 @@
+"""Train IPPO with 24 distinct CLNR demand profiles in a fresh project.
+
+Keep the mixed dataset local. See the CLNR and bundled dataset notices
+for the sources and terms of the household, PV and tariff series.
+"""
+
+from copy import deepcopy
+
+import numpy as np
+import pandas as pd
+
+import sageflex
+from sageflex.algorithms.ippo import IPPO
+from sageflex.envs import HEMS
+from sageflex.examples import three_site_dispatch
+
+config = three_site_dispatch(HEMS, IPPO, training_updates=2, num_parallel_envs=4)
+config.data_path = "data/clnr_hems"
+config.dt = 0.5
+config.steps_per_environment_per_update = 48
+config.validation_interval_chunks = 1
+config.agent_configs = [
+    dict(deepcopy(config.agent_configs[0]), agent_name=f"home_{i}") for i in range(24)
+]
+config.profile_assignments["assignment"]["devices"]["demand"] = "unique"
+for home in config.agent_configs:
+    battery, demand, solar = home["devices"]
+    battery.update(capacity=10.0, end_soc_target=5.0, max_power=3.0)
+    demand["peak_power_kW"] = 5.0
+    solar["peak_power_kW"] = 3.0
+
+# Use 12 days of half-hourly demand alongside the bundled tariff and PV.
+profiles = np.load("data/clnr-data/demand.npy", mmap_mode="r")
+selected = profiles[:24, :12].reshape(24, -1)
+answers = iter(("24", "30", "12", "yes", "no", "1,2", "mix", "yes", "no", "24", "yes"))
+folder = sageflex.init_data(config=config, input_fn=lambda prompt: next(answers))
+pd.DataFrame({
+    "time_idx": np.tile(np.arange(selected.shape[1]), len(selected)),
+    "device_id": np.repeat([f"home_{i:02d}" for i in range(len(selected))], selected.shape[1]),
+    "demand__unitless": selected.ravel(),
+}).to_csv(folder / "demand.csv", index=False)
+sageflex.verify_data(folder, config=config)
+
+with sageflex.build_episode_provider(config, purpose="training") as provider:
+    demand_plan = provider.profile_plan.group("demand")
+    assert len(set(demand_plan.source_rows)) == len(config.agent_configs)
+    print(f"Assigned {len(demand_plan.source_rows)} distinct demand profiles.")
+
+training = sageflex.train(config)
+evaluation = sageflex.evaluate(training.run_directory)
+print(training.run_directory)

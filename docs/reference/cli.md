@@ -19,9 +19,10 @@ The [training notebooks](../tutorials/index.md) run directly with the
 installed library and prepare their own three-site profiles.
 
 From a checkout, `sageflex init` uses the local demonstration sources.
-Place `sageflex-inputs-1.0.0.zip` in your working directory to include the
-three verified paper datasets. Without those inputs the corresponding
-projects can still redraw the anchor measurements.
+You can redraw the anchor measurements without downloading training inputs.
+For new measurements, download the dataset in each project that needs one.
+If you already have `sageflex-inputs-1.0.0.zip`, place it in the working
+directory or the archive directory before initialising the projects.
 See the {download}`paper guide <../../demonstration_projects/PAPER.md>`.
 
 An installed wheel reads versioned ZIPs and matching `.sha256` files from
@@ -50,13 +51,30 @@ and `results/tables/` for exports and `results/anchor/` for reference results.
 ## Data
 
 ```text
+sageflex download clnr-data
+sageflex download distnet
+sageflex download policy_gallery
+sageflex download cs4_ieee8500_single_device_20261116
 sageflex init-data [--config CONFIG]
 sageflex verify-data PATH [--config CONFIG]
 ```
 
+Run `sageflex download DATASET` from within the project that will use it.
+It reads `sageflex-profiles-DATASET-<version>.zip` and its SHA-256 sidecar
+from `SAGEFLEX_RESOURCES` or the matching release. It installs the profiles
+in `data/DATASET/` and leaves an existing directory unchanged.
+
+| Dataset | Use |
+| --- | --- |
+| `clnr-data` | [2,116 observed household demand profiles](data.md#extended-household-demand) |
+| `distnet` | CS1 compilation experiments |
+| `policy_gallery` | CS3 training and evaluation |
+| `cs4_ieee8500_single_device_20261116` | CS4 training and evaluation with the resampled population |
+
 `init-data` is interactive. With `--config`, the environment's agent, device,
-and network profile schemas define the questions and the config's `data_path`
-fixes the destination below project `data/`. Without a config, the terminal
+and network profile schemas define the questions. A relative `data_path`
+selects a folder under the project's `data/` directory. An absolute path
+selects that location directly. Without a config, the terminal
 asks for the destination and intended schemas. `verify-data` validates the
 package and writes its content-bound certificate; `--config` is required when
 the package uses project-local schemas.
@@ -87,13 +105,16 @@ Scientific configuration cannot be overridden. See
 sageflex evaluate RUN_DIR \
   [--seeds SEED [SEED ...]] \
   [--mode {independent,chronological_carry}] \
-  [--max-episodes N] [--data-path PATH] [--stochastic]
+  [--max-episodes N] [--data-path PATH] [--stochastic] [--strict-source]
 ```
 
 The default is deterministic action selection with independent episode resets.
 `chronological_carry` is only for state-carry experiments whose time-series
 contract permits it. `--data-path` relocates the recorded dataset; it does not
 replace its verified content identity. `--max-episodes` must be positive.
+Use `--strict-source` to require identical package contents. By default,
+a package-only change produces a warning if the selected implementations
+and scientific inputs match. See [source compatibility](compatibility.md).
 
 ## Plot a dispatch
 
@@ -104,9 +125,10 @@ sageflex plot-dispatch RUN_DIR \
 ```
 
 This replays one episode bound to the latest compatible independent test
-evaluation, verifies the selected policy and report, and writes a PNG. It does
-not select a new policy or open a new test split. `--agents` filters individual
-panels, not system totals. Groups above eight traces use population summaries.
+evaluation, verifies the selected policy and report, and writes a PNG.
+Choose a seed and an episode included in that evaluation. `--agents` filters
+individual panels and leaves system totals unchanged. Groups above eight
+traces use population summaries.
 
 ## Sweep and tracking
 
@@ -123,8 +145,8 @@ tools to upload offline files; local artifacts remain authoritative.
 
 ## Exit and error behaviour
 
-Malformed configs, unverified data, incompatible artifacts, unsupported action
-spaces, and unsafe numerical domains fail before the compiled hot path with an
-actionable exception. Interactive data commands render a visible success or
+Python, JAX and the configured libraries report errors as they occur.
+SAGEflex checks scientific compatibility when loading data, policies and
+checkpoints. Interactive data commands render a visible success or
 failure status; non-interactive commands return a non-zero exit status on
 failure.

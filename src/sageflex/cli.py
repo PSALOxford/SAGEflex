@@ -38,7 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
-    from sageflex.project import DEMOS
+    from sageflex.project import DEMOS, PAPER_DATASETS
 
     init_parser = commands.add_parser("init", help="Create a research project or list the demonstrations.")
     init_parser.add_argument("directory", nargs="?", help="New or empty project directory.")
@@ -46,6 +46,9 @@ def build_parser() -> argparse.ArgumentParser:
     contents.add_argument("--demo", choices=DEMOS, help="Initialise a specific demonstration project.")
     contents.add_argument("--demos", action="store_true", help="Initialise every demonstration in its own folder.")
     contents.add_argument("--list-demos", action="store_true", help="List the available demonstrations.")
+
+    download_parser = commands.add_parser("download", help="Download an optional dataset.")
+    download_parser.add_argument("dataset", choices=["clnr-data", *PAPER_DATASETS.values()])
 
     init_data_parser = commands.add_parser(
         "init-data",
@@ -203,6 +206,12 @@ def main(argv: Sequence[str] | None = None) -> None:
             build_parser().error("sageflex init requires a directory or --list-demos")
         destination = init_project(args.directory, demo=args.demo, demos=args.demos)
         print(f"Created SAGEflex {'projects' if args.demos else 'project'} at {destination}")
+        return
+
+    if args.command == "download":
+        from sageflex.project import download_dataset
+
+        download_dataset(args.dataset)
         return
 
     if args.command == "init-data":

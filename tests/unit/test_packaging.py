@@ -29,6 +29,66 @@ def test_demo_retains_nested_profile_paths_from_the_paper_archive(tmp_path, monk
     assert not (tmp_path / "study/data/policy_gallery").exists()
 
 
+def test_demo_archive_excludes_uncertified_paper_inputs(tmp_path):
+    from hashlib import sha256
+    from importlib.metadata import version
+    import json
+    import shutil
+    import subprocess
+    import sys
+
+    (tmp_path / "ci").mkdir()
+    for script in ("package_demos.py", "package_benchmarks.py"):
+        shutil.copyfile(PROJECT_ROOT / "ci" / script, tmp_path / "ci" / script)
+    release = version("sageflex")
+    inputs = tmp_path / f"sageflex-inputs-{release}.zip"
+    prefix = "case_study_1/data/distnet/"
+    profiles = {"profiles/demand.csv": sha256(b"example").hexdigest()}
+    with ZipFile(inputs, "w") as bundle:
+        bundle.writestr(prefix + "verification.json", json.dumps({"files": profiles}))
+        bundle.writestr(prefix + "profiles/demand.csv", b"example")
+        bundle.writestr(prefix + "DATA_LICENSES.md", b"terms")
+    command = [sys.executable, "ci/package_demos.py", "dist", "--demo", "case_study_1", "--include-inputs"]
+    subprocess.run(command, cwd=tmp_path, check=True)
+    with ZipFile(tmp_path / f"dist/sageflex-case_study_1-{release}.zip") as demo:
+        assert demo.read("data/distnet/profiles/demand.csv") == b"example"
+        assert demo.read("data/distnet/DATA_LICENSES.md") == b"terms"
+
+    with ZipFile(inputs, "a") as bundle:
+        bundle.writestr(prefix + "profiles/private-source.csv", b"private")
+    rejected = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    assert rejected.returncode != 0
+    assert "Unexpected paper input" in rejected.stderr
+
+
+def test_download_paper_profiles_from_inside_a_project(tmp_path, monkeypatch):
+    from hashlib import sha256
+    import json
+    import subprocess
+    import sys
+
+    from sageflex import cli
+
+    project = tmp_path / "study"
+    cli.main(["init", str(project)])
+    profiles = tmp_path / "policy_gallery"
+    profiles.mkdir()
+    demand = b"time_idx,demand_id,demand\n0,0,0.25\n"
+    (profiles / "demand.csv").write_bytes(demand)
+    record = {"files": {"demand.csv": sha256(demand).hexdigest()}}
+    (profiles / "verification.json").write_text(json.dumps(record))
+    subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "ci/package_benchmarks.py"), "--dataset", str(profiles)],
+        check=True, cwd=tmp_path,
+    )
+    monkeypatch.setenv("SAGEFLEX_RESOURCES", str(tmp_path))
+    monkeypatch.chdir(project / "scripts")
+    cli.main(["download", "policy_gallery"])
+    installed = project / "data/policy_gallery"
+    assert (installed / "demand.csv").read_bytes() == demand
+    assert json.loads((installed / "verification.json").read_text()) == record
+
+
 def test_three_site_tutorials_load_without_a_demo_project(tmp_path, monkeypatch):
     from sageflex.algorithms.gradmap import GRADMAP
     from sageflex.algorithms.ippo import IPPO
