@@ -1,14 +1,44 @@
 # Paper experiments
 
-Run `sageflex init paper --demos` in the directory containing
-`sageflex-inputs-1.0.0.zip`. You can also request one experiment with
-`sageflex init study --demo case_study_2`. Each project keeps its own
-configuration, inputs, results and local dependency.
+Install the wheel you want to measure. For an unpublished or offline
+release, set `SAGEFLEX_RESOURCES` to the absolute directory containing the
+versioned project and dataset ZIPs and their SHA-256 sidecars.
 
-For a checkout, run `uv run python ci/prepare_projects.py` once from the
-repository root to populate missing dependencies and inputs in place.
+## Prepare the experiments
+
+Run `sageflex init paper --demos` to create the independent projects.
+You can redraw the reference figures immediately. For new training,
+run the following commands from the directory containing `paper/`.
+
+```sh
+cd paper/case_study_1
+sageflex download distnet
+cd ../case_study_3
+sageflex download policy_gallery
+cd ../case_study_4
+sageflex download cs4_ieee8500_single_device_20261116
+```
+
+Each download installs the original inputs in that project's `data/`
+directory. Existing datasets are left in place. CS4 needs its own
+resampled profiles. The optional `sageflex download clnr-data` provides
+2,116 observed households for separate studies.
+
+For a single case, run e.g. `sageflex init study --demo case_study_3`,
+then `cd study` and `sageflex download policy_gallery`. You can skip the
+download if the demo already includes the profiles or if you put
+`sageflex-inputs-1.0.0.zip` in the archive directory before initialisation.
+
+Start a fresh project for each code revision. Each project keeps its own
+`.sageflex/` copy. In a source checkout, `uv run python ci/prepare_projects.py`
+fills missing dependencies and inputs in place. Running it again or using
+`uv sync --locked` leaves existing source copies in place. After syncing,
+check the imported path with `uv run --no-sync python -c "import sageflex; print(sageflex.__file__)"`.
+Keep the wheel digest and each run's source hashes alongside the measurements.
 The verified profile archive is required for new training in CS1, CS3 and
 CS4. The plotting notebooks can use saved measurements without it.
+
+## Prepare offline archives
 
 To prepare versioned archives locally, run
 `uv run python ci/package_benchmarks.py /path/to/verified/profiles` first.
@@ -22,9 +52,11 @@ To package one optional dataset separately, run
 `uv run python ci/package_benchmarks.py --dataset /path/to/verified/profiles`
 with the folder containing its `verification.json`. The command checks the
 file hashes and creates `sageflex-profiles-<folder>-<version>.zip` and a
-SHA-256 sidecar. Use this for an approved household dataset or for the
-CS4 profiles alone. Extract the folder into the project's `data/` directory.
-Keep its source terms with the files.
+SHA-256 sidecar. Use the dataset names in the table below as the folder
+names. Put each pair alongside the demo archives for `sageflex download`.
+The packager includes adjacent `DATA_LICENSES.md` and `provenance.json`
+when present. Check both for attribution and sensitive fields before
+sharing any inputs. Verification alone does not grant redistribution rights.
 
 ## Choose an experiment
 

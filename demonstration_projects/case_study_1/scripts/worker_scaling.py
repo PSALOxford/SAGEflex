@@ -1006,7 +1006,7 @@ def run_experiments(parameters):
         "hardware": hardware_metadata(),
         "protocol": PROTOCOL,
         "system_timing": {
-            "reference": "~/JAX_no_git_transnet_20260603.tar.gz",
+            "reference": "JAX_no_git_transnet_20260603.tar.gz",
             "epymarl": "Successful training environment steps, including partial rollouts, divided by subprocess wall time.",
             "sageflex": "Completed training environment steps divided by the synchronized whole post-warm-up training window; compile/first update separate.",
             "retained_current_protocol": "Complete96-step reset-per-update training with evaluation disabled in both systems.",

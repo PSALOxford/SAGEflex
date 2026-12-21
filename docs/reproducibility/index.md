@@ -4,6 +4,10 @@ Use the paper’s case studies to distinguish three questions: how fast
 the solver runs, how many samples a policy needs and how large a network
 fits on the available hardware.
 
+Historical JSON downloads replace each workstation's home directory with
+`~/`. The measurements are unchanged. Use the original archived files for
+byte-level verification.
+
 ## Sparse AC power flow
 
 The native JAX solver was faster than the cuDSS backend on average in
@@ -42,15 +46,22 @@ to see which physical limits changed the actions.
 
 ## Fleet control
 
-GradMAP trained over a million controllers without sharing policy
-parameters. Each GPU simulated complete copies of a network of IEEE8500
-feeders. The feeders share an upstream bus. The rings in the
-[network drawing](../_static/gallery/million_agents_topology.png)
-show the layout, not additional electrical connections.
+Four GH200 GPUs trained 1,020,000 GradMAP agents without parameter sharing
+on a 1,024,206-node network. The 120 IEEE8500 distribution networks share one
+upstream bus. The rings in the [network drawing](../_static/gallery/million_agents_topology.png)
+show their layout. Each network has its own device ratings and placements.
+All 120 reuse the first network's household profile assignments and weather.
 
-On held-out days, these policies reduced mean daily cost and aggregate
-constraint violations relative to a controller that issued zero commands.
-A zero command need not mean zero applied power.
+The [16 December training record](https://github.com/PSALOxford/SAGEflex/blob/main/demonstration_projects/case_study_4/results/anchor/isambard-20261216/training.json)
+reports 400 updates and 614,400 environment steps in **1.80 hours**, including
+runner overhead. Compilation and warm-up took a separate 176.46 s. The curve
+ends at 1.77 hours because its clock sums update intervals alone.
+
+Over [31 held-out days](https://github.com/PSALOxford/SAGEflex/blob/main/demonstration_projects/case_study_4/results/anchor/isambard-20261216/evaluation/paper_metrics.json),
+the final policy reduced mean daily cost by **12.67%** and aggregate normalised
+constraint violation by **87.59%** relative to a controller issuing zero commands.
+Both used native LU. Both completed all power flows. These results use one
+training seed.
 
 [Fleet experiment](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/case_study_4) ·
 [Training curves](../_static/gallery/million_agents_training.png)

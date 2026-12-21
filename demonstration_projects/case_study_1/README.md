@@ -74,7 +74,12 @@ we time three runs of ten IPPO updates from the same initial state. Each
 update uses 96 steps per environment. The plot shows the mean throughput
 and sample standard deviation across seeds.
 
-The worker experiment
-uses the RTX PRO 5000 for SAGEflex and persistent CPU pools of 10 and 100
-workers for EPyMARL. Both commands generate the same input files. SAGEflex
-uses 100 environments and native LU.
+The worker experiment uses the RTX PRO 5000 for SAGEflex and persistent
+CPU pools of 10 and 100 workers for EPyMARL. Both commands generate the
+same input files. SAGEflex uses 100 environments and native LU.
+
+The paper measures SAGEflex throughput during training after warm-up.
+For EPyMARL it divides observed transitions by the full subprocess time,
+including startup. If a job reaches the 300 s limit, the count includes
+transitions from the partial rollout. To include startup on both sides,
+divide each run's `observed_env_transitions` by its `process_seconds`.
