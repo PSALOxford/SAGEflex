@@ -25,9 +25,9 @@ For the same setup in the shell, run:
 sageflex init-data --config conf/ippo.py
 ```
 
-The command resolves top-level `data_path` below project `data/` and shows
-the resulting absolute package location before asking about the timeline. You
-do not type or pass a second, potentially inconsistent path.
+The command reads `data_path` from the config. A relative path resolves
+under the project's `data/` directory. An absolute path selects the directory
+directly. Check the displayed location before entering the timeline.
 
 You may run `sageflex init-data` without a config when authoring a reusable
 pool before any experiment exists. It then asks for a subpath below project
@@ -290,10 +290,11 @@ sample_with_replacement   target count is not limited by source count
 unique                    at most N targets for N verified source IDs
 ```
 
-If any covered file changes, the certificate becomes stale. Training,
-evaluation, resume, sweep, and dispatch replay reject missing, stale,
-schema-incompatible, resolution-incompatible, or capacity-incompatible data
-before JAX compilation. Run `verify-data` again after an intentional edit.
+When a file changes, run `verify-data` again to certify the whole package.
+At startup, the default provider checks the manifest, data plan and source
+groups used by the experiment. A change to an unused CSV is detected by
+`verify-data` or when a later configuration requests that group. See
+[runtime checks and caching](../reference/data.md#runtime-checks-and-caching).
 
 `--config` selects the schemas used to verify the pool; it does not certify
 that the pool supports that experiment's assignments. For example, two valid

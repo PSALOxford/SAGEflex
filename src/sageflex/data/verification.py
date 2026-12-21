@@ -144,29 +144,30 @@ def _default_warnings(
     return warnings
 
 
-def _content_sha256(dataset_root: Path) -> tuple[str, dict[str, str]]:
-    manifest = load_profile_manifest(dataset_root)
+def _content_sha256(dataset_root: Path, manifest: DatasetManifest) -> tuple[str, dict[str, str]]:
     files = {MANIFEST_FILENAME: dataset_root / MANIFEST_FILENAME}
     plan_path = dataset_root / PLAN_FILENAME
     if plan_path.is_file():
         files[PLAN_FILENAME] = plan_path
     files.update(
         {
-            str(path.relative_to(dataset_root)): path
+            path.relative_to(dataset_root).as_posix(): path
             for path in (group["path"] for group in manifest["groups"].values())
         }
     )
     file_hashes: dict[str, str] = {}
     digest = hashlib.sha256(b"sageflex-verified-profile-data-v1\0")
     for relative_name, path in sorted(files.items()):
-        content = path.read_bytes()
-        file_hash = hashlib.sha256(content).hexdigest()
-        file_hashes[relative_name] = file_hash
+        file_digest = hashlib.sha256()
         encoded_name = relative_name.encode("utf-8")
         digest.update(len(encoded_name).to_bytes(8, "big"))
         digest.update(encoded_name)
-        digest.update(len(content).to_bytes(8, "big"))
-        digest.update(content)
+        digest.update(path.stat().st_size.to_bytes(8, "big"))
+        with path.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                file_digest.update(chunk)
+                digest.update(chunk)
+        file_hashes[relative_name] = file_digest.hexdigest()
     return digest.hexdigest(), file_hashes
 
 
@@ -401,7 +402,7 @@ def verify_data_package(
         group_reports=group_reports,
     )
 
-    content_sha256, file_hashes = _content_sha256(dataset_root)
+    content_sha256, file_hashes = _content_sha256(dataset_root, manifest)
     certificate_time_axis = {
         "step": manifest["time_step"],
         "interval_seconds": manifest["interval_seconds"],
@@ -458,13 +459,27 @@ def verify_data_package(
     return certificate
 
 
+def profile_file_hashes(
+    root: Path, manifest: DatasetManifest, requirements: tuple[ProfileRequirement, ...]
+) -> dict[str, str]:
+    """Hash the experiment inputs once, including the time axis and data plan."""
+    paths = [root / MANIFEST_FILENAME, root / PLAN_FILENAME]
+    paths.extend(manifest["groups"][req.schema.group]["path"] for req in requirements)
+    hashes = {}
+    for path in dict.fromkeys(paths):
+        with path.open("rb") as stream:
+            hashes[path.relative_to(root).as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return hashes
+
+
 def require_verified_data(
     dataset_path: str | Path,
     profile_requirements: tuple[ProfileRequirement, ...],
     *,
     config_path: str | Path | None = None,
-) -> dict[str, Any]:
-    """Reject missing or stale certificates before runtime/JAX construction."""
+    manifest: DatasetManifest | None = None,
+) -> dict[str, str]:
+    """Return the hashes of the requested inputs after checking the certificate."""
     dataset_root = Path(dataset_path).expanduser().resolve()
     config_option = (
         "<config.py>" if config_path is None else str(Path(config_path).resolve())
@@ -514,13 +529,12 @@ def require_verified_data(
                 "match the configured agent/device/network definition. Run "
                 f"`{verify_command}` with the current config."
             )
-    current_sha256, current_files = _content_sha256(dataset_root)
-    if (
-        certificate.get("content_sha256") != current_sha256
-        or certificate.get("files") != current_files
-    ):
+    if manifest is None:
+        manifest = load_profile_manifest(dataset_root)
+    file_hashes = profile_file_hashes(dataset_root, manifest, profile_requirements)
+    if any(certificate["files"].get(name) != digest for name, digest in file_hashes.items()):
         raise ValueError(
             f"Profile data changed after verification: {dataset_root}. Run "
             f"`{verify_command}` again."
         )
-    return certificate
+    return file_hashes

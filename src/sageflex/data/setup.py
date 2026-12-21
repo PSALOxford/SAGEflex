@@ -585,6 +585,8 @@ def initialise_data_package(
                 input_fn,
             )
             try:
+                if Path(candidate).expanduser().is_absolute():
+                    raise ValueError("Enter a path relative to project data/.")
                 destination = resolve_config_data_path(
                     candidate,
                     config_path=None,
@@ -777,13 +779,18 @@ def initialise_data_package(
         encoding="utf-8",
     )
     verification_args = ["sageflex", "verify-data", str(destination)]
+    readme_args = ["sageflex", "verify-data", "."]
     config_source_path = getattr(config, "config_source_path", None)
     if config_source_path is not None:
         verification_args.extend(["--config", str(config_source_path)])
+        config_file = Path(config_source_path).resolve()
+        if config_file.anchor == destination.anchor:
+            config_file = config_file.relative_to(destination, walk_up=True)
+        readme_args.extend(["--config", config_file.as_posix()])
     verification_command = _shell_command(verification_args)
     (destination / "README.md").write_text(
         _package_instructions(
-            destination, manifest, plan, data_groups, verification_command,
+            destination, manifest, plan, data_groups, _shell_command(readme_args)
         ),
         encoding="utf-8",
     )
@@ -834,10 +841,13 @@ def _package_instructions(
             "",
             "## Verify and use",
             "",
+            "Run this command from the dataset directory.",
+            "",
             f"```console\n{verification_command}\n```",
             "",
-            "After verification, put this package's subpath in top-level "
-            "`data_path` and choose `shared`, `unique`, or "
+            "After verification, set `data_path` to the package's absolute path "
+            "or its path relative to the project `data/` directory. "
+            "Choose `shared`, `unique`, or "
             "`sample_with_replacement` independently "
             "for agents, "
             "device groups, and network groups. `assignment_seed` fixes replacement "

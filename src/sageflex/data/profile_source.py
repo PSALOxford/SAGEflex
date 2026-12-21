@@ -48,31 +48,12 @@ class LoadedProfileData:
 class ProfileLoadRequest:
     """Validated source locations and assignments, before CSV rows are read."""
 
-    flat_devices: list[dict[str, str | int]]
+    num_devices: int
     requirements: tuple[ProfileRequirement, ...]
     dataset_root: Path
     assignment: dict[str, str]
     assignment_seed: int
     manifest: DatasetManifest
-
-
-def flatten_config_devices(
-    agent_configs: list[dict[str, Any]],
-) -> list[dict[str, str | int]]:
-    """Return all concrete devices in agent order, then local device order."""
-    flat_devices: list[dict[str, str | int]] = []
-    for agent_index, agent_config in enumerate(agent_configs):
-        for device_config in agent_config["devices"]:
-            flat_devices.append(
-                {
-                    "global_index": len(flat_devices),
-                    "agent_index": agent_index,
-                    "agent_name": agent_config["agent_name"],
-                    "device_name": device_config["device_name"],
-                    "device_type": device_config["type"],
-                }
-            )
-    return flat_devices
 
 
 def _load_profile_csv(
@@ -293,7 +274,6 @@ def resolve_profile_loading(
     profile_requirements: tuple[ProfileRequirement, ...],
 ) -> ProfileLoadRequest:
     """Resolve assignments and check the manifest against the requested schemas."""
-    flat_devices = flatten_config_devices(agent_configs)
     dataset_root, assignment, assignment_seed = parse_profile_config(
         profile_assignments,
         profile_requirements,
@@ -307,7 +287,7 @@ def resolve_profile_loading(
         )
 
     return ProfileLoadRequest(
-        flat_devices=flat_devices,
+        num_devices=sum(len(agent["devices"]) for agent in agent_configs),
         requirements=profile_requirements,
         dataset_root=dataset_root,
         assignment=assignment,
@@ -410,7 +390,7 @@ def load_resolved_profile_data(request: ProfileLoadRequest) -> LoadedProfileData
         signals=compact_signals,
         profile_plan=profile_plan,
         assignments=assignments,
-        num_devices=len(request.flat_devices),
+        num_devices=request.num_devices,
     )
 
 

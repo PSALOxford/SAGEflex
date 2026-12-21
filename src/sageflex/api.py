@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from copy import deepcopy
 from dataclasses import dataclass
 from types import TracebackType
 from os import PathLike
@@ -203,6 +202,12 @@ def build_environment(
     ...         episode_provider=runtime.episode_provider,
     ...     )
     """
+    if episode_provider.interval_seconds is not None:
+        from sageflex.data.profile_manifest import require_matching_profile_interval
+
+        require_matching_profile_interval(episode_provider.interval_seconds, config.dt)
+    if episode_provider.episode_length != config.episode_length:
+        raise ValueError("The episode provider and environment need the same episode length.")
     return config.environment(
         agent_configs=config.agent_configs,
         hours=config.hours,
@@ -325,11 +330,10 @@ def build_episode_provider(
 
     from sageflex.data.providers import GrainEpisodeProvider
     from sageflex.data.profile_manifest import resolve_config_data_path
-    from sageflex.data.verification import require_verified_data
     from sageflex.data.assignments import build_profile_requirements
     from sageflex.networks.profiles import build_network_profile_requirements
 
-    profile_assignments = deepcopy(config.profile_assignments)
+    profile_assignments = config.profile_assignments.copy()
     configured_data_path = (
         Path(data_path).expanduser().resolve()
         if data_path is not None
@@ -352,12 +356,10 @@ def build_episode_provider(
         ),
         *build_network_profile_requirements(config, environment_class),
     )
-    require_verified_data(
-        configured_data_path,
-        profile_requirements,
-        config_path=resolved_config_path,
-    )
     return GrainEpisodeProvider(
+        verify=True,
+        config_path=resolved_config_path,
+        dt=config.dt,
         agent_configs=config.agent_configs,
         profile_requirements=profile_requirements,
         profile_assignments=profile_assignments,

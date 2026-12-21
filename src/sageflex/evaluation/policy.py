@@ -775,6 +775,7 @@ def evaluate_policy(
         action_key = jax.random.fold_in(base_key, 1)
         policy_state = policy.initial_state(())
         previous_state: Any | None = None
+        previous_metadata = None
         current_seed_evaluations: list[EpisodeEvaluation] = []
 
         with _open_episode_batches(episode_batches) as batch_stream:
@@ -796,6 +797,12 @@ def evaluate_policy(
                             "time. Use independent evaluation or resolve the "
                             "early termination before carrying state."
                         )
+
+                if mode == "chronological_carry":
+                    metadata = episodes[0][1].metadata
+                    if previous_metadata is not None:
+                        metadata.require_continuation_of(previous_metadata)
+                    previous_metadata = metadata
 
                 if episodes_per_call > 1:
                     profiles = jax.tree.map(

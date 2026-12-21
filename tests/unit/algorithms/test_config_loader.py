@@ -86,8 +86,14 @@ def test_user_config_cannot_override_derived_constraint_mode():
         _build_config(raw)
 
 
-def test_data_path_stays_inside_project_data():
-    for invalid in ("/tmp/profiles", "data", "../hems", "data/../hems"):
+def test_relative_data_paths_stay_inside_project_data(tmp_path):
+    from sageflex.data.profile_manifest import resolve_config_data_path
+
+    raw = _valid_raw_config()
+    raw["data_path"] = tmp_path
+    config = _build_config(raw)
+    assert resolve_config_data_path(config.data_path, config_path=None) == tmp_path.resolve()
+    for invalid in ("data", "../hems", "data/../hems"):
         raw = _valid_raw_config()
         raw["data_path"] = invalid
         with pytest.raises((TypeError, ValueError), match="data_path"):

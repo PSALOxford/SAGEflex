@@ -1,7 +1,8 @@
 """Pure user configuration shared by SAGEflex algorithms and the runner."""
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
+from pathlib import Path
 from collections.abc import Callable
 
 from sageflex.algorithms.api import AlgorithmDefinition
@@ -24,11 +25,11 @@ class BaseTrainingConfig:
     )
     """Direct algorithm definition selected by the Python config."""
 
-    data_path: str | None = None
-    """Required package subpath below the project ``data/`` directory.
+    data_path: str | Path | None = None
+    """Input package. Relative paths start under the project ``data/`` folder.
 
-    For example, ``"hems"`` and ``"data/hems"`` resolve to the same package.
-    Absolute paths and parent traversal are not accepted.
+    For example, ``"hems"`` and ``"data/hems"`` refer to the same package.
+    Use an absolute path to read a dataset outside the project.
     """
 
     action_type: str = "continuous"
