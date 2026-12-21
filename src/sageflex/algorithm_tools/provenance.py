@@ -38,6 +38,7 @@ from .artifacts import (
     DatasetProvenance,
     NormalizationProvenance,
     array_document,
+    file_sha256,
     sequence_document,
 )
 
@@ -325,7 +326,7 @@ def lockfile_record(repository: str | Path) -> dict[str, Any]:
             continue
     return {
         "path": "uv.lock",
-        "sha256": hashlib.sha256(lock_path.read_bytes()).hexdigest(),
+        "sha256": file_sha256(lock_path),
         "locked_numerical_versions": locked_versions,
         "installed_deviations": {
             name: {
@@ -443,11 +444,24 @@ def _capture_callable_provenance(
     )
 
 
+def project_source_hashes(config_path, loaded_source_hashes) -> dict[str, str]:
+    """Use portable paths for imported project modules, including deferred imports."""
+    if not loaded_source_hashes:
+        return {}
+    root = config_import_root(Path(config_path)) if config_path else project_root()
+    return {
+        Path(path).relative_to(root).as_posix(): digest
+        for path, digest in loaded_source_hashes.items()
+        if Path(path) != config_path and Path(path).is_relative_to(root)
+    }
+
+
 def capture_source_provenance(
     repository: str | Path,
     callables: Mapping[str, Callable[..., Any]],
     *,
     config_path: str | Path | None = None,
+    loaded_source_hashes: Mapping[str, str] | None = None,
 ) -> tuple[SourceProvenance, bytes | None]:
     """Capture one exact Git checkout or installed package."""
     git_root = _tracked_package_git_root(Path(repository))
@@ -509,6 +523,7 @@ def capture_source_provenance(
         reconstructable=not reasons,
         non_reconstructable_reasons=reasons,
         package_tree_sha256=package_tree_sha256,
+        project_files=project_source_hashes(config_path, loaded_source_hashes),
     )
     return provenance, patch or None
 
@@ -597,11 +612,11 @@ def _package_tree_digest(package_root: Path) -> str:
         and candidate.suffix != ".pyc"
     ):
         relative = path.relative_to(package_root).as_posix().encode("utf-8")
-        payload = path.read_bytes()
         digest.update(len(relative).to_bytes(8, "big"))
         digest.update(relative)
-        digest.update(len(payload).to_bytes(8, "big"))
-        digest.update(payload)
+        digest.update(path.stat().st_size.to_bytes(8, "big"))
+        with path.open("rb") as stream:
+            hashlib.file_digest(stream, lambda: digest)
     return digest.hexdigest()
 
 

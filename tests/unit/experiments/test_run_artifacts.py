@@ -155,11 +155,13 @@ def test_saved_settings_preserve_tuple_entries_and_jax_type_promotion(tmp_path):
         samples=[(index, index + 1) for index in range(2048)],
         small=jax.lax.full((3,), 1.0), large=jax.lax.full((2048,), 2.0),
     )
+    config.environment_options[np.str_("gain")] = np.float32(1.5)
     document = resolved_config_document(config)
     artifacts.write_json_document(tmp_path / "resolved_config.json", document)
     path = tmp_path / "config.py"
     path.write_text(config_source(config, document))
     replay = load_config(path)
+    assert replay.environment_options["gain"] == 1.5
     assert replay.environment_options["samples"] == config.environment_options["samples"]
     for name in ("small", "large"):
         assert replay.environment_options[name].weak_type
@@ -590,6 +592,20 @@ def test_checkpoint_roundtrip_restores_host_fields_and_opaque_learner(tmp_path):
         repeat=True,
     )
     assert restored.normalization == _normalization()
+
+
+def test_checkpoint_retention_keeps_latest_updates_with_unsigned_count(tmp_path):
+    bundle = _create_bundle(tmp_path / "run")
+    checkpoint = _checkpoint(bundle)
+    directory = bundle.path / "checkpoints"
+    for step in (4, 8, 12):
+        runner = replace(checkpoint.runner, update_count=step)
+        save_checkpoint(directory / f"resume_{step:08d}.msgpack", replace(checkpoint, runner=runner))
+
+    artifacts.prune_resume_checkpoints(bundle.path, bundle.identity, keep=np.uint8(2))
+    assert sorted(path.name for path in directory.iterdir()) == [
+        "resume_00000008.msgpack", "resume_00000012.msgpack",
+    ]
 
 
 def test_checkpoint_keeps_large_normalization_payload_after_relocation(tmp_path):

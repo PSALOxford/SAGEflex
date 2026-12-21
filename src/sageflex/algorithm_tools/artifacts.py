@@ -14,6 +14,7 @@ import hashlib
 import gzip
 import io
 import json
+from operator import index
 import os
 from pathlib import Path
 from pathlib import PurePosixPath
@@ -207,6 +208,7 @@ def canonical_json(value: Any) -> bytes:
         value,
         allow_nan=False,
         ensure_ascii=False,
+        default=np.generic.item,
         separators=(",", ":"),
         sort_keys=True,
     ).encode("utf-8")
@@ -475,6 +477,7 @@ class SourceProvenance:
     reconstructable: bool
     non_reconstructable_reasons: tuple[str, ...]
     package_tree_sha256: str | None = None
+    project_files: dict[str, str] = field(default_factory=dict)
 
     def to_document(self) -> dict[str, Any]:
         document = {
@@ -490,6 +493,8 @@ class SourceProvenance:
             "reconstructable": self.reconstructable,
             "non_reconstructable_reasons": list(self.non_reconstructable_reasons),
         }
+        if self.project_files:
+            document["project_files"] = self.project_files
         if self.package_tree_sha256 is not None:
             document["package_tree_sha256"] = self.package_tree_sha256
         return document
@@ -536,8 +541,8 @@ class RunIdentity:
         return cls(**dict(document))
 
 
-def execution_source_fingerprint(source: Mapping[str, Any]) -> str:
-    """Compare execution content, not Git history or installation location.
+def execution_source_fingerprint(source: Mapping[str, Any], *, strict: bool = True) -> str:
+    """Hash selected implementations and, for recorded identities, all package bytes.
 
     Legacy bundles without a package-tree digest retain their exact-provenance
     identity. Their missing content evidence is not inferred or rewritten.
@@ -546,7 +551,7 @@ def execution_source_fingerprint(source: Mapping[str, Any]) -> str:
         return fingerprint_json(source)
     return fingerprint_json(
         {
-            "package_tree_sha256": source["package_tree_sha256"],
+            "package_tree_sha256": source["package_tree_sha256"] if strict else None,
             "callables": [
                 {
                     key: record[key]
@@ -601,6 +606,8 @@ def validate_run_bundle_core_documents(
     metadata = documents["metadata.json"]
     dataset = documents["dataset.json"]["dataset"]
     source = documents["source.json"]["source"]
+    if "source_sha256" in metadata and fingerprint_json(source) != metadata["source_sha256"]:
+        raise ValueError("Saved source provenance does not match its recorded digest.")
     resolved_config = documents["resolved_config.json"]["config"]
     _validate_normalization_split(dataset, metadata["normalization"])
     stored_identity = RunIdentity.from_document(metadata["identity"])
@@ -623,6 +630,7 @@ class RunBundle:
 
     path: Path
     identity: RunIdentity
+    project_files: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def create(
@@ -663,6 +671,7 @@ class RunBundle:
         config_bytes = config_text.encode("utf-8")
         metadata_document = {
             "config_sha256": hashlib.sha256(config_bytes).hexdigest(),
+            "source_sha256": fingerprint_json(source_document),
             "schema_version": RUN_BUNDLE_VERSION,
             "checkpoint_format_version": CHECKPOINT_FORMAT_VERSION,
             "policy_format_version": POLICY_FORMAT_VERSION,
@@ -698,7 +707,7 @@ class RunBundle:
             (destination / "source.patch").write_bytes(tracked_source_patch)
         for directory in ("checkpoints", "policies", "figures"):
             (destination / directory).mkdir()
-        return cls(path=destination, identity=identity)
+        return cls(path=destination, identity=identity, project_files=source.project_files.copy())
 
     @classmethod
     def open(cls, path: str | Path) -> "RunBundle":
@@ -719,7 +728,12 @@ class RunBundle:
         config_path = bundle_path / "config.py"
         if file_sha256(config_path) != documents["metadata.json"]["config_sha256"]:
             raise ValueError(f"Saved config.py was modified: {config_path}")
-        return cls(path=bundle_path, identity=stored_identity)
+        details = documents["metadata.json"]["details"]
+        project_files = documents["source.json"]["source"].get("project_files", {})
+        return cls(
+            path=bundle_path, identity=stored_identity,
+            project_files=details.get("validation_project_files", {}) | project_files,
+        )
 
     def update_details(self, details: Mapping[str, Any]) -> None:
         """Atomically merge runtime details without changing run identity."""
@@ -825,7 +839,7 @@ def prune_resume_checkpoints(
         ):
             checkpoints.append((int(step), path))
     checkpoints.sort()
-    for _, path in checkpoints[:-keep]:
+    for _, path in checkpoints[:-index(keep)]:
         path.unlink()
 
 
@@ -888,8 +902,8 @@ def save_policy_artifact(
     artifact: PolicyArtifact,
     *,
     environment_metadata: Mapping[str, Any],
-) -> None:
-    """Atomically save inference bytes and a typed JSON policy configuration."""
+) -> str:
+    """Save inference bytes and return the digest of the complete policy file."""
     policy_config_class = type(artifact.policy_config)
     header = {
         "format_version": POLICY_FORMAT_VERSION,
@@ -901,10 +915,9 @@ def save_policy_artifact(
         "policy_config": asdict(artifact.policy_config),
         "payload_sha256": hashlib.sha256(artifact.parameter_bytes).hexdigest(),
     }
-    _atomic_write(
-        Path(path),
-        _encode_frame(_POLICY_MAGIC, header, artifact.parameter_bytes),
-    )
+    encoded = _encode_frame(_POLICY_MAGIC, header, artifact.parameter_bytes)
+    _atomic_write(Path(path), encoded)
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def load_policy_artifact(
@@ -1107,7 +1120,7 @@ def _validate_stored_source_patch(bundle_path: Path, source: Mapping[str, Any]) 
     patch_path = bundle_path / "source.patch"
     expected = source["tracked_patch_sha256"]
     actual = (
-        hashlib.sha256(patch_path.read_bytes()).hexdigest()
+        file_sha256(patch_path)
         if patch_path.exists()
         else None
     )

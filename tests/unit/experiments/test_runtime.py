@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from sageflex.data.providers import GrainEpisodeProvider
-from sageflex.api import build_experiment, build_episode_provider
+from sageflex.api import build_environment, build_experiment, build_episode_provider
 from sageflex.algorithm_tools.provenance import shape_document
 from sageflex.envs import HEMS
 from sageflex.algorithm_tools.configuration import load_config
@@ -45,6 +45,39 @@ def test_provider_only_construction_and_factory_preserve_batches(monkeypatch):
     finally:
         direct.close()
         custom.close()
+
+
+def test_numpy_counts_preserve_rollout_size_and_batch_memory():
+    config = load_config(CONFIG_PATH)
+    config.hours = 24
+    config.steps_per_environment_per_update = np.int8(96)
+    config.num_parallel_envs = np.int16(512)
+    with build_experiment(config, purpose="training") as runtime:
+        assert runtime.learner.steps_per_environment_per_update * runtime.config.num_parallel_envs == 49152
+        expected_bytes = runtime.episode_provider.episode_batch_bytes
+    with build_episode_provider(config, purpose="training") as training:
+        assert training.episode_batch_bytes == expected_bytes > 0
+
+
+def test_provider_does_not_reinterpret_data_or_restore_another_split():
+    config = load_config(CONFIG_PATH)
+    with build_episode_provider(config, purpose="training") as training:
+        with pytest.raises(ValueError, match="interval_seconds=900"):
+            build_environment(replace(config, dt=0.5), data_split="train", episode_provider=training)
+        with pytest.raises(ValueError, match="same episode length"):
+            build_environment(replace(config, hours=48), data_split="train", episode_provider=training)
+        snapshot = training.batches(
+            split="train", batch_size=1, seed=0, shuffle=False, repeat=True
+        ).snapshot()
+        with pytest.raises(ValueError, match="dataset split"):
+            training.restore_batches(replace(snapshot, order=(len(snapshot.order),)))
+        with pytest.raises(ValueError, match="chronological"):
+            build_episode_provider(config, purpose="evaluation", saved_split_episode_ids={
+                "train": [0], "validation": [], "test": [0],
+            })
+    config.dt = 0.5
+    with pytest.raises(ValueError, match="interval_seconds=900"):
+        build_episode_provider(config, purpose="training")
 
 
 def test_experiments_take_independent_snapshots_of_editable_settings(tmp_path, monkeypatch):

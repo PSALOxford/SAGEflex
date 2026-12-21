@@ -663,13 +663,15 @@ def _train_seed_group(sweep_directory, spec, overrides, seeds, device):
         for seed in seeds
     ]
     sweep = _read_json(sweep_directory / "sweep.json")
+    config = planned[0][0]
     run_seed_training(
         tuple(config for config, _ in planned),
         output_directories=tuple(directory for _, directory in planned),
         sweep_id=sweep["sweep_id"],
+        # Workers reload the sweep copy. Relative profiles belong to the original project.
         data_path=resolve_config_data_path(
-            planned[0][0].data_path, config_path=spec.base_config_path
-        ),
+            config.data_path, config_path=spec.base_config_path
+        ) if config.episode_provider_factory is None else None,
     )
     bundles = tuple(RunBundle.open(directory) for _, directory in planned)
     results = []
@@ -725,14 +727,15 @@ def _fit_and_evaluate(output, spec, selection):
     bundles = []
     for offset in range(0, len(planned), spec.num_parallel_seeds):
         group = planned[offset : offset + spec.num_parallel_seeds]
+        config = group[0][0]
         run_seed_training(
             tuple(config for config, _ in group),
             output_directories=tuple(directory for _, directory in group),
             sweep_id=selection["sweep_id"],
             saved_split_episode_ids=splits,
             data_path=resolve_config_data_path(
-                group[0][0].data_path, config_path=spec.base_config_path
-            ),
+                config.data_path, config_path=spec.base_config_path
+            ) if config.episode_provider_factory is None else None,
         )
         bundles.extend(RunBundle.open(directory) for _, directory in group)
     reports = []

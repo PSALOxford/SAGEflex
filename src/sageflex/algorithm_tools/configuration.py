@@ -6,6 +6,7 @@ import builtins
 from collections.abc import Iterator, Sequence
 from copy import deepcopy
 from os import PathLike
+from operator import index
 from contextlib import contextmanager
 import hashlib
 from importlib.abc import MetaPathFinder
@@ -39,9 +40,12 @@ class _ProjectSourceLoader(SourceFileLoader):
         # because an equal-length edit shares its whole-second timestamp.
         source_path = self.get_filename(fullname)
         source = self.get_data(source_path)
-        self.project.loaded_source_hashes[source_path] = hashlib.sha256(
-            source
-        ).hexdigest()
+        digest = hashlib.sha256(source).hexdigest()
+        relative = Path(source_path).relative_to(self.project.root).as_posix()
+        expected = self.project.recorded_files.get(relative)
+        if expected is not None and digest != expected:
+            raise ValueError(f"Run source_fingerprint mismatch in project module {relative}.")
+        self.project.loaded_source_hashes[source_path] = digest
         return self.source_to_code(source, source_path)
 
     def exec_module(self, module: ModuleType) -> None:
@@ -62,8 +66,9 @@ class ProjectImports(MetaPathFinder):
     the lifetime of an environment, learner or compiled numerical step.
     """
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, recorded_files: dict[str, str] | None = None) -> None:
         self.root = root
+        self.recorded_files = recorded_files or {}
         self.modules: dict[str, ModuleType] = {}
         self.loaded_source_hashes: dict[str, str] = {}
         # Inspect only importable names. A project can contain a large .venv and runs.
@@ -193,10 +198,10 @@ class ProjectImports(MetaPathFinder):
 
 
 def _load_config_source(
-    config_path: str,
+    config_path: str, recorded_files: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     path = Path(config_path).resolve()
-    project = ProjectImports(source_root(path))
+    project = ProjectImports(source_root(path), recorded_files)
     config_module = project.load_config(path)
     return dict(config_module.config), project.loaded_source_hashes
 
@@ -223,13 +228,16 @@ def _build_config(
         ),
     )
 
-    require_data_subpath(config.data_path)
+    if config.episode_provider_factory is None:
+        require_data_subpath(config.data_path)
     return config
 
 
-def load_config(config_path: str | PathLike[str]) -> Any:
+def load_config(
+    config_path: str | PathLike[str], *, recorded_files: dict[str, str] | None = None,
+) -> Any:
     config_source_path = str(Path(config_path).resolve())
-    raw_config, loaded_source_hashes = _load_config_source(config_source_path)
+    raw_config, loaded_source_hashes = _load_config_source(config_source_path, recorded_files)
     return _build_config(
         raw_config,
         config_source_path=config_source_path,
@@ -239,8 +247,22 @@ def load_config(config_path: str | PathLike[str]) -> Any:
 
 def snapshot_config(config: BaseTrainingConfig) -> BaseTrainingConfig:
     """Isolate settings from later edits while retaining the algorithm definition."""
-    snapshot = deepcopy(config, {id(config.algorithm): config.algorithm})
-    # Match the time units and types used when loading config.py.
+    # Deferred project imports continue to update the loader's provenance record.
+    hashes = config._loaded_source_hashes
+    snapshot = deepcopy(config, {id(config.algorithm): config.algorithm, id(hashes): hashes})
+    # Host batch sizes and chunk counters can exceed the range of a NumPy scalar.
+    snapshot.num_parallel_envs = index(config.num_parallel_envs)
+    for name in (
+        "steps_per_environment_per_update",
+        "episode_batch_size",
+        "num_minibatches",
+        "updates_per_chunk",
+        "checkpoint_interval_chunks",
+        "validation_interval_chunks",
+    ):
+        count = getattr(config, name, None)
+        if count is not None:
+            setattr(snapshot, name, index(count))
     snapshot.hours = float(config.hours)
     snapshot.dt = float(config.dt)
     return snapshot
@@ -288,7 +310,7 @@ def config_source(config: BaseTrainingConfig, resolved: dict[str, Any]) -> str:
             return group(expression(type(setting)) + "(", arguments, ")")
         if isinstance(setting, dict):
             return group("{", [
-                f"{key!r}: " + expression(entry, (record or {}).get(key))
+                f"{expression(key)}: " + expression(entry, (record or {}).get(key))
                 for key, entry in setting.items()
             ], "}")
         if isinstance(record, ArtifactReference):
@@ -327,7 +349,7 @@ def config_source(config: BaseTrainingConfig, resolved: dict[str, Any]) -> str:
                 return f"({elements[0]},)"
             return group("(", elements, ")")
         if isinstance(setting, np.generic):
-            return f"{reference('numpy', setting.dtype.name)}({setting.item()!r})"
+            return f"{reference('numpy', type(setting).__name__)}({setting.item()!r})"
         if isinstance(setting, np.dtype):
             return f"{reference('numpy', 'dtype')}({setting.str!r})"
         if isinstance(setting, Path):
