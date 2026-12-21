@@ -26,6 +26,12 @@ resamples days separately and rejects episode durations that would cross a day
 boundary. Materialized packages retain that boundary, and runtime construction
 checks it again if the package is reused with a different episode length.
 
+The original demand preprocessing interpolates the full series before
+materialization. Each 23:45 sample except the last averages the 23:30 value
+and the next retained midnight. This includes adjacent days later assigned
+to different splits. Use these profiles as fixed simulation inputs. For
+causal prediction, start with raw observations and split before filling gaps.
+
 ## Transformations
 
 - The first 20 household columns and first 365 complete days on or after
@@ -33,7 +39,7 @@ checks it again if the package is reused with a different episode length.
   incomplete dates are omitted and listed in `provenance.json`. GradMA's
   upstream preparation removed households with at least 1% missing data and
   linearly interpolated remaining household gaps. Each selected profile is
-  divided by its recorded processed-table maximum and linearly interpolated
+  divided by its maximum over the selected days and linearly interpolated
   from 30 to 15 minutes. The raw CLNR field is documented as kWh per 30-minute
   interval, but GradMA renamed it to kW and divided it by two; that conversion
   does not establish a valid resulting physical unit. The provenance therefore
@@ -49,10 +55,10 @@ checks it again if the package is reused with a different episode length.
 
 Demand and solar remain unitless shapes. Their physical scale is the
 `peak_power_kW` in each device or network configuration. The exact source
-hashes, selected household IDs and dates, omitted dates, source maxima, and
-transformations are recorded in `provenance.json`. This profile-shape
-factorization is a fixed dataset-authoring transform, not train-fitted learner
-normalization.
+hashes, column selection, retained dates, omitted dates and transformations
+are recorded in `provenance.json`. The demand columns keep their original
+order. The library omits trial IDs and household peaks. Scaling defines
+the fixed input shapes before learner normalization.
 
 ## Assignment capacity
 

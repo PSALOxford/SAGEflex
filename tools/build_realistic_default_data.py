@@ -169,7 +169,7 @@ def _write_csv(profile_frame: pd.DataFrame, output_path: Path) -> None:
 
 def _residential_profiles(
     source_path: Path,
-) -> tuple[np.ndarray, tuple[str, ...], tuple[str, ...], tuple[str, ...], np.ndarray]:
+) -> tuple[np.ndarray, tuple[str, ...], tuple[str, ...]]:
     source_columns = pd.read_csv(source_path, nrows=0).columns.tolist()
     if not source_columns or source_columns[0] != "DateTime":
         raise ValueError("Residential source must begin with a DateTime column.")
@@ -245,10 +245,8 @@ def _residential_profiles(
             normalized_rows,
             source_interval_seconds=30 * 60,
         ),
-        household_ids,
         tuple(selected_dates),
         omitted_dates,
-        annual_maxima[:, 0],
     )
 
 
@@ -356,10 +354,8 @@ def _manifest_document() -> dict[str, object]:
 def _provenance_document(
     missing_tariff_intervals: int,
     *,
-    residential_household_ids: tuple[str, ...],
     residential_source_dates: tuple[str, ...],
     residential_omitted_dates: tuple[str, ...],
-    residential_source_maxima: np.ndarray,
     solar_source_maximum: float,
 ) -> dict[str, object]:
     return {
@@ -388,20 +384,6 @@ def _provenance_document(
                 "omitted_dates_within_observation_span": list(
                     residential_omitted_dates
                 ),
-                "source_household_id_by_output_id": dict(
-                    zip(
-                        RESIDENTIAL_OUTPUT_IDS,
-                        residential_household_ids,
-                        strict=True,
-                    )
-                ),
-                "processed_source_maximum_by_output_id": dict(
-                    zip(
-                        RESIDENTIAL_OUTPUT_IDS,
-                        residential_source_maxima.tolist(),
-                        strict=True,
-                    )
-                ),
                 "raw_source_documented_unit": "kWh per 30-minute interval",
                 "processed_source_value_unit_status": (
                     "unresolved: GradMA renamed the raw field to kW and divided "
@@ -417,7 +399,7 @@ def _provenance_document(
                     "select the first 20 household columns and first 365 complete "
                     "days on or after 2012-01-01",
                     "retain chronological day order while omitting incomplete source dates",
-                    "normalize each selected 365-day profile by its recorded source maximum",
+                    "normalize each selected 365-day profile by its maximum before interpolation",
                     "linearly interpolate 30-minute values to 15-minute values",
                 ],
             },
@@ -464,10 +446,8 @@ def build_profile_library(source_root: Path, output_root: Path) -> None:
 
     (
         demand_rows,
-        residential_household_ids,
         residential_source_dates,
         residential_omitted_dates,
-        residential_source_maxima,
     ) = _residential_profiles(source_paths["residential_load"])
     _write_csv(
         _profile_frame(
@@ -528,10 +508,8 @@ def build_profile_library(source_root: Path, output_root: Path) -> None:
         json.dumps(
             _provenance_document(
                 missing_tariff_intervals,
-                residential_household_ids=residential_household_ids,
                 residential_source_dates=residential_source_dates,
                 residential_omitted_dates=residential_omitted_dates,
-                residential_source_maxima=residential_source_maxima,
                 solar_source_maximum=annual_solar_maximum,
             ),
             indent=2,

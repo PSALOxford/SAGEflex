@@ -5,45 +5,50 @@ to the third-party-derived profile values in this directory.
 
 ## Residential demand
 
-`demand.csv` is a normalized, resampled subset of the timestamped processed
-Customer-Led Network Revolution (CLNR) TC1a domestic smart-meter table in the
-GradMA research source tree. The [UK Energy Research Centre data catalogue](https://ukerc.rl.ac.uk/cgi-bin/dataDiscover.pl?Action=detail&dataid=08bf6217-64ed-4648-a335-f7cd054ae11e)
-identifies the CLNR dataset as CC BY-SA. The transformed subset must retain
-attribution and applicable share-alike terms. The original project was led by
-Northern Powergrid and Durham University.
+`demand.csv` contains 20 household profiles from R. Wardle et al.,
+[CLNR TC1a domestic smart meter data](https://www.networkrevolution.co.uk/resources/project-data/).
+Credit the Customer-Led Network Revolution project, Northern Powergrid,
+British Gas, Durham University, Newcastle University and EA Technology.
+The project received support from Ofgem's [Low Carbon Networks Fund](https://www.ofgem.gov.uk/sites/default/files/docs/2015/05/clnr-g026_project_closedown_report_final_v2.pdf#page=9).
 
-Suggested citation: R. Wardle et al., “Dataset (TC1a): basic profiling of
-domestic smart meter customers,” accessed September 27, 2020.
+The [UKERC data catalogue](https://ukerc.rl.ac.uk/cgi-bin/dataDiscover.pl?Action=detail&dataid=08bf6217-64ed-4648-a335-f7cd054ae11e)
+links the source licence. These adapted shapes are distributed under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Retain
+attribution, link the licence, describe changes and use the same licence
+when sharing adaptations. SAGEflex selected 365 days from the processed
+half-hourly GradMA table, divided each profile by its maximum and
+interpolated to 15 minutes. See `provenance.json` for the source units.
 
-## Solar and outdoor temperature
+## Solar generation
 
-`solar.csv` and `heat_pump.csv` are transformed from 2023 Oxford point series
-downloaded from [Renewables.ninja](https://www.renewables.ninja/). Renewables.ninja
-publishes its data under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/):
-redistribution and adaptation require attribution and are limited to
-non-commercial use. Cite:
+`solar.csv` derives from the 2023 Oxford PV Point API v1.4 export by
+Stefan Pfenninger and Iain Staffell, [Renewables.ninja](https://www.renewables.ninja/).
+The download specifies [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
+SAGEflex divided hourly PV output by its annual maximum and interpolated to
+15 minutes. Sharing this adaptation requires attribution, a licence link
+and a description of changes. Use is limited to non-commercial purposes.
+For commercial use, obtain permission or replace the series.
+[Renewables.ninja](https://www.renewables.ninja/about) requests citations to
+both the [PV study](https://doi.org/10.1016/j.energy.2016.08.060) and
+the [wind study](https://doi.org/10.1016/j.energy.2016.08.068).
 
-- S. Pfenninger and I. Staffell,
-  [“Renewables.ninja”](https://www.renewables.ninja/).
+## Outdoor temperature
 
-- Stefan Pfenninger and Iain Staffell, “Long-term patterns of European PV
-  output using 30 years of validated hourly reanalysis and satellite data,”
-  *Energy* 114 (2016), 1251–1265,
-  [doi:10.1016/j.energy.2016.08.060](https://doi.org/10.1016/j.energy.2016.08.060).
+`heat_pump.csv` contains Oxford hourly `t2m` values from the 2023
+[Renewables.ninja weather export](https://www.renewables.ninja/news/raw-weather-data)
+based on NASA MERRA-2 reanalysis. SAGEflex interpolated to 15 minutes.
+The Weather Point API v1.0 header credits Renewables.ninja and refers to the
+[NASA Earth Science data policy](https://science.nasa.gov/earth-science/earth-science-data/data-information-policy).
+Check the
+[site terms](https://www.renewables.ninja/about) for your own series for other uses.
 
-Commercial users must replace these bundled profiles or obtain suitable rights
-from the data provider.
+## Tariffs
 
-## Tariff
-
-`agent.csv` contains transformed 2025 Agile import/export tariff records from
-Octopus Energy's [Agile historical data
-portal](https://agile.octopushome.net/historical-data), accessed March 26,
-2026. Octopus also documents rate access through its
-[public REST price endpoint](https://docs.octopus.energy/rest/guides/endpoints/).
-Octopus Energy remains the source and trademark owner; SAGEflex grants no
-additional rights in the underlying tariff records. Check the provider's
-current terms before redistribution or commercial use.
+`agent.csv` contains 2025 Agile import and export prices from Octopus
+Energy via the third-party [Agile Portal](https://agile.octopushome.net/historical-data),
+accessed 26 March 2026. SAGEflex filled clock gaps, converted pence/kWh to
+GBP/kWh and interpolated to 15 minutes. The maintainers included the
+processed prices for 1.0. SAGEflex grants no additional rights in the tariff records. Please check [Octopus terms](https://octopus.energy/policies/terms-of-use/) for other use especially commercial purposes.
 
 ## No warranty
 
