@@ -16,13 +16,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 import math
-from numbers import Real
+from operator import index
 from typing import Any, ClassVar
 
 import flax.linen as nn
 import jax
 import jax.numpy as jnp
-import numpy as np
 import optax
 from flax import serialization, struct
 from flax.linen.initializers import constant, orthogonal
@@ -223,14 +222,17 @@ class QMixer(nn.Module):
     ) -> jax.Array:
         leading_shape = agent_q_values.shape[:-1]
         state_features = _bounded_features(global_observation)
+        # Layer sizes can exceed the dtype of a NumPy configuration scalar.
+        embedding_dim = index(self.embedding_dim)
+        hidden_dim = index(self.hypernet_hidden_dim)
         w1 = jnp.abs(
             HyperNetwork(
-                self.hypernet_hidden_dim,
-                self.num_agents * self.embedding_dim,
+                hidden_dim,
+                self.num_agents * embedding_dim,
             )(state_features)
-        ).reshape(leading_shape + (self.num_agents, self.embedding_dim))
+        ).reshape(leading_shape + (self.num_agents, embedding_dim))
         b1 = nn.Dense(
-            self.embedding_dim,
+            embedding_dim,
             kernel_init=orthogonal(0.1),
             bias_init=constant(0.0),
         )(state_features)
@@ -238,12 +240,12 @@ class QMixer(nn.Module):
 
         w2 = jnp.abs(
             HyperNetwork(
-                self.hypernet_hidden_dim,
-                self.embedding_dim,
+                hidden_dim,
+                embedding_dim,
             )(state_features)
         )
         baseline_hidden = nn.Dense(
-            self.embedding_dim,
+            embedding_dim,
             kernel_init=orthogonal(1.0),
             bias_init=constant(0.0),
         )(state_features)
@@ -662,19 +664,12 @@ class QMixLearner:
 
     def _validate_config(self) -> None:
         config = self.config
-        for name in (
-            "mixer_embedding_dim",
-            "mixer_hypernet_hidden_dim",
-            "max_joint_actions",
-            "replay_capacity",
-            "replay_batch_size",
-            "learning_starts",
-            "gradient_steps_per_update",
-            "n_step",
-            "target_update_interval",
-            "epsilon_anneal_updates",
-        ):
-            _validate_positive_int(getattr(config, name), name)
+        if not 0 < config.steps_per_environment_per_update <= self.env.episode_length:
+            raise ValueError("A rollout must fit within one episode.")
+        if config.replay_batch_size <= 0 or config.gradient_steps_per_update <= 0:
+            raise ValueError("A replay update needs a positive batch size and gradient step count.")
+        if config.epsilon_anneal_updates <= 0 or config.target_update_interval <= 0:
+            raise ValueError("Exploration and target update intervals must be positive.")
         transitions_per_rollout = (
             config.num_parallel_envs * config.steps_per_environment_per_update
         )
@@ -685,19 +680,13 @@ class QMixLearner:
             )
         if config.learning_starts > config.replay_capacity:
             raise ValueError("learning_starts must not exceed replay_capacity.")
-        if config.n_step > config.steps_per_environment_per_update:
-            raise ValueError("n_step must not exceed steps_per_environment_per_update.")
-        if config.action_type != "discrete":
-            raise ValueError("QMIX requires config.action_type='discrete'.")
+        if not 0 < config.n_step <= config.steps_per_environment_per_update:
+            raise ValueError("n_step must be positive and fit in the rollout.")
         _validate_probability(config.gamma, "gamma")
         _validate_probability(config.target_tau, "target_tau")
-        if float(config.target_tau) == 0.0:
-            raise ValueError("target_tau must be in (0, 1].")
         _validate_probability(config.epsilon_start, "epsilon_start")
         _validate_probability(config.epsilon_end, "epsilon_end")
         _validate_probability(config.evaluation_epsilon, "evaluation_epsilon")
-        if config.epsilon_end > config.epsilon_start:
-            raise ValueError("epsilon_end must not exceed epsilon_start.")
 
     def _initial_parameters(self, key: jax.Array) -> Any:
         keys = jax.random.split(key, len(self.execution_groups) + 1)
@@ -1512,18 +1501,8 @@ def _load_primal_dual_policy(
     return _load_policy_for_algorithm(artifact, metadata, PRIMAL_DUAL_ALGORITHM_NAME)
 
 
-def _validate_positive_int(value: Any, name: str) -> None:
-    if type(value) is not int or value <= 0:
-        raise ValueError(f"{name} must be a positive integer.")
-
-
-def _validate_probability(value: Any, name: str) -> None:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, Real)
-        or not np.isfinite(float(value))
-        or not 0.0 <= float(value) <= 1.0
-    ):
+def _validate_probability(value: float, name: str) -> None:
+    if not 0.0 <= value <= 1.0:
         raise ValueError(f"{name} must be a finite number in [0, 1].")
 
 

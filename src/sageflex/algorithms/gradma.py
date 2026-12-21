@@ -18,7 +18,6 @@ from typing import Any, ClassVar
 from flax import serialization, struct
 import jax
 import jax.numpy as jnp
-import numpy as np
 import optax
 
 from collections.abc import Sequence
@@ -65,7 +64,7 @@ from sageflex.agents.batching import (
     group_rngs,
     stack_group_scalars_in_agent_order,
 )
-from sageflex.agents.networks import IndependentGaussianPolicy, get_activation
+from sageflex.agents.networks import IndependentGaussianPolicy, get_activation, policy_initial_log_std
 from sageflex.algorithm_tools.distributions import gaussian_entropy
 from sageflex.algorithm_tools.rollout import (
     episode_gradient_keys,
@@ -92,22 +91,6 @@ GRADMA_METRICS_TO_TRACK = MetricsToTrack(
     )
 )
 
-
-def _policy_hyperparameters(config: Any) -> tuple[str, float]:
-    if not isinstance(config.activation, str):
-        raise TypeError("activation must be a string.")
-    get_activation(config.activation)
-    log_std = np.asarray(config.initial_log_std)
-    if (
-        log_std.shape
-        or not np.issubdtype(log_std.dtype, np.number)
-        or np.issubdtype(log_std.dtype, np.complexfloating)
-    ):
-        raise TypeError("initial_log_std must be a real numeric scalar.")
-    runtime_log_std = np.float32(log_std)
-    if not np.isfinite(runtime_log_std):
-        raise ValueError("initial_log_std must remain finite in float32.")
-    return config.activation, float(runtime_log_std)
 
 
 @dataclass
@@ -232,15 +215,15 @@ def _build_policy_network(
     config: Any,
     group: ExecutionGroup,
 ) -> IndependentGaussianPolicy:
-    activation, initial_log_std = _policy_hyperparameters(config)
+    get_activation(config.activation)
     return IndependentGaussianPolicy(
         action_dim=group.action_dim,
         hidden_dims=(
             config.hidden_dims if config.actor_hidden_dims is None
             else config.actor_hidden_dims
         ),
-        activation=activation,
-        initial_log_std=initial_log_std,
+        activation=config.activation,
+        initial_log_std=policy_initial_log_std(config.initial_log_std),
     )
 
 
@@ -276,9 +259,9 @@ def _apply_independent_policy(
 
 
 def _policy_config(config: _GradMAConfig) -> GradMAInferenceConfig:
-    activation, initial_log_std = _policy_hyperparameters(config)
     return GradMAInferenceConfig(
-        config.hidden_dims, activation, initial_log_std, config.actor_hidden_dims,
+        config.hidden_dims, config.activation,
+        policy_initial_log_std(config.initial_log_std), config.actor_hidden_dims,
     )
 
 
@@ -288,11 +271,15 @@ class GradMALearner:
     def __init__(self, config: _GradMAConfig, env: Any):
         self.config = config
         self.env = env
+        if config.num_parallel_envs <= 0:
+            raise ValueError("num_parallel_envs must be a positive integer.")
         self.episode_batch_size = (
             config.num_parallel_envs
             if config.episode_batch_size is None else config.episode_batch_size
         )
-        self.accumulation_steps = self.episode_batch_size // config.num_parallel_envs
+        self.accumulation_steps, remainder = divmod(self.episode_batch_size, config.num_parallel_envs)
+        if remainder or self.accumulation_steps < 1:
+            raise ValueError("episode_batch_size must be a positive multiple of num_parallel_envs.")
         self.metadata = build_environment_metadata(env)
         self.algorithm_name = config.algorithm_name
         if self.metadata.action_type != "continuous":
@@ -304,8 +291,6 @@ class GradMALearner:
                 "config.action_type must match the built environment: "
                 f"{config.action_type!r} != {self.metadata.action_type!r}."
             )
-        if type(config.num_parallel_envs) is not int or config.num_parallel_envs <= 0:
-            raise ValueError("num_parallel_envs must be a positive integer.")
         if config.steps_per_environment_per_update != env.episode_length:
             raise ValueError(
                 f"{self.algorithm_name} requires one complete episode per "
@@ -1148,11 +1133,7 @@ def _decode_policy_config(
     for name in ("hidden_dims", "actor_hidden_dims"):
         if decoded.get(name) is not None:
             decoded[name] = tuple(decoded[name])
-    policy_config = GradMAInferenceConfig(**decoded)
-    activation, initial_log_std = _policy_hyperparameters(policy_config)
-    return GradMAInferenceConfig(
-        policy_config.hidden_dims, activation, initial_log_std, policy_config.actor_hidden_dims,
-    )
+    return GradMAInferenceConfig(**decoded)
 
 
 def _update_chunk(

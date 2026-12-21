@@ -51,10 +51,8 @@ _DISTRIBUTION_NUMERIC_PRECISION = NetworkNumericPrecision(
 )
 
 
-def require_distribution_derivative(value: object) -> str:
+def require_distribution_derivative(value: str) -> str:
     """Require one explicit distribution derivative implementation."""
-    if type(value) is not str:
-        raise TypeError("distribution_derivative must be a string.")
     if value not in DISTRIBUTION_DERIVATIVES:
         expected = ", ".join(repr(name) for name in DISTRIBUTION_DERIVATIVES)
         raise ValueError(
@@ -63,10 +61,8 @@ def require_distribution_derivative(value: object) -> str:
     return value
 
 
-def require_distribution_power_flow(value: object) -> str:
+def require_distribution_power_flow(value: str) -> str:
     """Require one explicit distribution power-flow representation."""
-    if type(value) is not str:
-        raise TypeError("distribution_power_flow must be a string.")
     if value not in DISTRIBUTION_POWER_FLOWS:
         expected = ", ".join(repr(name) for name in DISTRIBUTION_POWER_FLOWS)
         raise ValueError(
@@ -76,9 +72,9 @@ def require_distribution_power_flow(value: object) -> str:
 
 
 def require_distribution_solver_configuration(
-    power_flow: object,
-    linear_solver: object,
-    derivative: object,
+    power_flow: str,
+    linear_solver: str,
+    derivative: str,
 ) -> tuple[str, str, str]:
     """Validate one supported distribution numerical configuration."""
     power_flow = require_distribution_power_flow(power_flow)

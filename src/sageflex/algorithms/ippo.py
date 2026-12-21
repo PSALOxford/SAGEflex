@@ -14,7 +14,6 @@ from typing import Any, ClassVar
 import flax.linen as nn
 import jax
 import jax.numpy as jnp
-import numpy as np
 import optax
 from flax import serialization, struct
 from flax.linen.initializers import constant, orthogonal
@@ -65,7 +64,7 @@ from sageflex.agents.batching import (
     parameter_group_labels,
     stack_group_scalars_in_agent_order,
 )
-from sageflex.agents.networks import get_activation
+from sageflex.agents.networks import get_activation, policy_initial_log_std
 from sageflex.algorithm_tools.distributions import (
     gaussian_entropy,
     gaussian_log_prob,
@@ -93,25 +92,6 @@ IPPO_METRICS_TO_TRACK = MetricsToTrack(
     optional=("episode_return_mean", "rollout_return_mean", "policy_std_mean"),
 )
 
-
-def _policy_hyperparameters(config: Any) -> tuple[str, float]:
-    """Validate values required to rebuild an IPPO inference network."""
-    if not isinstance(config.activation, str):
-        raise TypeError("activation must be a string.")
-    get_activation(config.activation)
-
-    log_std = np.asarray(config.initial_log_std)
-    if (
-        log_std.shape
-        or not np.issubdtype(log_std.dtype, np.number)
-        or np.issubdtype(log_std.dtype, np.complexfloating)
-    ):
-        raise TypeError("initial_log_std must be a real numeric scalar.")
-    with np.errstate(over="ignore", invalid="ignore"):
-        runtime_log_std = np.float32(log_std)
-    if not np.isfinite(runtime_log_std):
-        raise ValueError("initial_log_std must remain finite in float32.")
-    return config.activation, float(runtime_log_std)
 
 
 @struct.dataclass
@@ -235,10 +215,9 @@ def _policy_config(
     config: _IPPOConfig,
     parameter_group_labels: tuple[str | None, ...],
 ) -> IPPOPolicyConfig:
-    activation, initial_log_std = _policy_hyperparameters(config)
     return IPPOPolicyConfig(
-        activation=activation,
-        initial_log_std=initial_log_std,
+        activation=config.activation,
+        initial_log_std=policy_initial_log_std(config.initial_log_std),
         parameter_group_labels=parameter_group_labels,
         hidden_dims=config.hidden_dims,
         actor_hidden_dims=config.actor_hidden_dims,
@@ -385,7 +364,7 @@ def _build_network(
     action_type: str,
 ) -> IPPOPolicy | IPPODiscretePolicy:
     """Build one network for an exact execution signature."""
-    activation, initial_log_std = _policy_hyperparameters(config)
+    get_activation(config.activation)
     if action_type == "discrete":
         if len(set(group.action_cardinalities)) != 1:
             raise ValueError(
@@ -398,15 +377,15 @@ def _build_network(
             hidden_dims=config.hidden_dims,
             actor_hidden_dims=config.actor_hidden_dims,
             critic_hidden_dims=config.critic_hidden_dims,
-            activation=activation,
+            activation=config.activation,
         )
     return IPPOPolicy(
         action_dim=group.action_dim,
         hidden_dims=config.hidden_dims,
         actor_hidden_dims=config.actor_hidden_dims,
         critic_hidden_dims=config.critic_hidden_dims,
-        activation=activation,
-        initial_log_std=initial_log_std,
+        activation=config.activation,
+        initial_log_std=policy_initial_log_std(config.initial_log_std),
     )
 
 
@@ -469,26 +448,19 @@ class IPPOLearner:
                 "config.action_type must match the built environment: "
                 f"{config.action_type!r} != {self.metadata.action_type!r}."
             )
-        if type(config.num_parallel_envs) is not int or config.num_parallel_envs <= 0:
+        if config.num_parallel_envs <= 0:
             raise ValueError("num_parallel_envs must be a positive integer.")
-        if (
-            type(config.steps_per_environment_per_update) is not int
-            or not 0 < config.steps_per_environment_per_update <= env.episode_length
-        ):
+        if not 0 < config.steps_per_environment_per_update <= env.episode_length:
             raise ValueError(
                 "steps_per_environment_per_update must be a positive integer "
                 "no larger than the environment episode length."
             )
-        if type(config.ppo_epochs) is not int or config.ppo_epochs <= 0:
+        if config.ppo_epochs <= 0:
             raise ValueError("ppo_epochs must be a positive integer.")
         rollout_size = (
             config.steps_per_environment_per_update * config.num_parallel_envs
         )
-        if (
-            type(config.num_minibatches) is not int
-            or config.num_minibatches <= 0
-            or rollout_size % config.num_minibatches != 0
-        ):
+        if config.num_minibatches <= 0 or rollout_size % config.num_minibatches:
             raise ValueError(
                 "num_minibatches must be a positive divisor of "
                 "steps_per_environment_per_update * num_parallel_envs."
@@ -1668,20 +1640,12 @@ def _decode_policy_config(
         if decoded_fields.get(name) is not None:
             decoded_fields[name] = tuple(decoded_fields[name])
     config = IPPOPolicyConfig(**decoded_fields)
-    activation, initial_log_std = _policy_hyperparameters(config)
     for label in config.parameter_group_labels:
         if label is not None and (not isinstance(label, str) or not label):
             raise ValueError(
                 "IPPO policy parameter-group labels must be non-empty strings or null."
             )
-    return IPPOPolicyConfig(
-        config.hidden_dims,
-        activation,
-        initial_log_std,
-        config.parameter_group_labels,
-        config.actor_hidden_dims,
-        config.critic_hidden_dims,
-    )
+    return config
 
 
 def _load_policy_for_algorithm(

@@ -14,7 +14,6 @@ from typing import Any, ClassVar
 import flax.linen as nn
 import jax
 import jax.numpy as jnp
-import numpy as np
 import optax
 from flax import serialization, struct
 from flax.linen.initializers import constant, orthogonal
@@ -65,7 +64,7 @@ from sageflex.agents.batching import (
     parameter_group_labels,
     stack_group_scalars_in_agent_order,
 )
-from sageflex.agents.networks import get_activation
+from sageflex.agents.networks import get_activation, policy_initial_log_std
 from sageflex.algorithm_tools.distributions import (
     gaussian_entropy,
     gaussian_log_prob,
@@ -94,25 +93,6 @@ MAPPO_METRICS_TO_TRACK = MetricsToTrack(
     optional=("episode_return_mean", "rollout_return_mean", "policy_std_mean"),
 )
 
-
-def _policy_hyperparameters(config: Any) -> tuple[str, float]:
-    """Validate values required to rebuild a MAPPO inference network."""
-    if not isinstance(config.activation, str):
-        raise TypeError("activation must be a string.")
-    get_activation(config.activation)
-
-    log_std = np.asarray(config.initial_log_std)
-    if (
-        log_std.shape
-        or not np.issubdtype(log_std.dtype, np.number)
-        or np.issubdtype(log_std.dtype, np.complexfloating)
-    ):
-        raise TypeError("initial_log_std must be a real numeric scalar.")
-    with np.errstate(over="ignore", invalid="ignore"):
-        runtime_log_std = np.float32(log_std)
-    if not np.isfinite(runtime_log_std):
-        raise ValueError("initial_log_std must remain finite in float32.")
-    return config.activation, float(runtime_log_std)
 
 
 @struct.dataclass
@@ -239,8 +219,6 @@ class MAPPOPolicyConfig:
 
 
 def _validate_critic_input_mode(mode: str) -> str:
-    if not isinstance(mode, str):
-        raise TypeError("critic_input_mode must be a string.")
     if mode not in CRITIC_INPUT_MODES:
         raise ValueError(
             f"critic_input_mode must be one of {CRITIC_INPUT_MODES}, got {mode!r}."
@@ -252,12 +230,11 @@ def _policy_config(
     config: _MAPPOConfig,
     parameter_group_labels: tuple[str | None, ...],
 ) -> MAPPOPolicyConfig:
-    activation, initial_log_std = _policy_hyperparameters(config)
     return MAPPOPolicyConfig(
-        activation=activation,
-        initial_log_std=initial_log_std,
+        activation=config.activation,
+        initial_log_std=policy_initial_log_std(config.initial_log_std),
         parameter_group_labels=parameter_group_labels,
-        critic_input_mode=_validate_critic_input_mode(config.critic_input_mode),
+        critic_input_mode=config.critic_input_mode,
         hidden_dims=config.hidden_dims,
         actor_hidden_dims=config.actor_hidden_dims,
         critic_hidden_dims=config.critic_hidden_dims,
@@ -408,7 +385,7 @@ def _build_network(
     action_type: str,
 ) -> MAPPOPolicy | MAPPODiscretePolicy:
     """Build one network for an exact execution signature."""
-    activation, initial_log_std = _policy_hyperparameters(config)
+    get_activation(config.activation)
     if action_type == "discrete":
         if len(set(group.action_cardinalities)) != 1:
             raise ValueError(
@@ -421,15 +398,15 @@ def _build_network(
             hidden_dims=config.hidden_dims,
             actor_hidden_dims=config.actor_hidden_dims,
             critic_hidden_dims=config.critic_hidden_dims,
-            activation=activation,
+            activation=config.activation,
         )
     return MAPPOPolicy(
         action_dim=group.action_dim,
         hidden_dims=config.hidden_dims,
         actor_hidden_dims=config.actor_hidden_dims,
         critic_hidden_dims=config.critic_hidden_dims,
-        activation=activation,
-        initial_log_std=initial_log_std,
+        activation=config.activation,
+        initial_log_std=policy_initial_log_std(config.initial_log_std),
     )
 
 
@@ -438,7 +415,6 @@ def _critic_input_dim(
     group: ExecutionGroup,
     mode: str,
 ) -> int:
-    mode = _validate_critic_input_mode(mode)
     if mode == "joint_obs_plus_local":
         central_dim = sum(spec.shape[0] for spec in metadata.observation_specs)
     else:
@@ -459,7 +435,6 @@ def build_critic_inputs(
     inputs have shape ``(*batch, S)``. Output leaves are agent-major and
     exact-size; the local observation remains repeated at the end.
     """
-    mode = _validate_critic_input_mode(mode)
     central = (
         joint_observation
         if mode == "joint_obs_plus_local"
@@ -551,26 +526,19 @@ class MAPPOLearner:
                 "config.action_type must match the built environment: "
                 f"{config.action_type!r} != {self.metadata.action_type!r}."
             )
-        if type(config.num_parallel_envs) is not int or config.num_parallel_envs <= 0:
+        if config.num_parallel_envs <= 0:
             raise ValueError("num_parallel_envs must be a positive integer.")
-        if (
-            type(config.steps_per_environment_per_update) is not int
-            or not 0 < config.steps_per_environment_per_update <= env.episode_length
-        ):
+        if not 0 < config.steps_per_environment_per_update <= env.episode_length:
             raise ValueError(
                 "steps_per_environment_per_update must be a positive integer "
                 "no larger than the environment episode length."
             )
-        if type(config.ppo_epochs) is not int or config.ppo_epochs <= 0:
+        if config.ppo_epochs <= 0:
             raise ValueError("ppo_epochs must be a positive integer.")
         rollout_size = (
             config.steps_per_environment_per_update * config.num_parallel_envs
         )
-        if (
-            type(config.num_minibatches) is not int
-            or config.num_minibatches <= 0
-            or rollout_size % config.num_minibatches != 0
-        ):
+        if config.num_minibatches <= 0 or rollout_size % config.num_minibatches:
             raise ValueError(
                 "num_minibatches must be a positive divisor of "
                 "steps_per_environment_per_update * num_parallel_envs."
@@ -1829,21 +1797,12 @@ def _decode_policy_config(
         if decoded_fields.get(name) is not None:
             decoded_fields[name] = tuple(decoded_fields[name])
     config = MAPPOPolicyConfig(**decoded_fields)
-    activation, initial_log_std = _policy_hyperparameters(config)
     for label in config.parameter_group_labels:
         if label is not None and (not isinstance(label, str) or not label):
             raise ValueError(
                 "MAPPO policy parameter-group labels must be non-empty strings or null."
             )
-    return MAPPOPolicyConfig(
-        config.hidden_dims,
-        activation,
-        initial_log_std,
-        config.parameter_group_labels,
-        _validate_critic_input_mode(config.critic_input_mode),
-        config.actor_hidden_dims,
-        config.critic_hidden_dims,
-    )
+    return config
 
 
 def _load_policy_for_algorithm(
