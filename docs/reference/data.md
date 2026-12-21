@@ -206,10 +206,8 @@ transformations, units, and source-specific terms in their adjacent
 
 ## Extended household demand
 
-The standard examples keep their 20 household profiles. Before the public
-release, set `SAGEFLEX_RESOURCES`
-to the absolute folder containing `sageflex-profiles-clnr-data-1.0.0.zip`
-and its `.sha256` sidecar. You can also [build the archive locally](../releasing.md#build-the-clnr-archive).
+The standard dataset includes 20 household demand profiles. To create a
+project with access to 2,116 CLNR profiles, run
 
 ```shell
 sageflex init homes
@@ -217,38 +215,31 @@ cd homes
 sageflex download clnr-data
 ```
 
-Save {download}`clnr_hems.py <../examples/clnr_hems.py>` in `homes/` and
-run `python clnr_hems.py` there.
+If you already have a project, run only `sageflex download clnr-data` from
+its root. The command checks the download and saves the profiles in
+`data/clnr-data/`. If the folder already exists, it stays unchanged.
 
-The download verifies the archive and reports the number of households and
-the destination. Running it again leaves local edits intact. The script
-creates a separate `data/clnr_hems/` dataset, uses the first 12 days
-from 24 different households, adds the bundled PV and tariff signals,
-checks the assignments and trains and evaluates IPPO. The signals come
-from different years. Use a fresh dataset directory for a new selection.
-Keep this mixed example local. Before sharing it, review the CLNR and
-bundled data notices, retain both sets of credits and provenance, and
-obtain clearance for the tariffs or supply your own.
+### Train IPPO with 24 households
 
-`data/clnr-data/demand.npy` has shape `(2116, 365, 48)` in household,
-day and half-hour order. These are distinct source households. CS4 uses a
-separate resampled population. Of 2,953 Logica homes in CLNR TC1a region 1,
-2,116 had observations for more than 99% of the 35,040 retained half hours
-between 1 May 2011 and 7 May 2013. The builder linearly interpolates gaps
-by index on this calendar before selecting daily profiles. In the selected
-year, 5,350 household-days are entirely interpolated. Use these shapes for
-simulation only. For time-series
-forecasting, split raw observations before fitting or filling gaps.
+Save {download}`clnr_hems.py <../examples/clnr_hems.py>` in the project root
+and run
 
-The selected days span 1 January 2012 through 5 January 2013, omitting
-11 and 20 February, 25 October, 29 November and 19 December 2012 and
-2 January 2013. Reset at each day boundary. See `provenance.json` for
-the input hashes and retained dates. No temporal resampling is applied.
-Each half-hour energy in kWh is divided by that household's maximum over
-the selected days. This yields a fixed unitless shape. Multiplying by the
-device's `peak_power_kW` sets its physical power. For example, a sample
-of 0.6 and a 5 kW peak give 3 kW. The archive does not reconstruct metered
-power or supply a tariff. Retain its `DATA_LICENSES.md` when sharing it.
+```shell
+python clnr_hems.py
+```
+
+The script takes the first 12 days from 24 different households in
+`data/clnr-data/demand.npy`, adds the bundled solar and tariff profiles,
+and writes `data/clnr_hems/`. It checks that each household has a distinct
+demand profile, then trains and evaluates IPPO.
+
+Each profile contains 365 days of 48 half-hourly samples. The samples are
+fractions of each household's maximum half-hourly energy use. For example, a sample of 0.6
+with `peak_power_kW=5` gives 3 kW. Use these interpolated profiles for
+simulation and reset at day boundaries. The demand, solar and tariff
+series come from different years. Keep the mixed example local. Before
+sharing derived data, retain the source notices and obtain permission
+for the tariffs or supply your own.
 
 ## Runtime shapes and splits
 

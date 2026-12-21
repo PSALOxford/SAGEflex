@@ -21,14 +21,9 @@ installed library and prepare their own three-site profiles.
 From a checkout, `sageflex init` uses the local demonstration sources.
 You can redraw the anchor measurements without downloading training inputs.
 For new measurements, download the dataset in each project that needs one.
-If you already have `sageflex-inputs-1.0.0.zip`, place it in the working
-directory or the archive directory before initialising the projects.
 See the {download}`paper guide <../../demonstration_projects/PAPER.md>`.
 
-An installed wheel reads versioned ZIPs and matching `.sha256` files from
-the directory named by `SAGEFLEX_RESOURCES`. Set it before using an
-unpublished release. Without a local directory the wheel requests the assets
-from the matching GitHub release. Each ZIP contains one project.
+An installed wheel downloads each demo from the matching GitHub release.
 
 Keep `.sageflex/` with each project while the library is a local dependency.
 Run `uv sync --locked` in the individual project directory.
@@ -60,9 +55,8 @@ sageflex verify-data PATH [--config CONFIG]
 ```
 
 Run `sageflex download DATASET` from within the project that will use it.
-It reads `sageflex-profiles-DATASET-<version>.zip` and its SHA-256 sidecar
-from `SAGEFLEX_RESOURCES` or the matching release. It installs the profiles
-in `data/DATASET/` and leaves an existing directory unchanged.
+The command verifies the download and installs the profiles in
+`data/DATASET/`. It leaves an existing dataset directory unchanged.
 
 | Dataset | Use |
 | --- | --- |

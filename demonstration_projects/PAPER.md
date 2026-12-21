@@ -1,8 +1,6 @@
 # Paper experiments
 
-Install the wheel you want to measure. For an unpublished or offline
-release, set `SAGEFLEX_RESOURCES` to the absolute directory containing the
-versioned project and dataset ZIPs and their SHA-256 sidecars.
+Install the wheel you want to measure.
 
 ## Prepare the experiments
 
@@ -26,8 +24,7 @@ resampled profiles. The optional `sageflex download clnr-data` provides
 
 For a single case, run e.g. `sageflex init study --demo case_study_3`,
 then `cd study` and `sageflex download policy_gallery`. You can skip the
-download if the demo already includes the profiles or if you put
-`sageflex-inputs-1.0.0.zip` in the archive directory before initialisation.
+download if the demo already includes the profiles.
 
 Start a fresh project for each code revision. Each project keeps its own
 `.sageflex/` copy. In a source checkout, `uv run python ci/prepare_projects.py`
@@ -45,8 +42,9 @@ To prepare versioned archives locally, run
 Then run `uv run python ci/package_demos.py dist/demos --include-inputs`.
 This verifies the profile hashes and writes each ZIP and checksum locally.
 Omit `--include-inputs` to leave paper profiles out. Check redistribution
-rights before sharing the inputs. Set `SAGEFLEX_RESOURCES` to the absolute
-archive directory to initialise projects from an offline wheel installation.
+rights before sharing the inputs. See the
+[release checklist](../docs/releasing.md#test-local-archives-before-publication)
+for offline setup.
 
 To package one optional dataset separately, run
 `uv run python ci/package_benchmarks.py --dataset /path/to/verified/profiles`

@@ -8,9 +8,6 @@ You can change the charger, environment and learning algorithm independently.
 ## 1. Create your project
 
 Use the environment from the [installation guide](../installation.md).
-The editable installation reads the demo from the checkout. For a
-pre-release wheel, first point `SAGEFLEX_RESOURCES` at the
-[local archives](../reference/cli.md#research-projects).
 
 ```shell
 sageflex init my-project --demo ev_charging

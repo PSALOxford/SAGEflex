@@ -27,8 +27,8 @@ exclude_patterns = [
     "_build", "**.ipynb_checkpoints", "_static/**/*.md",
     # Publish only the numbered notebook series under tutorials/.
     "how-to/*.ipynb",
-    # Keep maintenance history in Git, outside the public documentation site.
-    "architecture-roadmap.md", "architecture/adr/**",
+    # Keep maintainer checklists and design history in the repository.
+    "releasing.md", "architecture-roadmap.md", "architecture/adr/**",
 ]
 
 html_theme = "pydata_sphinx_theme"

@@ -420,27 +420,15 @@ sageflex init my-project
 ```
 
 With an inactive uv environment, prefix commands with `uv run --no-sync`.
-For a pre-release wheel, set `SAGEFLEX_RESOURCES` **before** using
-`--demo` or `--demos`. Point it at the directory containing the matching
-ZIPs and their `.sha256` files. For example, if they are in a directory
-named `archives` under your working directory, use the command for your shell.
 
-```bash
-export SAGEFLEX_RESOURCES="$(cd archives && pwd)"
-```
-
-```powershell
-$env:SAGEFLEX_RESOURCES = (Resolve-Path -LiteralPath .\archives).Path
-```
-
-Now create a project with two charging sites.
+To create a project with two charging sites, run
 
 ```shell
 sageflex init my-ev-study --demo ev_charging
 ```
 
-See the [CLI reference](reference/cli.md#research-projects) for details on
-the demonstration projects and offline archives.
+See the [CLI reference](reference/cli.md#research-projects) for the
+available demonstration projects.
 
 ## Next steps
 

@@ -145,11 +145,11 @@ sageflex init my-study --demo ev_charging
 sageflex init paper --demos
 ```
 
-The first command creates a blank project. The demo commands use an editable
-checkout or the archive directory set in `SAGEFLEX_RESOURCES` before publication.
-The [CLI reference](docs/reference/cli.md#research-projects)
-describes project files and offline resource archives. See the
-[paper guide](demonstration_projects/PAPER.md) for input data and hardware.
+The first command creates a blank project. The other commands list or
+create demonstration projects. See the
+[CLI reference](docs/reference/cli.md#research-projects) for the project
+structure and the [paper guide](demonstration_projects/PAPER.md) for
+input data and hardware.
 
 ## Policy visualisation
 
