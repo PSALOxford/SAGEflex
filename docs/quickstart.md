@@ -30,6 +30,15 @@ the first test day for seed 1001.
 The script prints the run directory under `results/runs/`, the mean test cost
 and the path to the dispatch plot.
 
+To replay the same day as a GIF, add these lines to the script or run them
+in the next notebook cell.
+
+```python
+animation = sageflex.animate_run(
+    training.run_directory, save_path="dispatch.gif", evaluation_seed=1001,
+)
+```
+
 ## Start from a saved run
 
 Each training run writes `config.py`, including the changes you made in
@@ -42,9 +51,10 @@ config.learning_rate = 0.0005
 second = sageflex.train(config)
 ```
 
-To continue an interrupted run, use
-`sageflex.train(resume_from=training.run_directory)`. This also loads
-the saved learner state and random keys.
+To continue a run that has a [saved checkpoint](reference/checkpoints.md#resume),
+use `sageflex.train(resume_from="results/runs/<run>")` with the original
+run directory. This restores the learner state and random keys. If training
+stopped before the first checkpoint, start a new run from the saved configuration.
 
 ## What the run directory contains
 

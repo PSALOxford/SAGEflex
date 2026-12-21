@@ -1,20 +1,29 @@
 # Installation
 
-SAGEflex requires Python 3.12 or later. For this source release, clone the
-repository once. Choose [uv](https://docs.astral.sh/uv/getting-started/installation/)
-to use the lockfile or pip to install into an activated virtual environment.
+Install SAGEflex in a Python 3.12 or newer environment. The commands use the
+**1.0.0 wheel** supplied with a release candidate. You can use the library
+and the [standalone tutorials](tutorials/index.md) without a source checkout.
+
+## Get the wheel
+
+Put `sageflex-1.0.0-py3-none-any.whl` in an empty working directory. If you
+already have the wheel, continue to [Choose a backend](#choose-a-backend).
+Before the public release, you can also build it from an authorised checkout
+using [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```shell
 git clone https://github.com/PSALOxford/SAGEflex
 cd SAGEflex
+uv build --wheel --out-dir ../sageflex-install
+cd ../sageflex-install
 ```
 
 ## Choose a backend
 
-Select the hardware and package manager. Run the commands from the repository
-root. With uv, deactivate any other virtual environment first. With pip,
-activate a fresh Python 3.12 environment first. Both options install this
-checkout in editable mode so `sageflex init --demo` can use local projects.
+Run the commands from the directory containing the wheel. With uv, create
+a virtual environment once with `uv venv --python 3.12`. With pip, activate
+a fresh Python environment first. Choose the intended compute device and the
+CPU architecture of the host that runs Python.
 
 <div class="sf-install">
 
@@ -25,7 +34,7 @@ checkout in editable mode so `sageflex init --demo` can use local projects.
 <div class="sf-uv">
 
 ```shell
-uv sync --locked --no-dev
+uv pip install "./sageflex-1.0.0-py3-none-any.whl"
 ```
 
 </div>
@@ -33,7 +42,7 @@ uv sync --locked --no-dev
 <div class="sf-pip">
 
 ```shell
-python -m pip install -e .
+python -m pip install "./sageflex-1.0.0-py3-none-any.whl"
 ```
 
 </div>
@@ -49,7 +58,7 @@ The prebuilt `sparsax` package requires macOS 15 or later.
 <div class="sf-uv">
 
 ```shell
-uv sync --locked --no-dev
+uv pip install "./sageflex-1.0.0-py3-none-any.whl"
 ```
 
 </div>
@@ -57,7 +66,7 @@ uv sync --locked --no-dev
 <div class="sf-pip">
 
 ```shell
-python -m pip install -e .
+python -m pip install "./sageflex-1.0.0-py3-none-any.whl"
 ```
 
 </div>
@@ -75,7 +84,7 @@ let you compile PyMetis from source with MSVC. JAX on Windows is experimental.
 <div class="sf-uv">
 
 ```powershell
-uv sync --locked --no-dev --python 3.12 --extra metis `
+uv pip install "./sageflex-1.0.0-py3-none-any.whl[metis]" `
   --config-settings-package pymetis:setup-args=--vsenv `
   --config-settings-package 'pymetis:setup-args=-Dc_args=/DWIN32 /DUSE_GKREGEX /FImath.h /D__thread=__declspec(thread)'
 ```
@@ -88,7 +97,7 @@ uv sync --locked --no-dev --python 3.12 --extra metis `
 python -m pip install "pymetis>=2025.2.2" `
   --config-settings=setup-args=--vsenv `
   --config-settings='setup-args=-Dc_args=/DWIN32 /DUSE_GKREGEX /FImath.h /D__thread=__declspec(thread)'
-python -m pip install -e ".[metis]"
+python -m pip install "./sageflex-1.0.0-py3-none-any.whl[metis]"
 ```
 
 </div>
@@ -104,7 +113,7 @@ Install C and C++ compilers to build PyMetis from source.
 <div class="sf-uv">
 
 ```shell
-uv sync --locked --no-dev --extra metis
+uv pip install "./sageflex-1.0.0-py3-none-any.whl[metis]"
 ```
 
 </div>
@@ -112,7 +121,7 @@ uv sync --locked --no-dev --extra metis
 <div class="sf-pip">
 
 ```shell
-python -m pip install -e ".[metis]"
+python -m pip install "./sageflex-1.0.0-py3-none-any.whl[metis]"
 ```
 
 </div>
@@ -126,7 +135,7 @@ python -m pip install -e ".[metis]"
 <div class="sf-uv">
 
 ```shell
-uv sync --locked --no-dev --extra cuda12
+uv pip install "./sageflex-1.0.0-py3-none-any.whl[cuda12]"
 ```
 
 </div>
@@ -134,7 +143,7 @@ uv sync --locked --no-dev --extra cuda12
 <div class="sf-pip">
 
 ```shell
-python -m pip install -e ".[cuda12]"
+python -m pip install "./sageflex-1.0.0-py3-none-any.whl[cuda12]"
 ```
 
 </div>
@@ -150,7 +159,7 @@ Install C and C++ compilers for PyMetis.
 <div class="sf-uv">
 
 ```shell
-uv sync --locked --no-dev --extra metis --extra cuda12
+uv pip install "./sageflex-1.0.0-py3-none-any.whl[metis,cuda12]"
 ```
 
 </div>
@@ -158,7 +167,7 @@ uv sync --locked --no-dev --extra metis --extra cuda12
 <div class="sf-pip">
 
 ```shell
-python -m pip install -e ".[metis,cuda12]"
+python -m pip install "./sageflex-1.0.0-py3-none-any.whl[metis,cuda12]"
 ```
 
 </div>
@@ -172,8 +181,7 @@ python -m pip install -e ".[metis,cuda12]"
 <div class="sf-uv">
 
 ```shell
-uv sync --locked --no-dev
-uv pip install "jax[cuda13]==0.11.1"
+uv pip install "./sageflex-1.0.0-py3-none-any.whl" "jax[cuda13]==0.11.1"
 ```
 
 </div>
@@ -181,7 +189,7 @@ uv pip install "jax[cuda13]==0.11.1"
 <div class="sf-pip">
 
 ```shell
-python -m pip install -e . "jax[cuda13]==0.11.1"
+python -m pip install "./sageflex-1.0.0-py3-none-any.whl" "jax[cuda13]==0.11.1"
 ```
 
 </div>
@@ -197,8 +205,7 @@ Load C and C++ compilers for PyMetis on ARM64 hosts such as NVIDIA GH200.
 <div class="sf-uv">
 
 ```shell
-uv sync --locked --no-dev --extra metis
-uv pip install "jax[cuda13]==0.11.1"
+uv pip install "./sageflex-1.0.0-py3-none-any.whl[metis]" "jax[cuda13]==0.11.1"
 ```
 
 </div>
@@ -206,7 +213,7 @@ uv pip install "jax[cuda13]==0.11.1"
 <div class="sf-pip">
 
 ```shell
-python -m pip install -e ".[metis]" "jax[cuda13]==0.11.1"
+python -m pip install "./sageflex-1.0.0-py3-none-any.whl[metis]" "jax[cuda13]==0.11.1"
 ```
 
 </div>
@@ -226,7 +233,7 @@ SpineAX requires an NVIDIA GPU of the Turing generation or newer.
 <div class="sf-uv">
 
 ```shell
-uv sync --locked --no-dev --extra cuda13-spineax
+uv pip install "./sageflex-1.0.0-py3-none-any.whl[cuda13-spineax]"
 ```
 
 </div>
@@ -234,7 +241,7 @@ uv sync --locked --no-dev --extra cuda13-spineax
 <div class="sf-pip">
 
 ```shell
-python -m pip install -e ".[cuda13-spineax]"
+python -m pip install "./sageflex-1.0.0-py3-none-any.whl[cuda13-spineax]"
 ```
 
 </div>
@@ -253,15 +260,15 @@ cuDSS, NVIDIA's GPU solver for sparse linear systems, through
 [SpineAX](https://github.com/johnviljoen/spineax).
 
 On ARM64 hosts such as GH200, load C and C++ compilers for PyMetis and SpineAX.
-The commands install cuDSS and compile SpineAX from source for ARM64.
+Build SpineAX 0.0.5 from source with cuDSS 0.8.0.10. It links to
+`libcudss.so.0`. The cuDSS 1.0 package supplies `libcudss.so.1`.
 
 <div class="sf-uv">
 
 ```shell
-uv sync --locked --no-dev --extra metis --extra cuda13-spineax \
-  --no-install-package spineax
+uv pip install "./sageflex-1.0.0-py3-none-any.whl[metis]" "jax[cuda13]==0.11.1" "nvidia-cudss-cu13==0.8.0.10" nvidia-cusparse
 uv pip install "cmake>=3.26" ninja scikit-build-core nanobind
-uv pip install --no-build-isolation --no-deps \
+uv pip install --no-build-isolation \
   "spineax @ git+https://github.com/johnviljoen/spineax.git@v0.0.5"
 ```
 
@@ -270,7 +277,7 @@ uv pip install --no-build-isolation --no-deps \
 <div class="sf-pip">
 
 ```shell
-python -m pip install -e ".[metis]" "jax[cuda13]==0.11.1" nvidia-cudss-cu13 nvidia-cusparse
+python -m pip install "./sageflex-1.0.0-py3-none-any.whl[metis]" "jax[cuda13]==0.11.1" "nvidia-cudss-cu13==0.8.0.10" nvidia-cusparse
 python -m pip install "cmake>=3.26" ninja scikit-build-core nanobind
 python -m pip install --no-build-isolation \
   "spineax @ git+https://github.com/johnviljoen/spineax.git@v0.0.5"
@@ -293,8 +300,7 @@ for your GPU first. The commands below install the matching JAX plugin.
 <div class="sf-uv">
 
 ```shell
-uv sync --locked --no-dev
-uv pip install "jax[rocm7-local]==0.11.1"
+uv pip install "./sageflex-1.0.0-py3-none-any.whl" "jax[rocm7-local]==0.11.1"
 ```
 
 </div>
@@ -302,7 +308,7 @@ uv pip install "jax[rocm7-local]==0.11.1"
 <div class="sf-pip">
 
 ```shell
-python -m pip install -e . "jax[rocm7-local]==0.11.1"
+python -m pip install "./sageflex-1.0.0-py3-none-any.whl" "jax[rocm7-local]==0.11.1"
 ```
 
 </div>
@@ -320,7 +326,7 @@ before running AC power flow.
 <div class="sf-uv">
 
 ```shell
-uv sync --locked --no-dev --extra tpu
+uv pip install "./sageflex-1.0.0-py3-none-any.whl[tpu]"
 ```
 
 </div>
@@ -328,7 +334,7 @@ uv sync --locked --no-dev --extra tpu
 <div class="sf-pip">
 
 ```shell
-python -m pip install -e ".[tpu]"
+python -m pip install "./sageflex-1.0.0-py3-none-any.whl[tpu]"
 ```
 
 </div>
@@ -338,6 +344,12 @@ python -m pip install -e ".[tpu]"
 </div>
 
 ## Verify the installation
+
+The 1.0 candidate has run on Windows x86-64 CPU, Linux x86-64 CPU and
+NVIDIA GPUs, and Linux ARM64 with GH200. On GH200 the training runs used
+CUDA 12. A separate CUDA 13 installation ran both the JAX-native and cuDSS
+power flow solvers. The Apple silicon, AMD ROCm and Google TPU commands
+are installation options awaiting a hardware check on this candidate.
 
 With uv, activate the new environment or prefix the following commands with
 `uv run --no-sync`. Check that JAX lists the device you selected. If you see only `CpuDevice`
@@ -349,11 +361,25 @@ python -c "import jax, pymetis; print(jax.devices())"
 ```
 
 All options above include PyMetis for [sparse transmission ordering](reference/networks.md).
-On Windows or Linux ARM64 without a compiler, `uv sync --locked --no-dev` gives a
-CPU installation with greedy ordering. With pip, use `python -m pip install -e .`. Omit `, pymetis` from the check in that case.
+On Windows or Linux ARM64 without a compiler, omit the `metis` extra and
+PyMetis build options to use the CPU solver with greedy ordering. For example,
+run `python -m pip install "./sageflex-1.0.0-py3-none-any.whl"`.
+Omit `, pymetis` from the check above in that case.
 
-If your instructions include `uv pip install`, repeat those commands after
-`uv sync` to restore the selected packages.
+### Windows paths with pip
+
+If pip reports `WinError 206` or a missing file inside `orbax/checkpoint`,
+use the uv recipe in a fresh environment. On Windows with long paths disabled,
+even a short environment name can exceed the path limit for Orbax test files.
+To stay with pip, activate a fresh virtual environment and run this PowerShell
+command before the wheel installation above. It sets an extended path for
+Orbax alone. The SAGEflex installation resolves the dependencies.
+
+```powershell
+python -m pip install --no-deps --prefix "\\?\$env:VIRTUAL_ENV" "orbax-checkpoint==0.12.13"
+```
+
+After installing SAGEflex, run `python -m pip check`.
 
 ## Available networks
 
@@ -378,26 +404,41 @@ or [import a balanced AC network from pandapower](how-to/solve-power-flow.md#use
 sageflex --help
 ```
 
-For optional W&B tracking, add `--extra tracking` to your selected
-`uv sync` command. Keep the platform options and rerun the full sequence.
-With pip, add `tracking` to the extras, for example `python -m pip install -e ".[tracking]"`.
+For optional W&B tracking, add `tracking` to the wheel extras. For example,
+run `uv pip install "./sageflex-1.0.0-py3-none-any.whl[tracking]"` for a CPU installation.
 
 ## Run a tutorial or start a project
 
 Install JupyterLab in the same environment with `uv pip install jupyterlab`
 or `python -m pip install jupyterlab`.
 [Download a notebook](tutorials/index.md) or get the complete notebook ZIP.
-Use the kernel where you installed SAGEflex. For a blank project or one
-with the two charging sites, run one of the following commands.
+Use the kernel where you installed SAGEflex. The blank project and
+standalone notebooks need no demo archive. To create a blank project, run
 
 ```shell
 sageflex init my-project
+```
+
+With an inactive uv environment, prefix commands with `uv run --no-sync`.
+For a pre-release wheel, set `SAGEFLEX_RESOURCES` **before** using
+`--demo` or `--demos`. Point it at the directory containing the matching
+ZIPs and their `.sha256` files. For example, if they are in a directory
+named `archives` under your working directory, use the command for your shell.
+
+```bash
+export SAGEFLEX_RESOURCES="$(cd archives && pwd)"
+```
+
+```powershell
+$env:SAGEFLEX_RESOURCES = (Resolve-Path -LiteralPath .\archives).Path
+```
+
+Now create a project with two charging sites.
+
+```shell
 sageflex init my-ev-study --demo ev_charging
 ```
 
-When using uv from the checkout, prefix these commands with `uv run --no-sync`.
-If you installed a wheel before the demo archives were published, set
-`SAGEFLEX_RESOURCES` to the local archive directory to use `--demo` or `--demos`.
 See the [CLI reference](reference/cli.md#research-projects) for details on
 the demonstration projects and offline archives.
 

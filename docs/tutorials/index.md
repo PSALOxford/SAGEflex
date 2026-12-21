@@ -46,8 +46,8 @@ For a smaller run, use the [CPU quickstart](../quickstart.md).
 [Compare three MAPPO policies on the same distribution network](2_09_training_distnet_mappo_heterogeneous.ipynb). First, give each site one battery. Then split the battery at site C into two smaller batteries. Keep the total power and capacity fixed. Finally, let sites A and B share weights. Check which agents can run together and which ones use the same parameters.
 
 For a short example without training, [watch six hours of random actions](../_static/tutorials/distnet-rollout.gif)
-on IEEE13. Run `uv run python -m docs.examples.distnet_rollout` from the
-repository root to generate it with `animate_rollout`.
+on IEEE13. Download {download}`distnet_rollout.py <../examples/distnet_rollout.py>`
+and run `python distnet_rollout.py` to generate the animation in `results/`.
 
 ## 3. Tune hyperparameters
 
