@@ -94,6 +94,10 @@ def build_parser() -> argparse.ArgumentParser:
         "evaluate",
         help="Evaluate the selected policy from one run directory.",
     )
+    evaluate_parser.add_argument(
+        "--strict-source", action="store_true",
+        help="Require the exact package and selected source fingerprints used in training.",
+    )
     evaluate_parser.add_argument("run_directory", help="Versioned training run directory.")
     evaluate_parser.add_argument(
         "--seeds",
@@ -301,6 +305,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         mode=args.mode,
         deterministic=not args.stochastic,
         max_episodes=args.max_episodes,
+        strict_source=args.strict_source,
         data_path=args.data_path,
     )
 

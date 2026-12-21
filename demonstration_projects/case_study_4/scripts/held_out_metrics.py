@@ -1,18 +1,16 @@
 """Score held-out days through SAGEflex and write the comparison table."""
 
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from functools import partial
-import json
 from pathlib import Path
 
 import jax.numpy as jnp
 import numpy as np
-import sageflex
 
 from sageflex.algorithm_tools.artifacts import RunBundle, write_json_document
 from sageflex.evaluation.policy import FixedPolicy, evaluate_policy
 from sageflex.evaluation.rollouts import iter_policy_records
-from sageflex.evaluation.runs import load_selected_policy
+from sageflex.evaluation.runs import load_selected_policy, open_evaluation_runtime
 from scripts.dispatch import dispatch_recorder, plot_dispatch
 
 
@@ -70,20 +68,9 @@ def evaluate_run(run, output, days=(8, 17, 25)):
     output.mkdir(parents=True, exist_ok=True)
     bundle = RunBundle.open(run)
     scores, failures, arrays = {}, {}, {}
-    replay_config = sageflex.load_config(bundle.path / "config.py")
-    # The published held-out replay uses native LU, with unchanged physics.
-    options = replay_config.environment_options
-    options["environment_parameters"] = replace(
-        options["environment_parameters"], distribution_linear_solver="native_lu"
-    )
-    dataset = json.loads((bundle.path / "dataset.json").read_text())["dataset"]
-    with sageflex.build_experiment(
-        replay_config,
-        purpose="evaluation",
-        data_path=dataset["local_path"],
-        saved_split_episode_ids=dataset["split_episode_ids"],
-    ) as runtime:
+    with open_evaluation_runtime(bundle) as runtime:
         config, env = runtime.config, runtime.environment
+        solver = config.environment_options["environment_parameters"].distribution_linear_solver
         policy, policy_path, policy_sha = load_selected_policy(bundle, runtime)
         initial = env.initial_state_arrays(use_random_perturbation=False)
         recorder, bin_counts = dispatch_recorder(env)
@@ -150,8 +137,8 @@ def evaluate_run(run, output, days=(8, 17, 25)):
     metrics = dict(
         test_scores=scores,
         network_failures=failures,
-        training_solver=parameters.distribution_linear_solver,
-        evaluation_solver="native_lu",
+        training_solver=solver,
+        evaluation_solver=solver,
         dispatch_days={str(day): dict(control_counts=counts) for day in days},
     )
     write_json_document(output / "paper_metrics.json", metrics)

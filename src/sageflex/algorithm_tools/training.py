@@ -57,6 +57,7 @@ from sageflex.algorithm_tools.provenance import (
     environment_document,
     lockfile_record,
     normalization_provenance,
+    project_source_hashes,
     resolved_config_document,
     collect_runtime_callables,
     shape_document,
@@ -144,7 +145,9 @@ def run_training(
     if resume_bundle is None:
         config_path = _verified_config_path(config, config_path)
     else:
-        config = load_config(resume_bundle.path / "config.py")
+        config = load_config(
+            resume_bundle.path / "config.py", recorded_files=resume_bundle.project_files
+        )
         config_path = config.config_source_path
         dataset = json.loads(
             (resume_bundle.path / "dataset.json").read_text(encoding="utf-8")
@@ -200,7 +203,8 @@ def run_seed_training(
     resume_paths = (None,) * len(configs) if resume_from is None else tuple(resume_from)
     bundles = tuple(_open_resume_bundle(path) for path in resume_paths)
     configs = tuple(
-        load_config(bundle.path / "config.py") if bundle is not None else snapshot_config(config)
+        load_config(bundle.path / "config.py", recorded_files=bundle.project_files)
+        if bundle is not None else snapshot_config(config)
         for config, bundle in zip(configs, bundles, strict=True)
     )
     requests = tuple(zip(configs, output_directories, resume_paths, strict=True))
@@ -287,7 +291,6 @@ def _prepare_training_run(
     )
     _print_numerical_precision(getattr(runtime.environment, "network", None))
 
-    documents = _build_run_documents(runtime)
     learner_state = learner.initialize(jax.random.PRNGKey(config.seed))
     initial_state_shardings = jax.tree.map(
         lambda array: jax.device_put(array).sharding, learner_state
@@ -310,6 +313,7 @@ def _prepare_training_run(
     previous_end_to_end_seconds = 0.0
 
     if bundle is not None:
+        documents = _build_run_documents(runtime)
         previous_metadata = json.loads(
             (bundle.path / "metadata.json").read_text(encoding="utf-8")
         )
@@ -372,8 +376,9 @@ def _prepare_training_run(
         initial_metrics,
     )
 
-    created_bundle = bundle is None
-    if bundle is None:
+    if resume_bundle is None:
+        # Compiling the first update also loads modules imported inside custom steps.
+        documents = _build_run_documents(runtime)
         bundle = _create_bundle(
             runtime,
             documents,
@@ -403,7 +408,7 @@ def _prepare_training_run(
         ),
         best_validation=best_validation,
         last_checkpoint_update=completed_updates,
-        created_bundle=created_bundle,
+        created_bundle=resume_bundle is None,
         resumed=resume_bundle is not None,
         compile_seconds=compile_seconds,
         initial_metrics=initial_metrics,
@@ -507,6 +512,12 @@ def _validate_training_run(run: TrainingRun) -> None:
         run.validation_seconds_including_compile_segment += (
             time.perf_counter() - validation_start
         )
+    # Inference can import project modules that the training update never uses.
+    if config._loaded_source_hashes:
+        files = project_source_hashes(runtime.config_path, config._loaded_source_hashes)
+        if files.keys() - bundle.project_files.keys():
+            bundle.project_files.update(files)
+            bundle.update_details({"validation_project_files": bundle.project_files})
     run.best_validation = validation.publish_validation(
         runtime,
         learner,
@@ -590,7 +601,7 @@ def _finalize_training(run: TrainingRun) -> float:
         run.learner_state,
         runtime.environment_metadata,
     )
-    save_policy_artifact(
+    final_digest = save_policy_artifact(
         bundle.path / "policies" / "final.msgpack",
         policy_artifact,
         environment_metadata=environment_metadata_document(
@@ -618,6 +629,8 @@ def _finalize_training(run: TrainingRun) -> float:
                 "score": None,
                 "step": run.completed_updates,
                 "policy": "policies/final.msgpack",
+                "policy_sha256": final_digest,
+                "run_identity": bundle.identity.fingerprint,
             },
         )
     elif run.best_validation is None:
@@ -873,6 +886,7 @@ def _build_run_documents(runtime: ExperimentRuntime) -> _RunDocuments:
         repository,
         collect_runtime_callables(runtime),
         config_path=runtime.config_path,
+        loaded_source_hashes=runtime.config._loaded_source_hashes,
     )
     runtime_document = capture_runtime_provenance()
     runtime_document["lockfile"] = lockfile_record(project_root(runtime.config_path))

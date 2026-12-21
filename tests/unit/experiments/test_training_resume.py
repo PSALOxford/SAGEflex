@@ -404,14 +404,18 @@ def test_notebook_learning_rate_changes_policy_without_a_config_file(tmp_path, m
     config = three_site_dispatch(HEMS, IPPO)
     config.hours = 24
     config.dt = 1
-    config.training_updates = 2
-    config.num_parallel_envs = 4
+    config.data_path = Path(config.data_path).resolve()
+    config.training_updates = np.int64(2)
+    config.num_parallel_envs = np.int8(8)
+    config.steps_per_environment_per_update = np.int8(24)
+    config.num_minibatches = np.int8(4)
+    config.activation = np.str_("tanh")
     config.selection_strategy = "final"
     config.validation_fraction = 0.0
     config.validation_seeds = ()
     config.learning_rate = 0.0
     fixed = sageflex.train(config).run_directory
-    config.learning_rate = 0.001
+    config.learning_rate = np.float32(0.001)
     learned = sageflex.train(config).run_directory
     config.agent_configs[0]["devices"][0]["capacity"] = 2000.0
     fixed_cost = sageflex.evaluate(fixed, nominal_reset=True).aggregate.economic_cost_mean
@@ -419,10 +423,20 @@ def test_notebook_learning_rate_changes_policy_without_a_config_file(tmp_path, m
     assert fixed_cost != pytest.approx(learned_cost)
     assert sageflex.load_config(fixed / "config.py").learning_rate == 0.0
     replay = sageflex.load_config(learned / "config.py")
-    assert replay.learning_rate == 0.001
+    assert replay.learning_rate == np.float32(0.001)
     assert replay.agent_configs[0]["devices"][0]["capacity"] == 1200.0
     assert not (learned / "effective_config.pkl").exists()
     assert not (tmp_path / "results/runs/configs").exists()
+
+    # A packaging change preserves the evaluated policy but fails exact reproduction.
+    monkeypatch.setattr("sageflex.algorithm_tools.provenance._package_tree_digest", lambda _: "b" * 64)
+    with pytest.warns(RuntimeWarning, match="package contents"):
+        repeated = sageflex.evaluate(learned, nominal_reset=True)
+    assert repeated.aggregate.economic_cost_mean == learned_cost
+    report = json.loads((learned / "evaluation.json").read_text())
+    assert report["runtime"]["source"]["package_tree_sha256"] == "b" * 64
+    with pytest.raises(ValueError, match="source_fingerprint"):
+        sageflex.evaluate(learned, strict_source=True)
 
     # Change a copy to start a new experiment. Never change a verified run in place.
     (learned / "config.py").write_bytes((fixed / "config.py").read_bytes())

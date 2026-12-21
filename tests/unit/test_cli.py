@@ -182,6 +182,7 @@ def test_evaluate_command_forwards_public_options(monkeypatch):
             "--max-episodes",
             "2",
             "--stochastic",
+            "--strict-source",
         ]
     )
 
@@ -193,6 +194,7 @@ def test_evaluate_command_forwards_public_options(monkeypatch):
                 "mode": "chronological_carry",
                 "deterministic": False,
                 "max_episodes": 2,
+                "strict_source": True,
                 "data_path": None,
             },
         )
@@ -336,6 +338,7 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
                 "mode": "independent",
                 "deterministic": True,
                 "nominal_reset": False,
+                "strict_source": False,
                 "max_episodes": 2,
                 "data_path": None,
             },

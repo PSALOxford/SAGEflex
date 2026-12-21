@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from typing import Any
 
 import numpy as np
@@ -13,6 +14,7 @@ from sageflex.algorithm_tools.artifacts import (
     MetricRecord,
     RunBundle,
     environment_metadata_document,
+    file_sha256,
     replace_evaluation_metrics,
     save_policy_artifact,
     write_json_document,
@@ -117,12 +119,19 @@ def publish_validation(
             learner_state,
             runtime.environment_metadata,
         )
-        save_policy_artifact(
+        policy_digest = save_policy_artifact(
             bundle.path / "policies" / f"validation_{step:08d}.msgpack",
             validation_policy,
             environment_metadata=environment_metadata_document(
                 runtime.environment_metadata
             ),
+        )
+        # Resume can select this policy as soon as its metrics are visible.
+        write_validation_selection(
+            bundle,
+            candidate,
+            tuple(seed_result.seed for seed_result, _ in seed_rows),
+            policy_digest=policy_digest,
         )
 
     replace_evaluation_metrics(bundle.path / "metrics.jsonl", records)
@@ -163,15 +172,10 @@ def publish_validation(
         )
     print(rendered)
 
-    if not improved:
-        assert previous_best is not None
-        return previous_best
-    write_validation_selection(
-        bundle,
-        candidate,
-        tuple(seed_result.seed for seed_result, _ in seed_rows),
-    )
-    return candidate
+    if improved:
+        return candidate
+    assert previous_best is not None
+    return previous_best
 
 
 def select_best_validation(
@@ -307,16 +311,28 @@ def write_validation_selection(
     bundle: RunBundle,
     selection: ValidationSelection,
     validation_seeds: tuple[int, ...],
+    *,
+    policy_digest: str | None = None,
 ) -> None:
     policy = f"policies/validation_{selection.step:08d}.msgpack"
-    if not (bundle.path / policy).is_file():
-        raise FileNotFoundError(
-            f"Validation-selected policy is unavailable: {bundle.path / policy}"
-        )
-    write_json_document(
-        bundle.path / "selection.json",
-        validation_selection_document(selection, validation_seeds, policy=policy),
-    )
+    document = validation_selection_document(selection, validation_seeds, policy=policy)
+    path = bundle.path / "selection.json"
+    # A resume from an earlier checkpoint may select an earlier best policy.
+    hashes = {}
+    if path.exists():
+        previous = json.loads(path.read_text(encoding="utf-8"))
+        if previous["run_identity"] != bundle.identity.fingerprint:
+            raise ValueError("Validation selection belongs to a different run.")
+        hashes = previous["policy_hashes"]
+    if policy_digest is None:
+        policy_digest = hashes[policy]
+        if file_sha256(bundle.path / policy) != policy_digest:
+            raise ValueError("Selected validation policy changed since training.")
+    hashes[policy] = policy_digest
+    document["policy_hashes"] = hashes
+    document["policy_sha256"] = policy_digest
+    document["run_identity"] = bundle.identity.fingerprint
+    write_json_document(path, document)
 
 
 def validation_selection_document(

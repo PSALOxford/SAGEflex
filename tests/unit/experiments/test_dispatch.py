@@ -233,7 +233,12 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
     assert output.stat().st_size > 0
 
     trained = run_training(config)
-    run_evaluation(trained.run_directory, evaluation_seeds=(19,))
+    run_evaluation(trained.run_directory, evaluation_seeds=(19,), max_episodes=2)
+    for seed, episode in ((20, 0), (19, 2)):
+        with pytest.raises(ValueError, match="episodes evaluated"):
+            dispatch_runner.plot_dispatches(
+                trained.run_directory, evaluation_seed=seed, episode_indices=(episode,),
+            )
     first_output = tmp_path / "first-output.png"
     later_output = tmp_path / "later-output.png"
     with patch(

@@ -65,6 +65,7 @@ class ExperimentRuntime:
     environment: SAGEflexEnv
     environment_metadata: EnvironmentMetadata
     learner: Learner | None
+    evaluation_source: dict[str, Any] | None = None
 
     def __enter__(self) -> ExperimentRuntime:
         return self
@@ -447,6 +448,7 @@ def evaluate(
     deterministic: bool = True,
     nominal_reset: bool = False,
     max_episodes: int | None = None,
+    strict_source: bool = False,
     data_path: str | PathLike[str] | None = None,
 ) -> EvaluationResult:
     """Evaluate a saved run's selected policy on its held-out test episodes.
@@ -467,6 +469,9 @@ def evaluate(
     nominal_reset : bool, default False
         Use the environment's nominal physical initial state without random
         perturbation. Saved reports retain this choice for dispatch replay.
+    strict_source : bool, default False
+        Require an exact package fingerprint. By default, changes outside the
+        selected implementations produce a warning and a source record.
     max_episodes : int, optional
         Positive limit on chronological test episodes per seed. ``None``
         traverses the complete test split.
@@ -506,6 +511,7 @@ def evaluate(
         deterministic=deterministic,
         nominal_reset=nominal_reset,
         max_episodes=max_episodes,
+        strict_source=strict_source,
         data_path=data_path,
     )
 

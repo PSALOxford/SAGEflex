@@ -39,7 +39,9 @@ uv run sageflex train --resume results/runs/<run>
 
 Resume validates run identity, current source fingerprint, resolved scientific
 configuration, dataset identity, algorithm definition/callables, checkpoint format,
-and content hash. Pass explicit overrides to change run operations.
+and content hash. Resume requires matching package contents even when
+[ordinary evaluation](compatibility.md) would only warn. Pass explicit
+overrides to change run operations.
 
 ```shell
 uv run sageflex train --resume results/runs/<run> \

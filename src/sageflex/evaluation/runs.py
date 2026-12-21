@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from operator import index
+import warnings
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from functools import partial
@@ -27,6 +29,7 @@ from sageflex.algorithm_tools.artifacts import (
     build_run_identity,
     environment_metadata_document,
     evaluation_report_fingerprint,
+    execution_source_fingerprint,
     file_sha256,
     fingerprint_json,
     load_policy_artifact,
@@ -38,6 +41,7 @@ from sageflex.algorithm_tools.artifacts import (
 )
 from sageflex.algorithm_tools.provenance import (
     capture_runtime_provenance,
+    project_source_hashes,
     resolved_config_document,
     to_json_value,
 )
@@ -53,6 +57,7 @@ if TYPE_CHECKING:
 @contextmanager
 def open_evaluation_runtime(
     bundle: RunBundle, *, data_path: str | PathLike[str] | None = None,
+    strict_source: bool = False,
 ) -> Iterator[ExperimentRuntime]:
     """Open a saved run for custom policy evaluation or paired replay.
 
@@ -64,13 +69,13 @@ def open_evaluation_runtime(
     This is a host-side context, not a JAX-transformed function.
     """
     dataset = json.loads((bundle.path / "dataset.json").read_text(encoding="utf-8"))["dataset"]
-    config = load_config(bundle.path / "config.py")
+    config = load_config(bundle.path / "config.py", recorded_files=bundle.project_files)
     with build_experiment(
         config, purpose="evaluation",
         data_path=data_path or dataset["local_path"],
         saved_split_episode_ids=dataset["split_episode_ids"],
     ) as runtime:
-        verify_run_compatibility(bundle, runtime)
+        runtime.evaluation_source = verify_run_compatibility(bundle, runtime, strict_source=strict_source)
         yield runtime
 
 
@@ -82,16 +87,17 @@ def run_evaluation(
     deterministic: bool = True,
     nominal_reset: bool = False,
     max_episodes: int | None = None,
+    strict_source: bool = False,
     data_path: str | PathLike[str] | None = None,
 ) -> EvaluationResult:
     """Load, verify, and evaluate only the policy stored in ``run_directory``."""
     bundle = RunBundle.open(run_directory)
-    if max_episodes is not None and (
-        type(max_episodes) is not int or max_episodes <= 0
-    ):
-        raise ValueError("max_episodes must be None or a positive integer.")
+    if max_episodes is not None:
+        max_episodes = index(max_episodes)
+        if max_episodes <= 0:
+            raise ValueError("max_episodes must be positive.")
 
-    with open_evaluation_runtime(bundle, data_path=data_path) as runtime:
+    with open_evaluation_runtime(bundle, data_path=data_path, strict_source=strict_source) as runtime:
         config = runtime.config
         seeds = (config.evaluation_seed,) if evaluation_seeds is None else tuple(evaluation_seeds)
 
@@ -122,6 +128,11 @@ def run_evaluation(
             ),
         )
         evaluation_runtime = capture_runtime_provenance()
+        evaluation_runtime["source"] = runtime.evaluation_source
+        if config._loaded_source_hashes:
+            evaluation_runtime["source"]["project_files"] = project_source_hashes(
+                runtime.config_path, config._loaded_source_hashes
+            )
     if file_sha256(policy_path) != selected_policy_sha256:
         raise ValueError("Selected policy changed while evaluation was running.")
     completed_updates = _completed_updates(bundle.path)
@@ -339,8 +350,10 @@ def _test_episode_batches(
 def verify_run_compatibility(
     bundle: RunBundle,
     runtime: ExperimentRuntime,
-) -> None:
-    """Compare the saved scientific identity with the reconstructed experiment."""
+    *,
+    strict_source: bool = False,
+) -> dict[str, Any]:
+    """Require compatible scientific inputs and report the executing source."""
     from sageflex.algorithm_tools.provenance import (
         capture_source_provenance,
         collect_runtime_callables,
@@ -356,6 +369,7 @@ def verify_run_compatibility(
         repository,
         collect_runtime_callables(runtime),
         config_path=runtime.config_path,
+        loaded_source_hashes=runtime.config._loaded_source_hashes,
     )
     current = build_run_identity(
         runtime.algorithm_definition.name,
@@ -379,7 +393,6 @@ def verify_run_compatibility(
         "algorithm",
         "environment_fingerprint",
         "shape_fingerprint",
-        "source_fingerprint",
         "dataset_fingerprint",
         "normalization_fingerprint",
         "config_fingerprint",
@@ -389,36 +402,22 @@ def verify_run_compatibility(
         for field in fields
         if getattr(current, field) != getattr(bundle.identity, field)
     ]
-    if mismatches:
-        source_hint = ""
-        if "source_fingerprint" in mismatches:
-            recorded_source = json.loads(
-                (bundle.path / "source.json").read_text(encoding="utf-8")
-            )["source"]
-            source_hint = (
-                ". Package or captured local source contents differ; use the "
-                "recorded implementation. Git history and outside-package "
-                "documentation are not part of this execution check."
-                if "package_tree_sha256" in recorded_source
-                else ". This legacy run has no portable package-content identity; "
-                "use its recorded exact source/version. It is not upgraded automatically."
+    if current.source_fingerprint != bundle.identity.source_fingerprint:
+        recorded = json.loads((bundle.path / "source.json").read_text(encoding="utf-8"))["source"]
+        if strict_source or execution_source_fingerprint(
+            recorded, strict=False
+        ) != execution_source_fingerprint(source.to_document(), strict=False):
+            mismatches.append("source_fingerprint")
+        elif not mismatches:
+            warnings.warn(
+                "SAGEflex package contents differ from training. Selected implementations "
+                "match, but scientific equivalence of their dependencies is unverified. "
+                "Use strict_source=True to require the original package.",
+                RuntimeWarning, stacklevel=2,
             )
-        raise ValueError(
-            "Run evaluation compatibility mismatch: "
-            + ", ".join(mismatches)
-            + source_hint
-        )
-
-
-def selected_policy_path(run_directory: Path) -> Path:
-    """Resolve selection.json to a policy file inside the run directory."""
-    selection_path = run_directory / "selection.json"
-    selection = json.loads(selection_path.read_text(encoding="utf-8"))
-    return resolve_run_artifact(
-        run_directory,
-        selection["policy"],
-        label="selection.json policy",
-    )
+    if mismatches:
+        raise ValueError("Run evaluation compatibility mismatch: " + ", ".join(mismatches))
+    return source.to_document()
 
 
 def load_selected_policy(
@@ -427,7 +426,10 @@ def load_selected_policy(
 ) -> tuple[Policy, Path, str]:
     """Load the selected policy and return its path and exact file hash."""
     algorithm = runtime.algorithm_definition
-    policy_path = selected_policy_path(bundle.path)
+    selection = json.loads((bundle.path / "selection.json").read_text(encoding="utf-8"))
+    policy_path = resolve_run_artifact(
+        bundle.path, selection["policy"], label="selection.json policy"
+    )
     stored = load_policy_artifact(
         policy_path,
         expected_algorithm=algorithm.name,
@@ -436,6 +438,19 @@ def load_selected_policy(
         ),
         decode_policy_config=algorithm.decode_policy_config,
     )
+    if "run_identity" not in selection:
+        metadata = json.loads((bundle.path / "metadata.json").read_text(encoding="utf-8"))
+        if "source_sha256" in metadata:
+            raise ValueError("Missing run identity in the selected training artifact.")
+        warnings.warn(
+            "This run predates saved selection hashes. The training policy identity "
+            "cannot be independently verified.", RuntimeWarning, stacklevel=2,
+        )
+    elif (
+        selection["run_identity"] != bundle.identity.fingerprint
+        or selection["policy_sha256"] != stored.artifact_sha256
+    ):
+        raise ValueError("Selected policy does not match the recorded training artifact.")
     policy = algorithm.load_policy(stored.policy, runtime.environment_metadata)
     return policy, policy_path, stored.artifact_sha256
 
@@ -458,6 +473,9 @@ def read_latest_evaluation(run_path: Path) -> dict[str, Any]:
         or evaluation_report_fingerprint(latest) != evaluation_id
     ):
         raise ValueError("evaluation.json has an invalid evaluation identity.")
+    # Version 1.1 binds results, execution and protocol in the report itself.
+    if latest["schema_version"] == "1.1.0":
+        return latest
     immutable_path = run_path / "evaluations" / f"{evaluation_id}.json"
     if not immutable_path.is_file():
         raise FileNotFoundError(
@@ -540,10 +558,22 @@ def plot_dispatches(
         for position, episode_index in enumerate(episode_indices)
     )
     protocol = report["protocol"]
+    evaluated = {
+        episode["episode_index"]
+        for entry in protocol["episodes_by_seed"] if entry["seed"] == selected_seed
+        for episode in entry["episodes"]
+    }
+    if not evaluated.issuperset(episode_indices):
+        raise ValueError("Dispatch replay requires episodes evaluated with the requested seed.")
     deterministic = protocol["deterministic"]
 
     with open_evaluation_runtime(bundle, data_path=data_path) as runtime:
-        policy, _, _ = load_selected_policy(bundle, runtime)
+        policy, _, policy_digest = load_selected_policy(bundle, runtime)
+        if (
+            report["run_identity"] != bundle.identity.to_document()
+            or protocol["selected_policy_sha256"] != policy_digest
+        ):
+            raise ValueError("Dispatch replay requires the evaluated run and selected policy.")
         selected_step = json.loads(
             (bundle.path / "selection.json").read_text(encoding="utf-8")
         )["step"]

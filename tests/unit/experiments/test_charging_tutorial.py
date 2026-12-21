@@ -5,6 +5,7 @@ from dataclasses import replace
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 import sageflex
 from sageflex import cli
@@ -48,6 +49,22 @@ def test_maddpg_replays_the_edited_config_with_project_modules(tmp_path):
 
     project = tmp_path / "charging"
     cli.main(["init", str(project), "--demo", "ev_charging"])
+    constants = project / "devices/constants.py"
+    constants.write_text("POWER_SCALE = 1.0\n")
+    device = project / "devices/charger.py"
+    device.write_text(device.read_text().replace(
+        "        requested_kW = self.max_power",
+        "        from devices.constants import POWER_SCALE\n"
+        "        requested_kW = POWER_SCALE * self.max_power",
+    ))
+    policy_scale = project / "algorithms/policy_scale.py"
+    policy_scale.write_text("SCALE = 1.0\n")
+    algorithm = project / "algorithms/maddpg.py"
+    algorithm.write_text(algorithm.read_text().replace(
+        "        actions = jnp.moveaxis(agent_major_actions, 0, -2)",
+        "        from algorithms.policy_scale import SCALE\n"
+        "        actions = SCALE * jnp.moveaxis(agent_major_actions, 0, -2)",
+    ))
     config = sageflex.load_config(project / "conf/maddpg.py")
     config.num_parallel_envs = 2
     config.total_updates = 2
@@ -72,3 +89,15 @@ def test_maddpg_replays_the_edited_config_with_project_modules(tmp_path):
         state, _ = env.reset(jax.random.key(42), slice_episode_step(profiles, 0))
         np.testing.assert_allclose(state.stored_energy_kWh[env.controllable_indices], [20, 21])
     assert sageflex.evaluate(run).aggregate.episode_count > 0
+
+    policy_scale.write_text("SCALE = 0.0\n")
+    with pytest.raises(ValueError, match="algorithms/policy_scale.py"):
+        sageflex.evaluate(run, strict_source=True)
+    policy_scale.write_text("SCALE = 1.0\n")
+    constants.write_text("POWER_SCALE = 2.0\n")
+    with pytest.raises(ValueError, match="devices/constants.py"):
+        sageflex.evaluate(run)
+    constants.write_text("POWER_SCALE = 1.0\n")
+    device.write_text(device.read_text() + "\nPOWER_SCALE = 2.0\n")
+    with pytest.raises(ValueError, match="source_fingerprint"):
+        sageflex.evaluate(run)

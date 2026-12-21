@@ -666,10 +666,19 @@ def test_publish_validation_records_each_seed_and_reports_selection(
     def save(path, *args, **kwargs):
         del args, kwargs
         path.write_bytes(b"policy")
+        return validation.file_sha256(path)
 
     monkeypatch.setattr(validation, "save_policy_artifact", save)
 
-    tracker = _RecordingTracker()
+    class ValidationTracker(_RecordingTracker):
+        def log_evaluation(self, step, *args, **kwargs):
+            selection = json.loads((bundle.path / "selection.json").read_text(encoding="utf-8"))
+            assert selection["step"] == step
+            policy = bundle.path / selection["policy"]
+            assert selection["policy_sha256"] == validation.file_sha256(policy)
+            super().log_evaluation(step, *args, **kwargs)
+
+    tracker = ValidationTracker()
     selected = validation.publish_validation(
         runtime,
         learner,

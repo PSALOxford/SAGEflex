@@ -16,6 +16,7 @@ from sageflex.algorithm_tools.artifacts import read_metrics
 class _RecordingBundle:
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.project_files = {}
         self.identity = SimpleNamespace(
             fingerprint="local-run",
             to_document=lambda: {"fingerprint": "local-run"},
@@ -134,6 +135,7 @@ def _prepare_evaluation_shell(
     tracker = _RecordingTracker()
     current_result = [_result()]
     config = SimpleNamespace(
+        _loaded_source_hashes={},
         evaluation_seed=0,
         evaluation_batch_size=16,
         training_episode_order_seed=1,
@@ -159,9 +161,9 @@ def _prepare_evaluation_shell(
         yield runtime
 
     monkeypatch.setattr(evaluation.RunBundle, "open", staticmethod(lambda path: bundle))
-    monkeypatch.setattr(evaluation, "load_config", lambda path: config)
+    monkeypatch.setattr(evaluation, "load_config", lambda path, **kwargs: config)
     monkeypatch.setattr(evaluation, "build_experiment", experiment)
-    monkeypatch.setattr(evaluation, "verify_run_compatibility", lambda *args: None)
+    monkeypatch.setattr(evaluation, "verify_run_compatibility", lambda *args, **kwargs: {})
     monkeypatch.setattr(
         evaluation,
         "capture_runtime_provenance",
@@ -178,7 +180,10 @@ def _prepare_evaluation_shell(
 
     monkeypatch.setattr(saved_run, "load_policy_artifact", load_policy_artifact)
     monkeypatch.setattr(saved_run, "environment_metadata_document", lambda metadata: {})
-    monkeypatch.setattr(saved_run, "selected_policy_path", lambda path: path / "policy")
+    (run_directory / "selection.json").write_text(json.dumps({
+        "run_identity": "local-run",
+        "policy": "policy", "policy_sha256": hashlib.sha256(b"fixture-policy-v1").hexdigest(),
+    }))
     monkeypatch.setattr(
         evaluation,
         "evaluate_policy",
@@ -259,7 +264,7 @@ def test_compatibility_rejects_shape_fingerprint_drift(monkeypatch) -> None:
         environment=object(),
         episode_provider=object(),
         algorithm_definition=SimpleNamespace(name="toy", capabilities=object()),
-        config=SimpleNamespace(num_parallel_envs=8),
+        config=SimpleNamespace(num_parallel_envs=8, _loaded_source_hashes={}),
         config_path=None,
     )
     monkeypatch.setattr(provenance, "collect_runtime_callables", lambda runtime: {})
@@ -396,6 +401,12 @@ def test_policy_bytes_are_part_of_evaluation_identity(tmp_path, monkeypatch) -> 
     )
 
     policy.write_bytes(b"fixture-policy-v2")
+    with pytest.raises(ValueError, match="recorded training artifact"):
+        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+    (run_directory / "selection.json").write_text(json.dumps({
+        "run_identity": "local-run",
+        "policy": "policy", "policy_sha256": hashlib.sha256(b"fixture-policy-v2").hexdigest(),
+    }))
     evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
     second_id = bundle.details["last_evaluation"]["evaluation_id"]
 
