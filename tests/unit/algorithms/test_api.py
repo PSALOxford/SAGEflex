@@ -69,7 +69,7 @@ EXAMPLE_ALGORITHM = AlgorithmDefinition(
     build_learner=_build_example_learner,
     load_policy=_load_example_policy,
     decode_policy_config=_decode_example_policy_config,
-    constraint_mode="soft",
+    primal_dual=False,
     metrics_to_track=MetricsToTrack(required=("cost",)),
 )
 

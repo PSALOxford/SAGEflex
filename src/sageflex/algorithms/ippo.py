@@ -544,7 +544,7 @@ class IPPOLearner:
             *(f"vio_{name}" for name in self.all_constraint_names),
             *(
                 (f"lam_{name}" for name in self.all_constraint_names)
-                if self.constraint_schedule.mode == "hard"
+                if self.constraint_schedule.primal_dual
                 else ()
             ),
         )
@@ -1410,7 +1410,7 @@ class IPPOLearner:
             )
         ).astype(jnp.float32)
         metric_parts = [base_metrics, mean_violations]
-        if self.constraint_schedule.mode == "hard":
+        if self.constraint_schedule.primal_dual:
             metric_parts.append(learner_state.constraint_multipliers)
         return next_state, TrainingMetrics(metric_values=jnp.concatenate(metric_parts))
 
@@ -1855,7 +1855,7 @@ IPPO = AlgorithmDefinition(
     build_learner=_build_learner,
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
-    constraint_mode="soft",
+    primal_dual=False,
     requires_complete_episodes=False,
     metrics_to_track=IPPO_METRICS_TO_TRACK,
 )
@@ -1867,7 +1867,7 @@ PRDL_IPPO = AlgorithmDefinition(
     build_learner=_build_learner,
     load_policy=_load_primal_dual_policy,
     decode_policy_config=_decode_policy_config,
-    constraint_mode="hard",
+    primal_dual=True,
     requires_complete_episodes=False,
     metrics_to_track=IPPO_METRICS_TO_TRACK,
 )

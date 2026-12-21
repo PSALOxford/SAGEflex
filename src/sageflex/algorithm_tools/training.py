@@ -461,7 +461,7 @@ def start_training_run(
         ) and not validation.validation_records_for_step(
             validation_records,
             run.completed_updates,
-            config.constraint_mode,
+            config.selection_criterion,
             config.validation_seeds,
         )
     else:
@@ -620,9 +620,9 @@ def _finalize_training(run: TrainingRun) -> float:
         write_json_document(
             bundle.path / "selection.json",
             {
-                "schema_version": "1.0.0",
+                "schema_version": "1.1.0",
                 "strategy": "final",
-                "constraint_mode": config.constraint_mode,
+                "selection_criterion": None,
                 "rule": "final_training_checkpoint",
                 "split": "train",
                 "metric": None,
@@ -678,7 +678,7 @@ def _finalize_training(run: TrainingRun) -> float:
             else {
                 "split": "train",
                 "strategy": "final",
-                "constraint_mode": config.constraint_mode,
+                "selection_criterion": None,
                 "metric": None,
                 "score": None,
                 "step": run.completed_updates,
@@ -751,12 +751,14 @@ def _restore_training_progress(
         [last_training.metrics[name] for name in learner.metric_names],
         dtype=np.float32,
     )
-    best_validation = validation.select_best_validation(
-        saved_records,
-        config.constraint_mode,
-        config.feasibility_tolerance,
-        config.validation_seeds,
-    )
+    best_validation = None
+    if config.selection_strategy == "validation":
+        best_validation = validation.select_best_validation(
+            saved_records,
+            config.selection_criterion,
+            config.feasibility_tolerance,
+            config.validation_seeds,
+        )
     if best_validation is not None:
         validation.write_validation_selection(
             bundle,

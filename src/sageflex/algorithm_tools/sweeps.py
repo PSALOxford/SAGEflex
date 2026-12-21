@@ -24,7 +24,8 @@ from sageflex.project import owning_project, project_root, source_root
 from sageflex.algorithm_tools.configuration import (
     ProjectImports, config_source, load_config, snapshot_config,
 )
-from sageflex.algorithms.config import BaseTrainingConfig
+from sageflex.algorithms.config import BaseTrainingConfig, SelectionCriterion
+from sageflex.evaluation.validation import validation_rank
 from .artifacts import (
     RunBundle,
     _identity_config_document,
@@ -34,10 +35,9 @@ from .artifacts import (
     write_json_document,
 )
 
-SWEEP_FORMAT_VERSION = "1.0.0"
+SWEEP_FORMAT_VERSION = "1.1.0"
 Execution = Literal["sequential", "one-process-per-gpu"]
 Aggregation = Literal["mean", "median"]
-ConstraintMode = Literal["soft", "hard"]
 FinalFitData = Literal["train_only", "train_plus_validation"]
 TieBreak = Literal["candidate_id"]
 JsonValue: TypeAlias = None | bool | int | float | str
@@ -137,15 +137,9 @@ class SweepSpec:
     compilation_signature: str | None = None
     final_fit_data: FinalFitData = "train_only"
     tie_break: TieBreak = "candidate_id"
-    constraint_mode: ConstraintMode | None = None
-    feasibility_tolerance: float | None = None
     num_parallel_seeds: int = 1
 
     def __post_init__(self) -> None:
-        if self.constraint_mode == "hard":
-            object.__setattr__(
-                self, "feasibility_tolerance", float(self.feasibility_tolerance)
-            )
         ordered_parameters = {
             path: self.parameters[path] for path in sorted(self.parameters)
         }
@@ -160,14 +154,22 @@ class SweepSpec:
         )
 
     @property
+    def selection_criterion(self) -> SelectionCriterion | None:
+        return self.base_config.selection_criterion if self.base_config is not None else None
+
+    @property
+    def feasibility_tolerance(self) -> float | None:
+        return self.base_config.feasibility_tolerance if self.base_config is not None else None
+
+    @property
     def validation_objective(self) -> str:
-        if self.constraint_mode == "soft":
+        if self.selection_criterion == "reward":
             return "validation/episode_return_mean"
         return "validation/economic_cost_mean"
 
     @property
     def direction(self) -> Literal["minimize", "maximize"]:
-        return "maximize" if self.constraint_mode == "soft" else "minimize"
+        return "maximize" if self.selection_criterion == "reward" else "minimize"
 
     def to_document(self) -> dict[str, Any]:
         return {
@@ -178,7 +180,7 @@ class SweepSpec:
             },
             "train_seeds": list(self.train_seeds),
             "num_parallel_seeds": self.num_parallel_seeds,
-            "constraint_mode": self.constraint_mode,
+            "selection_criterion": self.selection_criterion,
             "feasibility_tolerance": self.feasibility_tolerance,
             "validation_objective": self.validation_objective,
             "seed_aggregation": self.seed_aggregation,
@@ -219,15 +221,15 @@ class SweepSelection:
         Recorded sweep and selected candidate identifiers.
     overrides : mapping of str to JSON scalar
         Hyperparameters applied to the base configuration.
-    constraint_mode : {'soft', 'hard'}
-        Selection convention derived from the base algorithm.
+    selection_criterion : {'reward', 'constraint'}
+        Validation ranking from the base configuration.
     aggregate_validation_value : float
-        Across-training-seed validation return for soft mode or cost for hard
-        mode, using the sweep's mean/median rule.
+        Validation return or economic cost aggregated across training seeds
+        using the sweep's mean or median rule.
     aggregate_normalized_constraint_violation : float
         Candidate's recorded normalized violation used in selection.
     feasible : bool or None
-        Hard-mode feasibility under the declared tolerance; ``None`` in soft mode.
+        Feasibility across training seeds, or ``None`` for reward selection.
     final_run_directory : str or None
         First completed final-fit run directory when final fitting was requested.
         Full per-seed results remain in the sweep files.
@@ -236,7 +238,7 @@ class SweepSelection:
     sweep_id: str
     candidate_id: str
     overrides: Mapping[str, JsonValue]
-    constraint_mode: ConstraintMode
+    selection_criterion: SelectionCriterion
     aggregate_validation_value: float
     aggregate_normalized_constraint_violation: float
     feasible: bool | None
@@ -365,12 +367,12 @@ def _candidate_summaries(
                 "aggregate_validation_value": float(aggregate(values)),
                 "aggregate_normalized_constraint_violation": (
                     float(max(violations))
-                    if spec.constraint_mode == "hard"
+                    if spec.selection_criterion == "constraint"
                     else float(aggregate(violations))
                 ),
                 "feasible": (
                     all(record["feasible"] for record in records)
-                    if spec.constraint_mode == "hard"
+                    if spec.selection_criterion == "constraint"
                     else None
                 ),
                 "compilation_signatures": signatures,
@@ -387,27 +389,14 @@ def _select_summary(
     summaries: Sequence[dict[str, Any]],
     spec: SweepSpec,
 ) -> dict[str, Any]:
-    if spec.constraint_mode == "soft":
-        key = lambda summary: (
-            -summary["aggregate_validation_value"],
-            summary["candidate_id"],
+    def key(summary):
+        rank = validation_rank(
+            spec.selection_criterion,
+            summary["aggregate_validation_value"],
+            summary["aggregate_normalized_constraint_violation"],
+            summary["feasible"],
         )
-    else:
-
-        def key(summary):
-            if summary["feasible"]:
-                return (
-                    0,
-                    summary["aggregate_validation_value"],
-                    summary["aggregate_normalized_constraint_violation"],
-                    summary["candidate_id"],
-                )
-            return (
-                1,
-                summary["aggregate_normalized_constraint_violation"],
-                summary["aggregate_validation_value"],
-                summary["candidate_id"],
-            )
+        return (*rank, summary["candidate_id"])
 
     return min(summaries, key=key)
 
@@ -417,7 +406,7 @@ def _selection_from_document(document: Mapping[str, Any]) -> SweepSelection:
         sweep_id=document["sweep_id"],
         candidate_id=document["candidate_id"],
         overrides=document["overrides"],
-        constraint_mode=document["constraint_mode"],
+        selection_criterion=document["selection_criterion"],
         aggregate_validation_value=float(document["aggregate_validation_value"]),
         aggregate_normalized_constraint_violation=float(
             document["aggregate_normalized_constraint_violation"]
@@ -428,7 +417,7 @@ def _selection_from_document(document: Mapping[str, Any]) -> SweepSelection:
 
 
 def load_sweep_spec(path: str | Path | SweepSpec) -> SweepSpec:
-    """Load a sweep and derive its selection protocol from the base algorithm."""
+    """Load a sweep and its base validation configuration."""
     if isinstance(path, SweepSpec):
         base_directory = Path.cwd()
         sweep = path
@@ -436,11 +425,6 @@ def load_sweep_spec(path: str | Path | SweepSpec) -> SweepSpec:
         source = Path(path).resolve()
         base_directory = source.parent
         sweep = ProjectImports(source_root(source)).load_config(source).sweep
-    if sweep.constraint_mode is not None or sweep.feasibility_tolerance is not None:
-        raise ValueError(
-            "SweepSpec constraint_mode and feasibility_tolerance are derived "
-            "from its base config; remove them from the sweep specification."
-        )
     if sweep.base_config is not None:
         base_config = snapshot_config(sweep.base_config)
     else:
@@ -452,8 +436,6 @@ def load_sweep_spec(path: str | Path | SweepSpec) -> SweepSpec:
         sweep,
         base_config=base_config,
         base_config_path=base_config.config_source_path,
-        constraint_mode=base_config.constraint_mode,
-        feasibility_tolerance=base_config.feasibility_tolerance,
     )
 
 
@@ -474,8 +456,15 @@ def run_sweep(
     output_directory: str | Path, spec: SweepSpec, *, final_evaluation: bool = True
 ) -> SweepSelection:
     """Train candidates, select on validation, then optionally fit and test."""
-    if spec.base_config is None:
-        spec = replace(spec, base_config=load_config(spec.base_config_path))
+    if spec.selection_criterion is None:
+        spec = load_sweep_spec(spec)
+    if spec.base_config.selection_strategy != "validation":
+        raise ValueError("Sweeps require selection_strategy='validation' in the base config.")
+    for path in spec.parameters:
+        if _normalise_override_path(path)[0] in {
+            "selection_strategy", "selection_criterion", "feasibility_tolerance",
+        }:
+            raise ValueError("All sweep candidates must use the same validation ranking.")
     project = owning_project(project_root(spec.base_config_path))
     output = ((project or Path.cwd()) / output_directory).resolve()
     if owning_project(output) != project:
@@ -511,7 +500,7 @@ def run_sweep(
         **selected,
         "format_version": SWEEP_FORMAT_VERSION,
         "locked": True,
-        "constraint_mode": spec.constraint_mode,
+        "selection_criterion": spec.selection_criterion,
         "feasibility_tolerance": spec.feasibility_tolerance,
         "direction": spec.direction,
         "tie_break": spec.tie_break,
@@ -596,7 +585,7 @@ def _train_candidates(output, spec, candidates, sweep_id):
                 "seed": seed,
                 "device": device,
                 "overrides": candidate.overrides,
-                "constraint_mode": spec.constraint_mode,
+                "selection_criterion": spec.selection_criterion,
                 "feasibility_tolerance": spec.feasibility_tolerance,
                 "status": "completed",
                 "validation_objective": spec.validation_objective,
@@ -857,6 +846,8 @@ def _compilation_signature(run_directory: Path) -> str:
         "tracking_entity",
         "tracking_project",
         "validation_interval_chunks",
+        "selection_criterion",
+        "feasibility_tolerance",
     }
     return fingerprint_json(
         {

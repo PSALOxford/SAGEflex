@@ -142,12 +142,13 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
         json.dumps(
             {
                 "split": "validation",
-                "constraint_mode": "hard",
+                "selection_criterion": "constraint",
                 "step": 10,
                 "score": 5.5,
                 "economic_cost_mean": 5.5,
                 "normalized_constraint_violation": 0.2,
                 "feasibility_tolerance": 0.01,
+                "policy_sha256": hashlib.sha256(b"selected policy").hexdigest(),
                 "policy": "policies/validation_00000010.msgpack",
             }
         ),
@@ -163,6 +164,7 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
         ).hexdigest(),
     }
     evaluation_id = fingerprint_json(protocol)
+    policy_path.unlink()  # The recorded metrics remain plottable without policy weights.
     append_metric(
         metrics_path,
         _record(

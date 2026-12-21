@@ -100,7 +100,7 @@ def evaluate_run(run, output, days=(8, 17, 25)):
                 evaluation_seeds=(config.evaluation_seed,),
                 initial_state_arrays=initial,
                 deterministic=True,
-                constraint_mode=config.constraint_mode,
+                primal_dual=config.primal_dual,
                 constraint_penalties=config.constraint_penalties,
             )
             scores[name] = asdict(evaluated.aggregate)

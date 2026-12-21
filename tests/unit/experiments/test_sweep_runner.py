@@ -196,7 +196,7 @@ def _write_validation_selection_fixture(
         json.dumps(
             {
                 "strategy": strategy,
-                "constraint_mode": "soft",
+                "selection_criterion": "reward",
                 "split": "validation",
                 "rule": "maximize_episode_return",
                 "metric": "episode_return_mean",
@@ -334,8 +334,6 @@ def test_official_two_seed_sweep_normalizes_only_the_training_seed(
         base_config_path=str(base_config),
         parameters=parameters,
         train_seeds=(3, 7),
-        constraint_mode="soft",
-        feasibility_tolerance=None,
         seed_aggregation="mean",
         candidate_count=1,
         sampler_seed=0,
@@ -451,8 +449,6 @@ def _preflight_spec(config: Path) -> SweepSpec:
         base_config_path=str(config),
         parameters={"learning_rate": Grid((0.001,))},
         train_seeds=(3,),
-        constraint_mode="soft",
-        feasibility_tolerance=None,
         seed_aggregation="mean",
         candidate_count=1,
         sampler_seed=0,
@@ -761,7 +757,6 @@ def test_final_adapter_opens_test_only_after_locked_selection(
         sampler_seed=0,
         execution="sequential",
         final_fit_data=final_fit_data,
-        constraint_mode="soft",
     )
     result = sweep_runner._fit_and_evaluate(
         sweep,

@@ -36,7 +36,7 @@ class _EvaluationCostSeries:
 
 
 def _evaluation_cost_series(
-    records: Sequence[MetricRecord], selected_step: int
+    records: Sequence[MetricRecord], selected_step: int, *, include_returns: bool = True
 ) -> _EvaluationCostSeries:
     validation_records = tuple(
         record
@@ -81,32 +81,10 @@ def _evaluation_cost_series(
         ],
         dtype=np.float64,
     )
-    validation_return_presence = tuple(
-        "episode_return_mean" in record.metrics for record in validation_records
-    )
-    if any(validation_return_presence) and not all(validation_return_presence):
-        raise ValueError(
-            "Validation metrics inconsistently record episode_return_mean."
-        )
-    if all(validation_return_presence):
-        validation_returns = np.asarray(
-            [
-                np.mean(
-                    [
-                        record.metrics["episode_return_mean"]
-                        for record in records_by_step[step]
-                    ]
-                )
-                for step in ordered_steps
-            ],
-            dtype=np.float64,
-        )
-    else:
-        validation_returns = np.full(
-            validation_steps.shape,
-            np.nan,
-            dtype=np.float64,
-        )
+    validation_returns = np.asarray([
+        np.mean([r.metrics["episode_return_mean"] for r in records_by_step[step]])
+        for step in ordered_steps
+    ]) if include_returns else np.full(len(ordered_steps), np.nan)
     validation_worst_violations = np.asarray(
         [
             np.max(
@@ -123,18 +101,10 @@ def _evaluation_cost_series(
         [record.metrics["economic_cost_mean"] for record in test_records],
         dtype=np.float32,
     )
-    test_return_presence = tuple(
-        "episode_return_mean" in record.metrics for record in test_records
-    )
-    if any(test_return_presence) and not all(test_return_presence):
-        raise ValueError("Test metrics inconsistently record episode_return_mean.")
-    if all(test_return_presence):
-        test_returns = np.asarray(
-            [record.metrics["episode_return_mean"] for record in test_records],
-            dtype=np.float32,
-        )
-    else:
-        test_returns = np.full(test_costs.shape, np.nan, dtype=np.float32)
+    test_returns = np.asarray(
+        [record.metrics["episode_return_mean"] for record in test_records],
+        dtype=np.float32,
+    ) if include_returns else np.full_like(test_costs, np.nan)
     test_violations = np.asarray(
         [
             record.metrics["normalized_constraint_violation_mean"]
@@ -215,17 +185,8 @@ def plot_run_costs(
         [record.metrics["cost"] for record in train_records], dtype=np.float32
     )
     selection = json.loads((run_path / "selection.json").read_text(encoding="utf-8"))
-    if (
-        selection.get("split") != "validation"
-        or type(selection.get("step")) is not int
-        or type(selection.get("economic_cost_mean")) not in {int, float}
-        or not isinstance(selection.get("policy"), str)
-        or not selection["policy"]
-    ):
-        raise ValueError(
-            "Cost plot requires a validation-selected policy with recorded "
-            "economic_cost_mean."
-        )
+    if selection["split"] != "validation":
+        raise ValueError("Cost plots require a validation-selected policy.")
     selected_step = selection["step"]
     latest_report = read_latest_evaluation(run_path)
     # Do not average different protocols/backends or count a repeated seed twice.
@@ -235,58 +196,36 @@ def plot_run_costs(
         if record.split != "test"
         or record.evaluation_id == latest_report["evaluation_id"]
     )
-    evaluation = _evaluation_cost_series(records, selected_step)
+    criterion = selection.get("selection_criterion")
+    if criterion is None:
+        # Published runs recorded the algorithm mode before ranking was configurable.
+        criterion = {"soft": "reward", "hard": "constraint"}[selection["constraint_mode"]]
+    evaluation = _evaluation_cost_series(
+        records, selected_step, include_returns=criterion == "reward"
+    )
     if not np.isclose(selection["economic_cost_mean"], evaluation.selected_cost):
         raise ValueError(
             "selection.json economic_cost_mean does not match the selected metrics."
         )
-    constraint_mode = selection.get("constraint_mode")
-    if constraint_mode == "soft":
-        if (
-            selection.get("metric") != "episode_return_mean"
-            or type(selection.get("score")) not in {int, float}
-            or not np.isclose(selection["score"], evaluation.selected_return)
-        ):
-            raise ValueError(
-                "Soft selection score does not match the selected validation return."
-            )
-    elif constraint_mode == "hard":
+    if criterion == "reward":
+        if not np.isclose(selection["score"], evaluation.selected_return):
+            raise ValueError("Reward selection score does not match the selected validation return.")
+    elif criterion == "constraint":
         if not np.isclose(
-            selection.get("normalized_constraint_violation", np.nan),
+            selection["normalized_constraint_violation"],
             evaluation.selected_worst_violation,
         ):
             raise ValueError(
-                "Hard selection evidence does not match the selected worst-seed "
+                "Constraint selection evidence does not match the selected worst-seed "
                 "constraint violation."
             )
     else:
-        raise ValueError("selection.json constraint_mode must be 'soft' or 'hard'.")
-    selected_policy = resolve_run_artifact(
-        run_path,
-        selection["policy"],
-        label="Selected policy",
-    )
-    selected_policy_sha256 = file_sha256(selected_policy)
-
+        raise ValueError("selection.json selection_criterion must be 'reward' or 'constraint'.")
     metadata = json.loads((run_path / "metadata.json").read_text(encoding="utf-8"))
-    environment_metadata = metadata.get("environment")
-    if not isinstance(environment_metadata, dict):
-        raise ValueError("metadata.json must contain environment metadata.")
-    agent_constraint_names = environment_metadata.get("agent_constraint_names")
-    global_constraint_names = environment_metadata.get("global_constraint_names")
-    if not isinstance(agent_constraint_names, list) or not all(
-        isinstance(name, str) and name for name in agent_constraint_names
-    ):
-        raise ValueError(
-            "metadata.json environment.agent_constraint_names must be strings."
-        )
-    if not isinstance(global_constraint_names, list) or not all(
-        isinstance(name, str) and name for name in global_constraint_names
-    ):
-        raise ValueError(
-            "metadata.json environment.global_constraint_names must be strings."
-        )
-    constraint_names = (*agent_constraint_names, *global_constraint_names)
+    environment = metadata["environment"]
+    constraint_names = (*environment["agent_constraint_names"], *environment["global_constraint_names"])
+    if latest_report.get("run_identity") != metadata.get("identity"):
+        raise ValueError("The evaluation report belongs to a different run.")
     selected_validation = tuple(
         record
         for record in records
@@ -300,6 +239,16 @@ def plot_run_costs(
         if record.kind == "evaluation" and record.split == "test"
     )
     protocol = latest_report["protocol"]
+    if "evaluation_seeds" in protocol and sorted(protocol["evaluation_seeds"]) != sorted(
+        record.seed for record in test_records
+    ):
+        raise ValueError("Test metrics do not match the reported evaluation seeds.")
+    selected_policy_sha256 = selection.get("policy_sha256")
+    if selected_policy_sha256 is None:
+        # Earlier selections did not record the policy hash.
+        selected_policy_sha256 = file_sha256(
+            resolve_run_artifact(run_path, selection["policy"], label="Selected policy")
+        )
     if (
         protocol.get("selected_policy") != selection["policy"]
         or protocol.get("selected_policy_sha256") != selected_policy_sha256
@@ -361,7 +310,7 @@ def plot_run_costs(
     )
     training_axis.legend()
 
-    if constraint_mode == "soft":
+    if criterion == "reward":
         validation_selection_values = evaluation.validation_returns
         selected_value = evaluation.selected_return
         test_selection_values = evaluation.test_returns
@@ -371,10 +320,10 @@ def plot_run_costs(
         validation_selection_values = evaluation.validation_worst_violations
         selected_value = evaluation.selected_worst_violation
         test_selection_values = evaluation.test_violations
-        selection_title = "Validation feasibility — minimize worst-seed violation"
+        selection_title = "Validation feasibility — worst-seed violation"
         selection_ylabel = "normalized constraint violation"
         tolerance = selection.get("feasibility_tolerance")
-        if type(tolerance) in {int, float}:
+        if tolerance is not None:
             selection_axis.axhline(
                 tolerance,
                 color="tab:red",

@@ -12,7 +12,9 @@ import pytest
 from sageflex.algorithm_tools.configuration import (
     _load_config_source,
     _build_config,
+    config_source,
     load_config,
+    snapshot_config,
 )
 from sageflex.algorithms.ippo import (
     IPPO,
@@ -20,6 +22,7 @@ from sageflex.algorithms.ippo import (
     PrimalDualTrainingConfig,
     TrainingConfig as IPPOTrainingConfig,
 )
+from sageflex.algorithms.primal_dual import resolve_constraint_schedule, reward_penalties
 from sageflex.envs import HEMS
 from sageflex.algorithm_tools.provenance import resolved_config_document
 
@@ -74,15 +77,57 @@ def _valid_raw_config(algorithm=IPPO) -> dict:
     return config
 
 
-def test_constraint_mode_is_derived_from_algorithm():
-    assert _build_config(_valid_raw_config()).constraint_mode == "soft"
-    assert _build_config(_valid_raw_config(PRDL_IPPO)).constraint_mode == "hard"
+def test_selection_defaults_and_primal_dual_validation():
+    standard = _build_config(_valid_raw_config())
+    assert not standard.primal_dual
+    assert standard.selection_criterion == "reward"
+
+    raw = _valid_raw_config(PRDL_IPPO)
+    raw.pop("selection_strategy")
+    tolerance = raw.pop("feasibility_tolerance")
+    config = _build_config(raw)
+    assert config.primal_dual
+    assert config.selection_strategy == "final"
+    assert config.selection_criterion == "constraint"
+
+    config.selection_strategy = "validation"
+    config.validation_fraction = 0.25
+    config.validation_seeds = (3, 7)
+    with pytest.raises(ValueError, match="feasibility_tolerance"):
+        snapshot_config(config)
+    config.feasibility_tolerance = tolerance
+    assert snapshot_config(config).selection_criterion == "constraint"
+    config.selection_criterion = "reward"
+    with pytest.raises(ValueError, match="selection_criterion"):
+        snapshot_config(config)
 
 
-def test_user_config_cannot_override_derived_constraint_mode():
+def test_constraint_selection_preserves_fixed_penalties_in_saved_config(tmp_path):
+    config = _build_config(_valid_raw_config())
+    config.selection_strategy = "validation"
+    config.validation_seeds = (3, 7)
+    config.validation_fraction = 0.25
+    config.constraint_penalties = {"voltage": 4.0}
+    reward = snapshot_config(config)
+    config.selection_criterion = "constraint"
+    config.feasibility_tolerance = 1e-3
+    selected = snapshot_config(config)
+    source = config_source(selected, resolved_config_document(selected))
+    restored = load_config(_write_config(tmp_path, source))
+
+    assert reward.selection_criterion == "reward"
+    assert restored.selection_criterion == "constraint"
+    assert restored.feasibility_tolerance == 1e-3
+    for settings in (reward, selected, restored):
+        schedule = resolve_constraint_schedule(settings, ("voltage",))
+        assert not schedule.primal_dual
+        assert reward_penalties(schedule, jnp.array([9.0])).tolist() == [4.0]
+
+
+def test_user_config_cannot_override_algorithm_constraint_handling():
     raw = _valid_raw_config()
-    raw["constraint_mode"] = "hard"
-    with pytest.raises(TypeError, match="constraint_mode"):
+    raw["primal_dual"] = True
+    with pytest.raises(TypeError, match="primal_dual"):
         _build_config(raw)
 
 
@@ -502,7 +547,7 @@ def test_load_config_selects_one_project_local_algorithm_entry(
                 build_learner=build,
                 load_policy=load_policy,
                 decode_policy_config=decode_policy_config,
-                constraint_mode="soft",
+                primal_dual=False,
             )
             """
         ),

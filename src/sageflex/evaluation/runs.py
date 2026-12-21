@@ -119,7 +119,7 @@ def run_evaluation(
             evaluation_seeds=seeds,
             mode=mode,
             deterministic=deterministic,
-            constraint_mode=config.constraint_mode,
+            primal_dual=config.primal_dual,
             constraint_penalties=config.constraint_penalties,
             batch_size=config.evaluation_batch_size,
             initial_state_arrays=(
@@ -263,9 +263,9 @@ def _evaluation_protocol(
 ) -> dict[str, Any]:
     """Describe the policy, evaluator settings, and exact episode population."""
     return {
-        "schema_version": "1.0.0",
+        "schema_version": "1.1.0",
         "mode": evaluation.mode,
-        "constraint_mode": evaluation.constraint_mode,
+        "primal_dual": evaluation.primal_dual,
         "deterministic": evaluation.deterministic,
         "information_set": evaluation.information_set,
         "requested_max_episodes": max_episodes,

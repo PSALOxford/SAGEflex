@@ -143,7 +143,7 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
             policy,
             scenarios,
             evaluation_seeds=(19,),
-            constraint_mode=config.constraint_mode,
+            primal_dual=config.primal_dual,
             constraint_penalties=config.constraint_penalties,
         )
         initial_episode = next(scenarios())
@@ -158,7 +158,7 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
         explicit_start = dict(
             evaluation_seeds=(19,),
             initial_state_arrays=initial_arrays,
-            constraint_mode=config.constraint_mode,
+            primal_dual=config.primal_dual,
             constraint_penalties=config.constraint_penalties,
         )
         unbatched = evaluate_policy(

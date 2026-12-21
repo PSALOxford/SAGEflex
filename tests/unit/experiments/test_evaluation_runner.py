@@ -85,7 +85,7 @@ def _result(
     )
     return SimpleNamespace(
         mode=mode,
-        constraint_mode="soft",
+        primal_dual=False,
         deterministic=deterministic,
         information_set="current_observation",
         evaluation_seeds=(3,),
@@ -139,7 +139,7 @@ def _prepare_evaluation_shell(
         evaluation_seed=0,
         evaluation_batch_size=16,
         training_episode_order_seed=1,
-        constraint_mode="soft",
+        primal_dual=False,
         constraint_penalties={},
     )
     algorithm = SimpleNamespace(
@@ -313,7 +313,7 @@ def test_metric_records_preserve_each_seed_operation_duration(
     )
     current_result[0] = SimpleNamespace(
         mode="independent",
-        constraint_mode="soft",
+        primal_dual=False,
         deterministic=True,
         information_set="current_observation",
         evaluation_seeds=(3, 7),

@@ -265,6 +265,7 @@ def snapshot_config(config: BaseTrainingConfig) -> BaseTrainingConfig:
             setattr(snapshot, name, index(count))
     snapshot.hours = float(config.hours)
     snapshot.dt = float(config.dt)
+    snapshot.resolve_selection()
     return snapshot
 
 

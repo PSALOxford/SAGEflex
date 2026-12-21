@@ -1127,6 +1127,6 @@ MADDPG = AlgorithmDefinition(
     build_learner=build_learner,
     load_policy=load_policy,
     decode_policy_config=decode_policy_config,
-    constraint_mode="soft",
+    primal_dual=False,
     metrics_to_track=METRICS_TO_TRACK,
 )

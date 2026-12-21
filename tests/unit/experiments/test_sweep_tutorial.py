@@ -84,7 +84,7 @@ def test_tutorial_sweep_changes_only_learning_rate(monkeypatch):
     assert tuple(spec.parameters) == ("algorithm.learning_rate",)
     assert spec.parameters["algorithm.learning_rate"] == Grid((3e-5, 3e-4, 3e-3))
     assert spec.validation_objective == "validation/episode_return_mean"
-    assert spec.constraint_mode == "soft"
+    assert spec.selection_criterion == "reward"
     assert spec.candidate_count == 3
     assert spec.train_seeds == (3, 7, 11)
     assert spec.final_fit_data == "train_only"
@@ -112,6 +112,14 @@ def test_notebook_sweep_derives_selection_from_edited_mappo_config(tmp_path, mon
     assert spec.base_config_path is None
     assert spec.validation_objective == "validation/episode_return_mean"
     assert spec.direction == "maximize"
+
+    base.selection_criterion = "constraint"
+    base.feasibility_tolerance = 1e-3
+    constrained = load_sweep_spec(grid)
+    assert constrained.validation_objective == "validation/economic_cost_mean"
+    assert constrained.direction == "minimize"
+    assert constrained.feasibility_tolerance == 1e-3
+    assert spec.selection_criterion == "reward"
 
 
 def test_nested_sweep_configs_are_not_ignored():

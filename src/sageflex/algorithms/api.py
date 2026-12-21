@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Protocol, TypeAlias, cast
+from typing import Any, Protocol, TypeAlias, cast
 
 import chex
 from flax import struct
@@ -226,7 +226,7 @@ class AlgorithmDefinition:
     build_learner: Callable[[Any, SAGEflexEnv], Learner]
     load_policy: Callable[[PolicyArtifact, EnvironmentMetadata], Policy]
     decode_policy_config: Callable[[str, Mapping[str, Any]], Any]
-    constraint_mode: Literal["soft", "hard"]
+    primal_dual: bool
     requires_complete_episodes: bool = True
     metrics_to_track: MetricsToTrack = MetricsToTrack()
 

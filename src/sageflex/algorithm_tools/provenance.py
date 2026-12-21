@@ -140,7 +140,7 @@ def resolved_config_document(config: Any) -> dict[str, Any]:
     document = to_json_value(config, path="config", compact=True)
     document["episode_length"] = config.episode_length
     document["algorithm"] = config.algorithm_name
-    document["constraint_mode"] = config.constraint_mode
+    document["primal_dual"] = config.primal_dual
     return document
 
 

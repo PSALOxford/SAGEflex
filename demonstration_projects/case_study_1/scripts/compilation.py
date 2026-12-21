@@ -366,7 +366,7 @@ def learn_from_rollout(
         )
     ).astype(jnp.float32)
     metric_parts = [base_metrics, mean_violations]
-    if learner.constraint_schedule.mode == "hard":
+    if learner.constraint_schedule.primal_dual:
         metric_parts.append(learner_state.constraint_multipliers)
     return next_state, TrainingMetrics(metric_values=jnp.concatenate(metric_parts))
 

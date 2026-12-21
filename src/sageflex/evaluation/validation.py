@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from sageflex.algorithms.api import Learner
+from sageflex.algorithms.config import SelectionCriterion
 
 from sageflex.algorithm_tools.artifacts import (
     MetricRecord,
@@ -30,9 +31,9 @@ from sageflex.algorithm_tools.tracking import ExperimentTracker
 
 @dataclass(frozen=True, slots=True)
 class ValidationSelection:
-    """Validation scores and constraint mode at one training update."""
+    """Validation scores and ranking criterion at one training update."""
 
-    constraint_mode: str
+    selection_criterion: SelectionCriterion
     step: int
     episode_return_mean: float | None
     economic_cost_mean: float
@@ -69,7 +70,7 @@ def evaluate_validation(
         evaluation_seeds=evaluation_seeds,
         mode="independent",
         deterministic=True,
-        constraint_mode=runtime.config.constraint_mode,
+        primal_dual=runtime.config.primal_dual,
         constraint_penalties=runtime.config.constraint_penalties,
         batch_size=runtime.config.evaluation_batch_size,
     )
@@ -85,7 +86,7 @@ def publish_validation(
     step: int,
     previous_best: ValidationSelection | None,
 ) -> ValidationSelection:
-    """Publish validation evidence and apply the configured constraint mode."""
+    """Publish validation evidence and rank the current policy."""
     config = runtime.config
     seed_rows = tuple(
         (seed_result, aggregate_metrics(seed_result.aggregate))
@@ -108,7 +109,7 @@ def publish_validation(
     )
     candidate = selection_from_records(
         records,
-        config.constraint_mode,
+        config.selection_criterion,
         config.feasibility_tolerance,
     )
     improved = previous_best is None or _selection_key(candidate) < _selection_key(
@@ -135,7 +136,7 @@ def publish_validation(
         )
 
     replace_evaluation_metrics(bundle.path / "metrics.jsonl", records)
-    if candidate.constraint_mode == "soft":
+    if candidate.selection_criterion == "reward":
         summary = {
             "episode_return_mean": candidate.episode_return_mean,
             "economic_cost_mean": candidate.economic_cost_mean,
@@ -156,7 +157,7 @@ def publish_validation(
     )
 
     status = "updated" if improved else "kept"
-    if candidate.constraint_mode == "soft":
+    if candidate.selection_criterion == "reward":
         rendered = (
             f"Validation | step={step} | seeds={len(seed_rows)} | "
             f"episode_return_mean={candidate.episode_return_mean:.4f} | "
@@ -180,7 +181,7 @@ def publish_validation(
 
 def select_best_validation(
     records: tuple[MetricRecord, ...],
-    constraint_mode: str,
+    selection_criterion: SelectionCriterion,
     feasibility_tolerance: float | None,
     validation_seeds: tuple[int, ...],
 ) -> ValidationSelection | None:
@@ -200,7 +201,7 @@ def select_best_validation(
         complete_records = validation_records_for_step(
             tuple(rows),
             step,
-            constraint_mode,
+            selection_criterion,
             validation_seeds,
         )
         if not complete_records:
@@ -208,7 +209,7 @@ def select_best_validation(
         candidates.append(
             selection_from_records(
                 complete_records,
-                constraint_mode,
+                selection_criterion,
                 feasibility_tolerance,
             )
         )
@@ -220,17 +221,15 @@ def select_best_validation(
 def validation_records_for_step(
     records: tuple[MetricRecord, ...],
     step: int,
-    constraint_mode: str,
+    selection_criterion: SelectionCriterion,
     validation_seeds: tuple[int, ...],
 ) -> tuple[MetricRecord, ...]:
     required_metrics = {
         "economic_cost_mean",
         "normalized_constraint_violation_mean",
     }
-    if constraint_mode == "soft":
+    if selection_criterion == "reward":
         required_metrics.add("episode_return_mean")
-    elif constraint_mode != "hard":
-        raise ValueError("constraint_mode must be exactly 'soft' or 'hard'.")
     by_seed: dict[int, MetricRecord] = {}
     for record in records:
         if (
@@ -250,7 +249,7 @@ def validation_records_for_step(
 
 def selection_from_records(
     records: tuple[MetricRecord, ...],
-    constraint_mode: str,
+    selection_criterion: SelectionCriterion,
     feasibility_tolerance: float | None,
 ) -> ValidationSelection:
     step = records[0].step
@@ -258,9 +257,9 @@ def selection_from_records(
     violations = [
         record.metrics["normalized_constraint_violation_mean"] for record in records
     ]
-    if constraint_mode == "soft":
+    if selection_criterion == "reward":
         return ValidationSelection(
-            constraint_mode="soft",
+            selection_criterion="reward",
             step=step,
             episode_return_mean=float(
                 np.mean([record.metrics["episode_return_mean"] for record in records])
@@ -271,10 +270,10 @@ def selection_from_records(
             feasible=None,
         )
     if feasibility_tolerance is None:
-        raise ValueError("Hard selection requires feasibility_tolerance.")
+        raise ValueError("Constraint selection requires feasibility_tolerance.")
     worst_violation = float(max(violations))
     return ValidationSelection(
-        constraint_mode="hard",
+        selection_criterion="constraint",
         step=step,
         episode_return_mean=None,
         economic_cost_mean=cost,
@@ -284,27 +283,33 @@ def selection_from_records(
     )
 
 
+def validation_rank(
+    criterion: SelectionCriterion,
+    score: float,
+    violation: float,
+    feasible: bool | None,
+) -> tuple[float, ...]:
+    """Lower ranks win. The caller breaks ties by step or sweep candidate ID."""
+    if criterion == "reward":
+        return (-score,)
+    if feasible:
+        return (0, score, violation)
+    return (1, violation, score)
+
+
 def _selection_key(selection: ValidationSelection) -> tuple[float, ...]:
-    if selection.constraint_mode == "soft":
-        if selection.episode_return_mean is None:
-            raise ValueError("Soft selection requires episode return.")
-        return (-selection.episode_return_mean, float(selection.step))
-    if selection.constraint_mode == "hard":
-        feasible_rank = 0.0 if selection.feasible else 1.0
-        if selection.feasible:
-            return (
-                feasible_rank,
-                selection.economic_cost_mean,
-                selection.normalized_constraint_violation,
-                float(selection.step),
-            )
-        return (
-            feasible_rank,
-            selection.normalized_constraint_violation,
-            selection.economic_cost_mean,
-            float(selection.step),
-        )
-    raise ValueError("constraint_mode must be exactly 'soft' or 'hard'.")
+    if selection.selection_criterion == "reward":
+        assert selection.episode_return_mean is not None
+        score = selection.episode_return_mean
+    else:
+        score = selection.economic_cost_mean
+    rank = validation_rank(
+        selection.selection_criterion,
+        score,
+        selection.normalized_constraint_violation,
+        selection.feasible,
+    )
+    return (*rank, selection.step)
 
 
 def write_validation_selection(
@@ -342,9 +347,9 @@ def validation_selection_document(
     policy: str | None,
 ) -> dict[str, Any]:
     document: dict[str, Any] = {
-        "schema_version": "1.0.0",
+        "schema_version": "1.1.0",
         "strategy": "validation",
-        "constraint_mode": selection.constraint_mode,
+        "selection_criterion": selection.selection_criterion,
         "split": "validation",
         "validation_seeds": list(validation_seeds),
         "economic_cost_mean": selection.economic_cost_mean,
@@ -353,7 +358,7 @@ def validation_selection_document(
     }
     if policy is not None:
         document["policy"] = policy
-    if selection.constraint_mode == "soft":
+    if selection.selection_criterion == "reward":
         document.update(
             {
                 "rule": "maximize_episode_return",

@@ -7,6 +7,8 @@ from collections.abc import Callable
 
 from sageflex.algorithms.api import AlgorithmDefinition
 
+SelectionCriterion = Literal["reward", "constraint"]
+
 
 @dataclass
 class BaseTrainingConfig:
@@ -99,12 +101,19 @@ class BaseTrainingConfig:
     validation_interval_chunks: int = 1
     """Runner chunks between held-out validation evaluations when configured."""
 
-    selection_strategy: str = "final"
+    selection_strategy: Literal["final", "validation"] = "final"
     """Explicit policy-selection strategy: ``"validation"`` or ``"final"``.
 
     ``"validation"`` evaluates
     update zero and later validation boundaries, while ``"final"`` deliberately
     publishes the last training policy without reserving validation data.
+    """
+
+    selection_criterion: SelectionCriterion | None = None
+    """Rank validation policies by reward or by feasibility and economic cost.
+
+    Defaults to reward for fixed penalties and constraint for primal-dual training.
+    Final selection does not rank policies.
     """
 
     validation_seeds: tuple[int, ...] = ()
@@ -114,7 +123,7 @@ class BaseTrainingConfig:
     """
 
     feasibility_tolerance: float | None = None
-    """Maximum validation violation accepted by hard-constrained RL."""
+    """Maximum seed-mean normalized violation for constraint-based validation."""
 
     log_each_update: bool = False
     """Allow per-update host metrics for interactive debugging only."""
@@ -139,7 +148,7 @@ class BaseTrainingConfig:
     """Optional environment-specific arguments; ``hours`` and ``dt`` are top-level."""
 
     constraint_penalties: dict = field(default_factory=dict)
-    """Fixed soft-constraint penalty coefficients keyed by constraint name."""
+    """Fixed penalty coefficients keyed by constraint name."""
 
     max_gradient_norm: float = 0.5
     """Maximum norm for gradient clipping."""
@@ -210,6 +219,24 @@ class BaseTrainingConfig:
     def __post_init__(self) -> None:
         self.hours = float(self.hours)
         self.dt = float(self.dt)
+        if self.algorithm is not None:
+            self.resolve_selection()
+
+    def resolve_selection(self) -> None:
+        """Apply the algorithm default and check the requested validation ranking."""
+        if self.selection_criterion is None:
+            self.selection_criterion = "constraint" if self.primal_dual else "reward"
+        if self.selection_strategy == "final":
+            return
+        if self.selection_strategy != "validation":
+            raise ValueError("selection_strategy must be 'final' or 'validation'.")
+        if self.selection_criterion == "constraint":
+            if self.feasibility_tolerance is None:
+                raise ValueError("Constraint selection requires feasibility_tolerance.")
+        elif self.selection_criterion != "reward":
+            raise ValueError("selection_criterion must be 'reward' or 'constraint'.")
+        elif self.primal_dual:
+            raise ValueError("Primal-dual validation requires selection_criterion='constraint'.")
 
     @property
     def episode_length(self) -> int:
@@ -224,11 +251,11 @@ class BaseTrainingConfig:
         return self.algorithm.name
 
     @property
-    def constraint_mode(self) -> str:
-        """Constraint protocol owned by the selected algorithm definition."""
+    def primal_dual(self) -> bool:
+        """Whether the algorithm updates multipliers instead of using fixed penalties."""
         if self.algorithm is None:
             raise ValueError("config.algorithm must be an AlgorithmDefinition.")
-        return self.algorithm.constraint_mode
+        return self.algorithm.primal_dual
 
     @property
     def num_agents(self) -> int:
