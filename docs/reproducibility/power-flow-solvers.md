@@ -72,6 +72,12 @@ gradient results.
    We retimed cuDSS on the same cases and both gpusim2grid backends for the
    selected transmission forward solves.
 
+Download the {download}`timing selection <../../demonstration_projects/case_study_2/results/anchor/59fb7be/timing-selection.csv>`,
+{download}`forward measurements <../../demonstration_projects/case_study_2/results/anchor/59fb7be/forward.csv>` and
+{download}`joint measurements <../../demonstration_projects/case_study_2/results/anchor/59fb7be/joint.csv>`.
+Times are in milliseconds per instance. To compare the sparse JAX solver,
+match `native_direct_gpu` in the forward file with `native_gpu` in the joint
+file. In the forward file, `native_gpu` identifies GMRES or dense Z.
 
 ## Direct solvers
 
@@ -111,7 +117,7 @@ diagnostics and compare sensitivities independently.
 The [CS2 accuracy command](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/case_study_2#check-complex-voltages-and-gradients)
 compares complex phasors, wrapped angles and magnitudes with independent
 references. The magnitude acceptance threshold is `2e-5` p.u.
-In [100 scenarios per network](../_static/paper/phasors.csv), the maximum
+In {download}`100 scenarios per network <../../demonstration_projects/case_study_2/results/anchor/59fb7be/phasors.csv>`, the maximum
 absolute complex voltage differences were 6.80 × 10⁻¹² p.u. against
 pandapower (case14, case118 and GBnetwork) and 5.89 × 10⁻⁹ p.u. against
 OpenDSS (IEEE13, IEEE123 and IEEE8500).
