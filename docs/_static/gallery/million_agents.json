@@ -1,7 +1,7 @@
 {
-  "description": "CS4 paper experiment on 16 December 2026. The November results remain in the measurement archive.",
+  "description": "Million-agent training and evaluation on Isambard-AI. The topology illustration is unchanged.",
+  "revision": "59fb7be5a1728ec65b082152fbbbc0d291f0f860",
   "training": {
-    "source_package_sha256": "bcbc09b22d03d5ecc7a2f8b71277ece90ae18a04ea86b0fc2bbee3690a2fe800",
     "algorithm": "GradMAP with primal-dual updates",
     "seed": 42,
     "feeders": 120,
@@ -9,94 +9,65 @@
     "electrical_nodes": 1024206,
     "buses": 584882,
     "agents": 1020000,
-    "policy_parameters": 165240000,
     "parameter_sharing": false,
     "gpu": "4 x NVIDIA GH200 120GB",
-    "cpu": "NVIDIA Grace",
-    "python": "3.12.16",
-    "jax": "0.11.1",
-    "jaxlib": "0.11.1",
-    "power_flow": "implicit_zbus",
-    "linear_solver": "native_lu",
     "global_parallel_environments": 16,
-    "episode_batch_size": 16,
     "fresh_updates": 400,
-    "proximal_updates_per_fresh_update": 80,
     "sampled_episodes": 6400,
-    "training_days": 365,
     "steps_per_episode": 96,
     "dt_hours": 0.25,
-    "recorded_training_workflow_seconds": 6482.356801416958,
     "training_plot_time": "Sum of update intervals. The total training time also includes runner overhead. Both exclude compilation and warm-up.",
     "training_plot_smoothing": "None; each fresh batch is shown.",
     "cost_difference": "GradMAP minus naive, with matching episode IDs and physical random keys.",
-    "policy_sha256": "f35f664d0938b60dae8a5da966977e24b2560ba6024c77dfacb0380feae028ff",
     "gpu_count": 4,
-    "plotted_update_seconds": 6383.436535435147,
-    "compilation_and_warmup_seconds": 176.4558486189926,
     "environment_steps": 614400,
-    "dataset_fingerprint": "78a6feb24f1dff45b5404b1d273a6f35be0887b082e73901ee5c0552f60c8b91",
-    "checkpoint_environment_step": true,
-    "allocator": "cuda_async",
-    "training_job_id": 9485590,
-    "source_fingerprint": "c592c6e072401f4a4cb4b97e758691d590ecec2c81d0d6b336d0e22f4cb966f2",
-    "runner_seconds": 98.9202659818111
+    "training_job_id": 9784678,
+    "linear_solver": "native_lu",
+    "recorded_training_workflow_seconds": 6566.48,
+    "plotted_update_seconds": 6462.166587318759,
+    "environment_steps_per_second": 93.56611152398241
   },
   "evaluation": {
-    "source_package_sha256": "bcbc09b22d03d5ecc7a2f8b71277ece90ae18a04ea86b0fc2bbee3690a2fe800",
     "gpu": "NVIDIA GH200",
-    "cpu": "NVIDIA Grace",
-    "linear_solver": "native_lu",
-    "held_out_days": 31,
     "reset": "Nominal independent reset for each day; deterministic actions.",
     "naive_controller": "Zero normalized commands with full device dynamics, not an optimized controller.",
-    "daily_cost_GBP": {
-      "gradmap": 774067.5249582106,
-      "naive": 886417.5490950308
-    },
-    "aggregate_normalized_violation": {
-      "gradmap": 0.0455722642626189,
-      "naive": 0.3671838237336957
-    },
-    "cost_reduction_percent": 12.674616409785832,
-    "aggregate_violation_reduction_percent": 87.58870589689411,
     "metric_definition": "Mean daily cost in GBP and mean daily sum of normalized constraint magnitudes over 31 independent days of 96 steps.",
     "scope": "One training seed. The 120 distribution networks share household profile assignments and weather. Device settings and placements are sampled independently per network. Some constraint violations remain.",
     "gpu_count": 1,
-    "evaluation_job_id": 9485591,
+    "evaluation_job_id": 9784679,
+    "linear_solver": "native_lu",
+    "held_out_days": 31,
     "network_failures": {
       "GradMAP": 0,
       "Naive": 0
-    }
+    },
+    "daily_cost_GBP": {
+      "gradmap": 775007.3051196682,
+      "naive": 886417.5490950308
+    },
+    "cost_reduction_percent": 12.568596378659747,
+    "aggregate_normalized_violation": {
+      "gradmap": 0.042821507353734536,
+      "naive": 0.3671838237336957
+    },
+    "aggregate_violation_reduction_percent": 88.33785570445191
   },
-  "sources": {
-    "training": "demonstration_projects/case_study_4/results/anchor/isambard-20261216/training.json",
-    "training_sha256": "ea821a3afb58fb89173f3f2e3e8bf10101a342d955a5667c2529d43051b51366",
-    "training_curves": "demonstration_projects/case_study_4/results/anchor/isambard-20261216/training.npz",
-    "training_curves_sha256": "8b381bc5798a6fdf916b29626a1d52b1993f666ceb3d692f6c0771efa43860c6",
-    "metrics": "demonstration_projects/case_study_4/results/anchor/isambard-20261216/evaluation/paper_metrics.json",
-    "metrics_sha256": "e1db2eab9ac7a902b3d68bf0b8a70aa704e0c8891b15ec906875b1667251a012",
-    "plot_data": "demonstration_projects/case_study_4/results/anchor/isambard-20261216/evaluation/paper_data.npz",
-    "plot_data_sha256": "185609962f1123e4c2d627948d6e6ce542f5ba02c178f7738786c624ab398f0d",
-    "sampled_fleet": "demonstration_projects/case_study_4/results/anchor/training/fleet-sampling.npz",
-    "sampled_fleet_sha256": "69f66d5fbee23ca5d078ee61e829f11655fd4ef7d6f50790668158534aaf8a7b",
-    "configuration": "demonstration_projects/case_study_4/conf/config_isambard_gh200x4.py",
-    "configuration_sha256": "b00196eb93eb559e22c6464aeadafc4158e533582abb0fecdaa949c9aeff803b",
-    "plot_entry": "demonstration_projects/case_study_4/scripts/run.py",
-    "plot_entry_sha256": "698faa085553e0c4179909f0d2fc701f5ea7e6c59e0051e2d454610dfd6fab92"
+  "run_file_sha256": {
+    "training.npz": "dc48ee6b9d829bbdf1f5f0b9479d5f300de0d7a5e3a0264c91b9af7eb75bebd8",
+    "fleet-sampling.npz": "69f66d5fbee23ca5d078ee61e829f11655fd4ef7d6f50790668158534aaf8a7b",
+    "evaluation/paper_metrics.json": "d656532e665b4444649b50c3d962f6f6608aa5650009f8a5641517f612c44d87",
+    "evaluation/paper_data.npz": "9be959976dc189b1fb625b4dcfe9050f2962f62fb2560be7fbd343f8128dd71d"
   },
   "exports": {
+    "million_agents_training.png": {
+      "sha256": "5393d6beffc0cf2722d113b236117833f12ccd926037e5ae2699e15db631ecdd",
+      "width": 1170,
+      "height": 980
+    },
     "million_agents_topology.png": {
       "sha256": "4862096c9fee34c838f5912ca9ca244cabcfae98222adbf9165549af253e3977",
       "width": 1681,
       "height": 2200
-    },
-    "million_agents_training.png": {
-      "sha256": "42b75f12e1df47cb67d881c074071596d1bcca2bad1631855451491e4019af21",
-      "width": 1170,
-      "height": 980,
-      "source": "Manuscript figure cs4-arc/arc_gradmap_training.png from the 16 December measurements."
     }
-  },
-  "checksum_scope": "SHA-256 of repository files with LF line endings for text."
+  }
 }

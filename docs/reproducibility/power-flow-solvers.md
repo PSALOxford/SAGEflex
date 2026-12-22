@@ -1,8 +1,8 @@
 # Power-flow solver performance
 
-In the paper’s batched forward tests, **native JAX outperformed cuDSS
-on average** for both distribution and transmission networks. Some
-individual cases were faster with cuDSS.
+At batch size 100, native JAX was faster than cuDSS on every matched
+network on an NVIDIA RTX PRO 5000 Blackwell. At batch size 1, the
+fastest solver depended on the network.
 
 ## Batched forward solves
 
@@ -26,24 +26,52 @@ does not predict timings on other JAX backends or the cost of an
 implicit gradient. The [experiment code](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/case_study_2)
 measures forward solves, gradients and gradient accuracy separately.
 
-The [archived forward measurements](https://github.com/PSALOxford/SAGEflex/blob/main/demonstration_projects/case_study_2/results/anchor/ec4c6cd/comparison.json)
-give the following ratios for the RTX PRO 5000 Blackwell. The CPU column
-uses one worker at batch 1 and 100 persistent workers at batch 100. It
-covers the largest network in each family. The cuDSS column uses the
-geometric mean over all matched, fully converged networks.
+The CPU speedup compares the largest network in each family with one
+CPU worker at batch 1 and 100 persistent workers at batch 100. The
+cuDSS speedup is the geometric mean across all fully converged pairs.
+A win means that native JAX took less time than cuDSS.
 
-| Network family | Batch | CPU time / native time | cuDSS time / native time | Matched networks |
+| Network family | Batch | Speedup over CPU | Speedup over cuDSS | Wins vs cuDSS |
 | --- | ---: | ---: | ---: | ---: |
-| Transmission | 1 | 117.23 | 1.16 | 26 |
-| Transmission | 100 | 13.36 | 1.65 | 24 |
-| Distribution | 1 | 152.21 | 1.35 | 48 |
-| Distribution | 100 | 8.30 | 1.28 | 48 |
+| Transmission | 1 | 115.97× | 1.13× | 22/26 |
+| Transmission | 100 | 13.57× | 1.55× | 24/24 |
+| Distribution | 1 | 141.84× | 1.33× | 47/48 |
+| Distribution | 100 | 9.76× | 1.26× | 48/48 |
 
-On the 70,000-bus transmission network and the 853,503-node distribution
-network, respectively, the [joint solve](https://github.com/PSALOxford/SAGEflex/blob/main/demonstration_projects/case_study_2/results/anchor/ec4c6cd/gradient-comparison.json)
-adds 15.4% and 48.9% to forward time at batch 100. Joint time includes
-both the forward solve and the reverse pass. These percentages refer to
-the two largest cases.
+Against gpusim2grid with its default cuDSS backend, the geometric mean
+speedups on transmission networks were 0.95× at batch 1 (11/26 wins)
+and 1.66× at batch 100 (20/24 wins). The fixed-iteration comparison
+gives gpusim2grid the required iteration count in advance.
+
+At batch 100, adding the reverse pass increased native JAX forward time
+by 15.6% on the 70,000-bus transmission network and 48.9% on the
+853,503-node distribution network. The largest normalised difference
+from the reference directional finite differences was 2.01 × 10⁻⁵.
+
+### Timing protocol and measurements
+
+For direct GPU solvers and gpusim2grid, each run used six warmups and
+30 synchronised calls in varying solver order. CPU solvers, dense Z and
+GMRES used one warmup and five timed calls. The GPU measurements exclude
+compilation and input transfers.
+
+We screened only fully converged batches. We excluded the joint solves
+for ACTIVSg25k and ACTIVSg70k from screening because the earlier benchmark
+used a different objective. Their current joint timings still enter the
+gradient results.
+
+1. If any comparable GPU median differed by more than 30% from the earlier
+   measurement on the same hardware, we repeated both phases twice for
+   that network and batch. Only IEEE123 at batch 1 needed 90 calls.
+   Its initial cuDSS joint median fell from 3.535 to 2.392 ms (32.3%).
+2. We compared the resulting native JAX medians with the earlier measurements
+   separately for forward and joint solves. Differences above 5% in either
+   direction selected 32 forward and 47 joint timings out of 288. For each,
+   we alternated version order over five pairs of runs. The median of the
+   150 new calls for the current version replaced the screening median.
+   We retimed cuDSS on the same cases and both gpusim2grid backends for the
+   selected transmission forward solves.
+
 
 ## Direct solvers
 
@@ -82,7 +110,11 @@ diagnostics and compare sensitivities independently.
 
 The [CS2 accuracy command](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/case_study_2#check-complex-voltages-and-gradients)
 compares complex phasors, wrapped angles and magnitudes with independent
-references. The paper uses `2e-5` pu as its magnitude acceptance threshold. Actual errors depend on the case and inputs.
+references. The magnitude acceptance threshold is `2e-5` p.u.
+In [100 scenarios per network](../_static/paper/phasors.csv), the maximum
+absolute complex voltage differences were 6.80 × 10⁻¹² p.u. against
+pandapower (case14, case118 and GBnetwork) and 5.89 × 10⁻⁹ p.u. against
+OpenDSS (IEEE13, IEEE123 and IEEE8500).
 
 ## Indirect solvers: prototype limitations
 

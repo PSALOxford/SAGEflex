@@ -10,10 +10,9 @@ byte-level verification.
 
 ## Sparse AC power flow
 
-The native JAX solver was faster than the cuDSS backend on average in
-the paper’s batched forward tests, for both distribution and transmission
-networks. The faster choice for an individual network depends on its
-sparsity pattern and the batch size.
+At batch size 100, the native JAX solver was faster than cuDSS on all
+24 transmission and 48 distribution networks with fully converged results.
+At batch size 1, cuDSS was faster on five of the 74 matched networks.
 
 [Compare the solvers](power-flow-solvers.md) ·
 [Power flow and gradient timings on three GPUs](sparse-solver-timings.md) ·
@@ -25,10 +24,15 @@ Passing actions and observations through host memory at every step slows
 training. Compiling the rollout keeps these exchanges on the GPU.
 SAGEflex also compiles the loss and optimiser step with the rollout.
 
-The EPyMARL comparison reports environment steps per second during IPPO
-training. EPyMARL counts partial rollouts and includes worker startup.
-SAGEflex counts completed steps after GPU warmup. These timings do not
-isolate the power flow solver.
+With ten parallel environments, compiling the full trainer increased
+throughput over the host bridge by 14.38× in HEMS, 1.61× in DistNetEnv
+and 1.35× in TransDistNetEnv.
+
+With 3,000 agents and 100 parallel environments, SAGEflex processed
+817.5×, 788.1× and 625.9× as many steps per second as EPyMARL on case14,
+case118 and GBnetwork, respectively. The 100 CPU workers did not finish
+a full rollout in 300 seconds. Their rates include startup and partial
+rollouts. The GPU rates count completed steps after warmup.
 
 [Compilation and worker experiments](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/case_study_1) ·
 [JAX execution](../concepts/jax-execution.md)
@@ -37,7 +41,10 @@ isolate the power flow solver.
 
 In all three environments, GradMAP reduced validation cost and
 constraint violations in fewer environment steps than IPPO, MAPPO
-and QMIX. This compares samples, not seconds.
+and QMIX. On held-out days, GradMAP reduced cost relative to IPPO by
+22.58% in HEMS, 22.74% in DistNetEnv and 27.49% in TransDistNetEnv.
+Each figure averages the paired percentage reductions over three seeds.
+
 Check the [battery dispatch](../concepts/representative-environments.md#battery-dispatch)
 to see which physical limits changed the actions.
 
@@ -52,16 +59,16 @@ upstream bus. The rings in the [network drawing](../_static/gallery/million_agen
 show their layout. Each network has its own device ratings and placements.
 All 120 reuse the first network's household profile assignments and weather.
 
-The [16 December training record](https://github.com/PSALOxford/SAGEflex/blob/main/demonstration_projects/case_study_4/results/anchor/isambard-20261216/training.json)
-reports 400 updates and 614,400 environment steps in **1.80 hours**, including
-runner overhead. Compilation and warm-up took a separate 176.46 s. The curve
-ends at 1.77 hours because its clock sums update intervals alone.
+The [training and evaluation record](../_static/gallery/million_agents.json)
+covers 400 updates and 614,400 environment steps in **1.82 hours**
+(93.57 steps per second). This includes runner overhead and excludes
+setup, compilation and warmup. The training curve ends at 1.80 hours
+because it sums only the update intervals.
 
-Over [31 held-out days](https://github.com/PSALOxford/SAGEflex/blob/main/demonstration_projects/case_study_4/results/anchor/isambard-20261216/evaluation/paper_metrics.json),
-the final policy reduced mean daily cost by **12.67%** and aggregate normalised
-constraint violation by **87.59%** relative to a controller issuing zero commands.
-Both used native LU. Both completed all power flows. These results use one
-training seed.
+Across 31 held-out days, the final policy reduced mean daily cost by
+**12.57%** and aggregate normalised constraint violation by **88.34%**
+relative to a controller issuing zero commands. Both used native LU and
+completed all power flows. These results use one training seed.
 
 [Fleet experiment](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/case_study_4) ·
 [Training curves](../_static/gallery/million_agents_training.png)

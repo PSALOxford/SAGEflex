@@ -83,7 +83,8 @@ then set `USE_ANCHOR = False` and select the new run in the notebook.
 Keep generated configs and run directories inside their project. This lets
 SAGEflex preserve project imports with each checkpoint.
 
-The source checkout also preserves earlier records, figures and source
-archives in `results/anchor/`. The demo archives include only the
-records used to draw the current paper. The architecture diagrams live
-in the separate manuscript repository.
+The bundled anchors predate the manuscript rerun at revision `59fb7be`.
+For the updated figures, use the new run directories. The Benchmarks
+section of the SAGEflex documentation links to the measurements and
+explains which timings enter the comparisons. The architecture diagrams
+live in the separate manuscript repository.

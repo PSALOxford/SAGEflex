@@ -8,7 +8,7 @@ and omit `.venv/`. Run `uv sync --locked` to create a new environment.
 
 Edit the learning matrix and environment settings in `conf/config.py`.
 
-## Redraw the paper results
+## Redraw archived results
 
 Install Times New Roman on the plotting host. Start JupyterLab with
 

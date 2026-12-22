@@ -6,7 +6,7 @@ Run from this directory. Each project owns its configuration, lockfile,
 inputs, scripts and plotting code. When copying it, include `.sageflex/`
 and omit `.venv/`. Run `uv sync --locked` to create a new environment.
 
-## Redraw the paper results
+## Redraw archived results
 
 Install Times New Roman on the plotting host. Start JupyterLab with
 
@@ -82,12 +82,17 @@ episode/key records and state transfers but excluding later checkpoint
 and metric publication, construction and compilation. Missing paired observations
 remain gaps, not interpolated values. The held-out table uses all 31 test days;
 dispatch displays days 8, 17 and 25. Training and evaluation use native LU.
-The manuscript uses the [16 December training record](results/anchor/isambard-20261216/training.json)
+
+The manuscript rerun used jobs 9784678 and 9784679. Training took
+6,566.48 s including runner overhead. The curve sums 6,462.17 s of
+updates alone. Both exclude compilation and warmup. Compared with the
+naive controller, the final policy reduced mean daily cost by 12.57%
+and aggregate normalised constraint violation by 88.34%.
+
+The archived [16 December training record](results/anchor/isambard-20261216/training.json)
 and [held-out measurements](results/anchor/isambard-20261216/evaluation/paper_metrics.json)
-from jobs 9485590 and 9485591. The 6,482.36 s total includes 98.92 s of runner
-overhead. The training curve sums 6,383.44 s of updates. Both exclude 176.46 s
-of compilation and warm-up. The November runs in the source archive are earlier
-experiments with different timing and results.
+come from earlier jobs 9485590 and 9485591.
+
 Four single-GPU workers replay disjoint recorded update batches.
 The held-out evaluator uses one GPU. These workers
 change neither the physical networks nor the recorded episode/key pairing.

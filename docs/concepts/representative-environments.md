@@ -36,8 +36,8 @@ own connection and at other buses along the feeder.
 On the IEEE13 feeder, battery A connects upstream at bus 632. Batteries B
 and C connect at buses 675 and 680 on separate downstream branches. All
 three connect to phase A. With a voltage penalty, B and C increase their
-midday charging more than A. On the test day shown, the voltage range
-moves inside the operating limits.
+midday charging more than A. On the first test day, the voltage range
+narrows from 0.921–1.081 p.u. to 0.965–1.046 p.u.
 
 [Train GradMAP on a distribution feeder](../tutorials/2_08_training_distnet_gradmap.ipynb)
 
@@ -51,7 +51,8 @@ transmission voltages do not feed back into the feeder solves.
 In this example, three IEEE13 feeders connect to buses 7, 21 and 30 of
 case30. The congested line connects buses 21 and 22. Around noon,
 battery B shifts towards charging and C towards discharging. A barely
-changes. The peak current falls but still slightly exceeds the line rating.
+changes. On the first test day, peak line loading falls from 129.0% to
+99.8% of the rating. Some violations remain on other days.
 
 [Train GradMAP on coupled networks](../tutorials/2_13_training_transdistnet_gradmap.ipynb)
 
@@ -72,7 +73,9 @@ monitored nodes or line ends. Red shading marks violations.
 :::
 
 Compare policies **within a column**. The batteries have the same power
-and energy ratings in each case. Solar capacity is lower in DistNetEnv.
+and energy ratings in each case. Each site has 450 kW
+of solar capacity in DistNetEnv and 600 kW in the other two environments.
+All six runs use seed 42 for initialisation and data order.
 The coupled case scales the feeder imports at the transmission interface.
 
 [Environment parameters](../reference/environments.md) ·

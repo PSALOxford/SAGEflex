@@ -6,7 +6,7 @@ Run from this directory. Each project owns its configuration, lockfile,
 inputs, scripts and plotting code. When copying it, include `.sageflex/`
 and omit `.venv/`. Run `uv sync --locked` to create a new environment.
 
-## Redraw the paper results
+## Redraw archived results
 
 Install Times New Roman on the plotting host. Start JupyterLab with
 

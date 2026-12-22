@@ -32,8 +32,9 @@ The solver uses native JAX for both AC power flow and its gradients through impl
 It has no dependency on CUDA or cuDSS. You can target CPUs,
 AMD and NVIDIA GPUs, and TPUs through [JAX backends](installation.md#choose-a-backend).
 
-In the paper’s batched forward tests, **native JAX was faster than cuDSS
-on average** for both transmission and distribution networks.
+On an RTX PRO 5000 Blackwell at batch size 100, native JAX beat cuDSS
+on all 72 matched networks. Geometric mean speedups were **1.55× for
+transmission** and **1.26× for distribution**.
 
 [Solve a network](how-to/solve-power-flow.md) · [Compare solvers](reproducibility/power-flow-solvers.md)
 :::

@@ -65,15 +65,17 @@ The solver has no CUDA or cuDSS dependency. It targets CPUs, AMD and NVIDIA
 GPUs, and TPUs through [JAX backends](docs/installation.md#choose-a-backend).
 [Double precision support](docs/concepts/sparse-power-flow.md#hardware-and-precision) varies by backend.
 
-In the paper’s [batched forward tests](docs/reproducibility/power-flow-solvers.md),
-**native JAX was faster than cuDSS on average** for both network families,
-though cuDSS was faster on some networks.
+At batch size 100, **native JAX was faster than cuDSS on all 72 matched
+networks** on an RTX PRO 5000 Blackwell. The [geometric mean speedups](docs/reproducibility/power-flow-solvers.md)
+were **1.55× for transmission** and **1.26× for distribution**. On the
+largest networks, the same solver was 13.57× faster than pandapower and
+9.76× faster than OpenDSS, each using 100 persistent CPU workers.
 
 ## Training a million agents on a million-node network
 
 GradMAP trained **1,020,000 agents** without parameter sharing on a
 **1,024,206-node network**. Four NVIDIA GH200 GPUs completed **400 updates**
-(614,400 environment steps across 16 parallel environments) in **1.80 hours**.
+(614,400 environment steps across 16 parallel environments) in **1.82 hours**.
 This includes runner overhead and excludes setup, compilation and warm-up.
 
 <p align="center">
@@ -83,8 +85,8 @@ This includes runner overhead and excludes setup, compilation and warm-up.
 *All 120 IEEE8500 feeders share one high-voltage bus. The rings show the
 layout, not electrical connections.*
 
-Across 31 held-out days, GradMAP reduced mean daily cost by **12.67%** and
-the sum of normalised constraint violations by **87.59%** relative to the
+Across 31 held-out days, GradMAP reduced mean daily cost by **12.57%** and
+the sum of normalised constraint violations by **88.34%** relative to the
 naive controller. This run used one training seed. Some violations remained.
 
 [Experiment setup](demonstration_projects/case_study_4/README.md#cs4-local-and-remote) ·

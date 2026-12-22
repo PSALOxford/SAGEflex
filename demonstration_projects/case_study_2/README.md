@@ -15,7 +15,7 @@ tables and the `speedup` field in `comparison.json` use 100 workers at both
 batch sizes. CPU timing includes dispatch and the return of voltages.
 GPU timing ends when the result is ready on the device.
 
-## Redraw the paper results
+## Redraw archived results
 
 Install Times New Roman on the plotting host. Start JupyterLab with
 
@@ -135,37 +135,36 @@ and 30 timed rounds. Call order rotates. Each call waits for its outputs.
 Times exclude JIT compilation, data placement and warmup. The reported time
 is the median batch time divided by the batch size.
 
-In the first run, seven comparable medians across four network and batch
-pairs differed from PR 128 by more than 30% in either direction. We repeated
-both phases twice for every method in those four pairs on the same GPU.
-We took the median of all 90 calls per method and phase for those pairs
-before selecting the native JAX rechecks below. The original PR comparison
-in `pr-comparison.csv` and `pr-summary.csv` retains the first 30 calls.
+Select rechecks from the current measurements. First compare each matched
+GPU median with PR 128. If any differs by more than 30% in either direction,
+repeat both phases twice for all applicable methods on that network and
+batch. Pool the 90 calls per method and phase before the second comparison.
+Only IEEE123 at batch 1 met this condition in the manuscript rerun.
+The first 30 calls remain in `pr-comparison.csv` and `pr-summary.csv`.
 
 ```bash
 for trial in 1 2; do
-  repeat="results/runs/check-ec4c6cd-$trial"
-  taskset -c 0-11 python -m scripts.run --stage gpu --gpu 0 --inputs "$cs2/inputs" --output "$repeat" --batches 1 --cases ieee13 ieee123 n2_5
-  taskset -c 0-11 python -m scripts.run --stage gpu --gpu 0 --inputs "$cs2/inputs" --output "$repeat" --batches 100 --cases n4_6
+  repeat="results/runs/check-$trial"
+  taskset -c 0-11 python -m scripts.run --stage gpu --gpu 0 --inputs "$cs2/inputs" --output "$repeat" --batches 1 --cases ieee123
 done
 python -m scripts.run --stage plot --output "$cs2" \
-  --rechecks results/runs/check-ec4c6cd-{1,2} \
-  --reference-catalogue results/anchor/ec4c6cd/comparison.json
+  --rechecks results/runs/check-{1,2}
 ```
 
-For 88 of 288 comparable native JAX GPU measurements, the median differed
-from the original PR measurement by more than 5% in either direction.
-We repeated all 33 forward and 55 joint measurements for JAX native and
-cuDSS, and the 20 transmission forward measurements for both gpusim2grid
-backends. Each pair compares the PR benchmark (931d18c for JAX native,
-2a1b82e for cuDSS, gpusim2grid 0.4.0 for both backends) with the paper
-benchmark (ec4c6cd with updated scripts) on the same RTX PRO 5000. In each
-of five sets we alternated AB and BA for six warmup and 30 timed rounds.
-The paper uses the current script's median over the 150 timed calls.
+Next, compare each native JAX GPU median with PR 128. In the rerun,
+79 of 288 comparable timings differed by more than 5% in either direction.
+We repeated the selected 32 forward and 47 joint measurements for native
+JAX and cuDSS, plus both gpusim2grid backends for the 23 selected
+transmission forward measurements. We paired the earlier benchmark with
+revision `59fb7be` on the same RTX PRO 5000 Blackwell. Each of five sets
+used six warmups and 30 timed calls per version in alternating order.
+Use the median of the 150 new calls for the current version in place of
+the screening median. Keep the original medians for unselected cases.
 
 `native-rechecks.csv` and `backend-rechecks.csv` in
 `results/anchor/ec4c6cd` give the original and paired medians in
-ms per instance. The published JSON files include these replacements.
+ms per instance for the earlier experiment. The archived JSON files include
+those earlier replacements.
 The forward records use `seconds = paired_paper_ms * B / 1000` and
 `speedup = reference_100.seconds / seconds`. Joint records use
 `median_ms = paired_paper_ms * B`. Keep the paired results separate from new runs.
@@ -191,8 +190,8 @@ In `pr-comparison.csv`, a measurement with no matching PR entry has
 uses only matched rows with no differences. If there are none,
 `pr-summary.csv` contains only the column headings.
 
-The paper rerun uses the archived independent CPU references for the
-original 73 cases. To reuse their worker timings, pass
+The manuscript rerun measured the CPU baselines again. To reuse historical
+worker timings for the original 73 cases, pass
 `--reference-catalogue results/anchor/ec4c6cd/comparison.json`
 to the plot stage. A new worker measurement takes precedence.
 This optional comparison mixes new and reference measurements. Omit the
