@@ -24,7 +24,8 @@ from sageflex.algorithms.api import (
     TrainingResult,
 )
 from sageflex.data.providers import EpisodeBatchIterator
-from sageflex.algorithm_tools.configuration import load_config
+from sageflex.project import project_root
+from sageflex.algorithm_tools.configuration import config_source, load_config, snapshot_config
 
 from sageflex.algorithm_tools.artifacts import (
     CheckpointRecord,
@@ -56,6 +57,7 @@ from sageflex.algorithm_tools.provenance import (
     environment_document,
     lockfile_record,
     normalization_provenance,
+    project_source_hashes,
     resolved_config_document,
     collect_runtime_callables,
     shape_document,
@@ -80,7 +82,6 @@ class _RunDocuments:
     normalization: NormalizationProvenance
     source: SourceProvenance
     source_patch: bytes | None
-    local_sources: dict[str, bytes]
     runtime: dict[str, Any]
 
 
@@ -129,7 +130,7 @@ class TrainingRun:
 
 
 def run_training(
-    config: Any,
+    config: Any = None,
     *,
     config_path: str | Path | None = None,
     resume_from: str | Path | None = None,
@@ -140,7 +141,21 @@ def run_training(
     saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
 ) -> TrainingResult:
     """Train one experiment; resume options change operations, not saved source."""
-    config_path = _verified_config_path(config, config_path)
+    resume_bundle = _open_resume_bundle(resume_from)
+    if resume_bundle is None:
+        config_path = _verified_config_path(config, config_path)
+    else:
+        config = load_config(
+            resume_bundle.path / "config.py", recorded_files=resume_bundle.project_files
+        )
+        config_path = config.config_source_path
+        dataset = json.loads(
+            (resume_bundle.path / "dataset.json").read_text(encoding="utf-8")
+        )["dataset"]
+        if data_path is None:
+            data_path = dataset["local_path"]
+        if saved_split_episode_ids is None:
+            saved_split_episode_ids = dataset["split_episode_ids"]
     if resume_options:
         if resume_from is None:
             raise ValueError("resume_options requires resume_from (CLI: --resume).")
@@ -150,20 +165,13 @@ def run_training(
                 f"Unsupported resume options: {sorted(unsupported)}. "
                 f"Allowed operational fields: {sorted(_OPERATIONAL_CONFIG_FIELDS)}."
             )
-        # Keep the scientific settings and source; replace operational fields only.
-        config = replace(config, **resume_options)
+        for name, value in resume_options.items():
+            setattr(config, name, value)
     if resume_from is not None and output_directory is not None:
         if Path(resume_from).resolve() != Path(output_directory).resolve():
             raise ValueError(
                 "output_directory must match resume_from when both are supplied."
             )
-    resume_bundle = _open_resume_bundle(resume_from)
-    if resume_bundle is not None:
-        if saved_split_episode_ids is None:
-            dataset = json.loads(
-                (resume_bundle.path / "dataset.json").read_text(encoding="utf-8")
-            )["dataset"]
-            saved_split_episode_ids = dataset["split_episode_ids"]
     with build_experiment(
         config,
         purpose="training",
@@ -193,6 +201,12 @@ def run_seed_training(
     if not configs:
         raise ValueError("Seed training requires at least one configuration.")
     resume_paths = (None,) * len(configs) if resume_from is None else tuple(resume_from)
+    bundles = tuple(_open_resume_bundle(path) for path in resume_paths)
+    configs = tuple(
+        load_config(bundle.path / "config.py", recorded_files=bundle.project_files)
+        if bundle is not None else snapshot_config(config)
+        for config, bundle in zip(configs, bundles, strict=True)
+    )
     requests = tuple(zip(configs, output_directories, resume_paths, strict=True))
     config_paths = tuple(_verified_config_path(config, None) for config in configs)
     comparison_configs = [resolved_config_document(config) for config in configs]
@@ -203,7 +217,6 @@ def run_seed_training(
         raise ValueError("Batched seeds must use the same experiment configuration.")
     if len({Path(path).resolve() for path in output_directories}) != len(configs):
         raise ValueError("Each seed requires a separate output directory.")
-    bundles = tuple(_open_resume_bundle(path) for path in resume_paths)
     for (_, output, _), bundle in zip(requests, bundles, strict=True):
         if bundle is None:
             continue
@@ -211,10 +224,11 @@ def run_seed_training(
             raise ValueError(
                 "The output directory must match its resumed run directory."
             )
+        dataset = json.loads((bundle.path / "dataset.json").read_text(encoding="utf-8"))["dataset"]
+        if data_path is None:
+            data_path = dataset["local_path"]
         if saved_split_episode_ids is None:
-            saved_split_episode_ids = json.loads(
-                (bundle.path / "dataset.json").read_text(encoding="utf-8")
-            )["dataset"]["split_episode_ids"]
+            saved_split_episode_ids = dataset["split_episode_ids"]
     with build_experiment(
         configs[0],
         purpose="training",
@@ -242,7 +256,7 @@ def _open_resume_bundle(path: str | Path | None) -> RunBundle | None:
     if Path(path).is_file():
         raise ValueError(
             "resume_from must be the run directory, not a checkpoint or "
-            "policy file. Use 'sageflex train CONFIG --resume runs/RUN'."
+            "policy file. Use 'sageflex train --resume runs/RUN'."
         )
     bundle = RunBundle.open(path)
     metadata = json.loads((bundle.path / "metadata.json").read_text(encoding="utf-8"))
@@ -277,7 +291,6 @@ def _prepare_training_run(
     )
     _print_numerical_precision(getattr(runtime.environment, "network", None))
 
-    documents = _build_run_documents(runtime)
     learner_state = learner.initialize(jax.random.PRNGKey(config.seed))
     initial_state_shardings = jax.tree.map(
         lambda array: jax.device_put(array).sharding, learner_state
@@ -300,6 +313,7 @@ def _prepare_training_run(
     previous_end_to_end_seconds = 0.0
 
     if bundle is not None:
+        documents = _build_run_documents(runtime)
         previous_metadata = json.loads(
             (bundle.path / "metadata.json").read_text(encoding="utf-8")
         )
@@ -362,8 +376,9 @@ def _prepare_training_run(
         initial_metrics,
     )
 
-    created_bundle = bundle is None
-    if bundle is None:
+    if resume_bundle is None:
+        # Compiling the first update also loads modules imported inside custom steps.
+        documents = _build_run_documents(runtime)
         bundle = _create_bundle(
             runtime,
             documents,
@@ -393,7 +408,7 @@ def _prepare_training_run(
         ),
         best_validation=best_validation,
         last_checkpoint_update=completed_updates,
-        created_bundle=created_bundle,
+        created_bundle=resume_bundle is None,
         resumed=resume_bundle is not None,
         compile_seconds=compile_seconds,
         initial_metrics=initial_metrics,
@@ -446,7 +461,7 @@ def start_training_run(
         ) and not validation.validation_records_for_step(
             validation_records,
             run.completed_updates,
-            config.constraint_mode,
+            config.selection_criterion,
             config.validation_seeds,
         )
     else:
@@ -497,6 +512,12 @@ def _validate_training_run(run: TrainingRun) -> None:
         run.validation_seconds_including_compile_segment += (
             time.perf_counter() - validation_start
         )
+    # Inference can import project modules that the training update never uses.
+    if config._loaded_source_hashes:
+        files = project_source_hashes(runtime.config_path, config._loaded_source_hashes)
+        if files.keys() - bundle.project_files.keys():
+            bundle.project_files.update(files)
+            bundle.update_details({"validation_project_files": bundle.project_files})
     run.best_validation = validation.publish_validation(
         runtime,
         learner,
@@ -580,7 +601,7 @@ def _finalize_training(run: TrainingRun) -> float:
         run.learner_state,
         runtime.environment_metadata,
     )
-    save_policy_artifact(
+    final_digest = save_policy_artifact(
         bundle.path / "policies" / "final.msgpack",
         policy_artifact,
         environment_metadata=environment_metadata_document(
@@ -599,15 +620,17 @@ def _finalize_training(run: TrainingRun) -> float:
         write_json_document(
             bundle.path / "selection.json",
             {
-                "schema_version": "1.0.0",
+                "schema_version": "1.1.0",
                 "strategy": "final",
-                "constraint_mode": config.constraint_mode,
+                "selection_criterion": None,
                 "rule": "final_training_checkpoint",
                 "split": "train",
                 "metric": None,
                 "score": None,
                 "step": run.completed_updates,
                 "policy": "policies/final.msgpack",
+                "policy_sha256": final_digest,
+                "run_identity": bundle.identity.fingerprint,
             },
         )
     elif run.best_validation is None:
@@ -655,7 +678,7 @@ def _finalize_training(run: TrainingRun) -> float:
             else {
                 "split": "train",
                 "strategy": "final",
-                "constraint_mode": config.constraint_mode,
+                "selection_criterion": None,
                 "metric": None,
                 "score": None,
                 "step": run.completed_updates,
@@ -728,12 +751,14 @@ def _restore_training_progress(
         [last_training.metrics[name] for name in learner.metric_names],
         dtype=np.float32,
     )
-    best_validation = validation.select_best_validation(
-        saved_records,
-        config.constraint_mode,
-        config.feasibility_tolerance,
-        config.validation_seeds,
-    )
+    best_validation = None
+    if config.selection_strategy == "validation":
+        best_validation = validation.select_best_validation(
+            saved_records,
+            config.selection_criterion,
+            config.feasibility_tolerance,
+            config.validation_seeds,
+        )
     if best_validation is not None:
         validation.write_validation_selection(
             bundle,
@@ -844,15 +869,9 @@ def record_episode_batch(run: TrainingRun, update: int, key, batch) -> None:
 def _verified_config_path(
     config: Any,
     config_path: str | Path | None,
-) -> Path:
-    """Require copied Python source to reconstruct the exact resolved config."""
+) -> Path | None:
+    """Check executed source before copying it as optional provenance."""
     candidate = config_path or getattr(config, "config_source_path", None)
-    if candidate is None:
-        raise ValueError(
-            "Training requires a config loaded from a Python file, or an "
-            "explicit config_path, so the run can be evaluated later."
-        )
-    source = Path(candidate).resolve()
     for loaded_path, loaded_hash in config._loaded_source_hashes.items():
         if not Path(loaded_path).is_file() or file_sha256(loaded_path) != loaded_hash:
             raise ValueError(
@@ -860,25 +879,19 @@ def _verified_config_path(
                 "Call load_config again before training so the executed code "
                 "matches the source saved in the run."
             )
-    reconstructed = load_config(str(source))
-    expected = resolved_config_document(config)
-    actual = resolved_config_document(reconstructed)
-    if actual != expected:
-        raise ValueError(
-            "config_path does not reconstruct the supplied resolved config."
-        )
-    return source
+    return None if candidate is None else Path(candidate).resolve()
 
 
 def _build_run_documents(runtime: ExperimentRuntime) -> _RunDocuments:
     repository = Path(__file__).resolve().parents[3]
-    source, source_patch, local_sources = capture_source_provenance(
+    source, source_patch = capture_source_provenance(
         repository,
         collect_runtime_callables(runtime),
         config_path=runtime.config_path,
+        loaded_source_hashes=runtime.config._loaded_source_hashes,
     )
     runtime_document = capture_runtime_provenance()
-    runtime_document["lockfile"] = lockfile_record(repository)
+    runtime_document["lockfile"] = lockfile_record(project_root(runtime.config_path))
     return _RunDocuments(
         environment=environment_document(
             runtime.environment_metadata,
@@ -896,7 +909,6 @@ def _build_run_documents(runtime: ExperimentRuntime) -> _RunDocuments:
         normalization=normalization_provenance(runtime.episode_provider),
         source=source,
         source_patch=source_patch,
-        local_sources=local_sources,
         runtime=runtime_document,
     )
 
@@ -920,7 +932,7 @@ def _create_bundle(
         f"{config.algorithm_name}_{config.environment.__name__}"
     )
     path = (
-        Path(config.runs_directory) / f"{timestamp}_{label}"
+        project_root(runtime.config_path) / config.runs_directory / f"{timestamp}_{label}"
         if output_directory is None
         else Path(output_directory)
     )
@@ -930,7 +942,7 @@ def _create_bundle(
         repository
     ):
         source_config_path = runtime.config_path.relative_to(repository).as_posix()
-    config_text = (
+    original_config = (
         runtime.config_path.read_text(encoding="utf-8")
         if runtime.config_path is not None
         else None
@@ -959,13 +971,13 @@ def _create_bundle(
             "profile_cache_hit": runtime.episode_provider.profile_cache_hit,
             "data_storage": runtime.episode_provider.data_storage,
             "source_config_path": source_config_path,
+            "source_config_text": original_config,
             "data_assignments": to_json_value(
                 runtime.episode_provider.data_assignments, compact=True
             ),
         },
-        config_text=config_text,
+        config_text=config_source(config, documents.config),
         tracked_source_patch=documents.source_patch,
-        local_sources=documents.local_sources,
     )
     append_metric(
         bundle.path / "metrics.jsonl",

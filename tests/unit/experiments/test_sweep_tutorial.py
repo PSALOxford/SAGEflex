@@ -10,8 +10,8 @@ from sageflex.algorithm_tools.sweeps import Grid, SweepSpec, load_sweep_spec
 
 
 ROOT = Path(__file__).resolve().parents[3]
-BASE_CONFIG = ROOT / "conf" / "hems" / "ippo_validation_tutorial.py"
-SWEEP_CONFIG = ROOT / "conf" / "sweeps" / "hems" / "ippo_validation_tutorial.py"
+BASE_CONFIG = ROOT / "docs/tutorials/examples/ippo_validation_tutorial.py"
+SWEEP_CONFIG = ROOT / "docs/tutorials/examples/ippo_validation_sweep.py"
 NOTEBOOK = ROOT / "docs" / "how-to" / "ippo-validation-sweep.ipynb"
 
 
@@ -84,26 +84,42 @@ def test_tutorial_sweep_changes_only_learning_rate(monkeypatch):
     assert tuple(spec.parameters) == ("algorithm.learning_rate",)
     assert spec.parameters["algorithm.learning_rate"] == Grid((3e-5, 3e-4, 3e-3))
     assert spec.validation_objective == "validation/episode_return_mean"
-    assert spec.constraint_mode == "soft"
+    assert spec.selection_criterion == "reward"
     assert spec.candidate_count == 3
     assert spec.train_seeds == (3, 7, 11)
     assert spec.final_fit_data == "train_only"
     assert spec.execution == "sequential"
 
 
-def test_notebook_sweep_derives_selection_from_relative_mappo_config(monkeypatch):
-    monkeypatch.chdir(ROOT / "conf" / "tutorials")
+def test_notebook_sweep_derives_selection_from_edited_mappo_config(tmp_path, monkeypatch):
+    from sageflex.algorithms.mappo import MAPPO
+    from sageflex.envs import DistNetEnv
+    from sageflex.examples import three_site_dispatch
+
+    monkeypatch.chdir(tmp_path)
+    base = three_site_dispatch(DistNetEnv, MAPPO)
+    base.num_parallel_envs = 32
     grid = SweepSpec(
-        base_config_path="distnet_mappo.py",
+        base_config=base,
         parameters={"learning_rate": Grid((0.0005, 0.002))},
         train_seeds=(48,), seed_aggregation="mean",
         candidate_count=2, sampler_seed=42, execution="sequential",
     )
     spec = load_sweep_spec(grid)
 
-    assert Path(spec.base_config_path) == Path.cwd() / "distnet_mappo.py"
+    base.num_parallel_envs = 64
+    assert spec.base_config.num_parallel_envs == 32
+    assert spec.base_config_path is None
     assert spec.validation_objective == "validation/episode_return_mean"
     assert spec.direction == "maximize"
+
+    base.selection_criterion = "constraint"
+    base.feasibility_tolerance = 1e-3
+    constrained = load_sweep_spec(grid)
+    assert constrained.validation_objective == "validation/economic_cost_mean"
+    assert constrained.direction == "minimize"
+    assert constrained.feasibility_tolerance == 1e-3
+    assert spec.selection_criterion == "reward"
 
 
 def test_nested_sweep_configs_are_not_ignored():

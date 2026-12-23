@@ -20,6 +20,7 @@ from .profile_manifest import (
     MANIFEST_FILENAME,
     DatasetManifest,
     require_episode_within_profile_segment,
+    require_matching_profile_interval,
 )
 from .profile_schema import (
     ProfileRequirement,
@@ -36,9 +37,10 @@ from .profile_source import (
     resolve_profile_loading,
 )
 from .scenario import DatasetIdentity
+from .verification import profile_file_hashes, require_verified_data
 
 
-PROFILE_CACHE_FORMAT_VERSION = "5"
+PROFILE_CACHE_FORMAT_VERSION = "6"
 PROFILE_CACHE_MANIFEST = "cache.json"
 
 
@@ -173,7 +175,9 @@ def install_profile_cache(config: Any, directory: str | Path) -> Path:
         profile_assignments=assignments,
         profile_requirements=requirements,
     )
+    hashes = profile_file_hashes(request.dataset_root, request.manifest, requirements)
     identity = build_portable_dataset_identity(
+        file_hashes=hashes,
         dataset_root=request.dataset_root,
         manifest=request.manifest,
         profile_requirements=requirements,
@@ -200,13 +204,18 @@ def install_profile_cache(config: Any, directory: str | Path) -> Path:
         raise ValueError(
             "The exported profile cache does not match this dataset and target assignment."
         )
+    original_checksum = metadata.pop("checksum")
+    if original_checksum != _cache_checksum(bundle, metadata):
+        raise ValueError(f"Profile cache checksum mismatch: {bundle}")
     for filename, expected in provenance["files"].items():
+        if Path(filename).name != filename or (bundle / filename).resolve().parent != bundle.resolve():
+            raise ValueError(f"Profile cache file leaves the bundle: {filename}")
         with (bundle / filename).open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                 raise ValueError(f"Profile cache checksum mismatch: {filename}")
     key = _profile_cache_key(
+        file_hashes=hashes,
         dataset_root=request.dataset_root,
-        manifest=request.manifest,
         profile_requirements=requirements,
         assignment=request.assignment,
         assignment_seed=request.assignment_seed,
@@ -222,6 +231,7 @@ def install_profile_cache(config: Any, directory: str | Path) -> Path:
             if filename != PROFILE_CACHE_MANIFEST:
                 shutil.copyfile(bundle / filename, staging / filename)
         metadata["cache_key"] = key
+        metadata["checksum"] = _cache_checksum(staging, metadata)
         (staging / PROFILE_CACHE_MANIFEST).write_text(
             json.dumps(metadata, indent=2) + "\n"
         )
@@ -259,6 +269,7 @@ def build_portable_dataset_identity(
     dataset_root: Path,
     manifest: DatasetManifest,
     profile_requirements: tuple[ProfileRequirement, ...],
+    file_hashes: dict[str, str],
 ) -> DatasetIdentity:
     """Hash source bytes without including their local paths or timestamps."""
     digest = hashlib.sha256()
@@ -285,9 +296,13 @@ def build_portable_dataset_identity(
         digest.update(len(label_bytes).to_bytes(8, "big"))
         digest.update(label_bytes)
         digest.update(path.stat().st_size.to_bytes(8, "big"))
+        file_digest = hashlib.sha256()
         with path.open("rb") as source_file:
             while chunk := source_file.read(1024 * 1024):
                 digest.update(chunk)
+                file_digest.update(chunk)
+        if file_digest.hexdigest() != file_hashes[path.relative_to(dataset_root).as_posix()]:
+            raise RuntimeError("Profile dataset changed while its cache was being built.")
 
     return DatasetIdentity(
         dataset_id=manifest["dataset_id"],
@@ -299,39 +314,17 @@ def build_portable_dataset_identity(
 def _profile_cache_key(
     *,
     dataset_root: Path,
-    manifest: DatasetManifest,
     profile_requirements: tuple[ProfileRequirement, ...],
     assignment: dict[str, str],
     assignment_seed: int,
+    file_hashes: dict[str, str],
 ) -> str:
     """Identify source files and assignment choices that affect compact arrays."""
-    manifest_path = dataset_root / MANIFEST_FILENAME
-    plan_path = dataset_root / "data-plan.json"
-    if not plan_path.is_file():
-        raise FileNotFoundError(
-            f"Profile data was not created by init-data: missing {plan_path}."
-        )
-    required_groups = tuple(
-        requirement.schema.group for requirement in profile_requirements
-    )
-    source_files = {}
-    for group_name in required_groups:
-        csv_path = manifest["groups"][group_name]["path"]
-        stat = csv_path.stat()
-        source_files[group_name] = {
-            "resolved_path": str(csv_path.resolve()),
-            "device": stat.st_dev,
-            "inode": stat.st_ino,
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-            "ctime_ns": stat.st_ctime_ns,
-        }
-
+    required_groups = tuple(req.schema.group for req in profile_requirements)
     request = {
         "cache_format_version": PROFILE_CACHE_FORMAT_VERSION,
-        "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
-        "data_plan_sha256": hashlib.sha256(plan_path.read_bytes()).hexdigest(),
-        "source_files": source_files,
+        "dataset_root": str(dataset_root.resolve()),
+        "source_sha256": file_hashes,
         "required_groups": required_groups,
         "profile_schemas": [
             {
@@ -438,6 +431,21 @@ def _passive_net_max_abs_by_agent(
     return maxima
 
 
+def _cache_checksum(directory: Path, metadata: dict[str, Any]) -> str:
+    """Bind the cache header and the exact NPY files opened by the provider."""
+    digest = hashlib.sha256(json.dumps(metadata, sort_keys=True).encode())
+    filenames = [metadata["timeline"]["file"]]
+    for group in metadata["groups"].values():
+        filenames.extend(signal["file"] for signal in group["signals"].values())
+    for filename in sorted(filenames):
+        path = directory / filename
+        if path.resolve().parent != directory.resolve():
+            raise ValueError(f"Profile cache file leaves the cache directory: {filename}")
+        with path.open("rb") as stream:
+            digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return digest.hexdigest()
+
+
 def _write_profile_cache(
     *,
     cache_path: Path,
@@ -470,6 +478,7 @@ def _write_profile_cache(
                     values,
                     allow_pickle=False,
                 )
+        metadata["checksum"] = _cache_checksum(temporary_path, metadata)
         (temporary_path / PROFILE_CACHE_MANIFEST).write_text(
             json.dumps(metadata, indent=2) + "\n",
             encoding="utf-8",
@@ -493,7 +502,7 @@ def _close_compact_memmaps(signal_data: CompactProfileData) -> None:
 def _load_profile_cache(
     *,
     cache_path: Path,
-    flat_devices: list[dict[str, str | int]],
+    num_devices: int,
     profile_requirements: tuple[ProfileRequirement, ...],
     manifest: DatasetManifest,
     assignment: dict[str, str],
@@ -503,6 +512,9 @@ def _load_profile_cache(
     cache = json.loads(
         (cache_path / PROFILE_CACHE_MANIFEST).read_text(encoding="utf-8")
     )
+    checksum = cache.pop("checksum")
+    if cache["cache_key"] != cache_path.name or checksum != _cache_checksum(cache_path, cache):
+        raise ValueError(f"Profile cache checksum mismatch: {cache_path}")
     dataset_identity = DatasetIdentity(**cache["dataset_identity"])
     timeline = np.load(cache_path / cache["timeline"]["file"], allow_pickle=False)
     timeline.setflags(write=False)
@@ -554,7 +566,7 @@ def _load_profile_cache(
             signals=compact_signals,
             profile_plan=profile_plan,
             assignments=assignments,
-            num_devices=len(flat_devices),
+            num_devices=num_devices,
         )
         return profile_data, passive_maxima, tariff_maxima, dataset_identity
     except Exception:
@@ -568,22 +580,30 @@ def load_cached_profile_data(
     profile_assignments: dict[str, Any],
     profile_requirements: tuple[ProfileRequirement, ...],
     episode_length: int | None = None,
+    dt: float | None = None,
+    verify: bool = False,
+    config_path: Path | None = None,
 ) -> LoadedProfileCache:
-    """Load compact NPY data and its portable and local source identities.
-
-    Cache hits trust the cheap local ``cache_key`` and reuse the stored source
-    digest, so disk-mode startup does not scan every large CSV byte.
-    """
+    """Bind compact arrays to the actual input bytes, schema and assignments."""
     request = resolve_profile_loading(
         agent_configs=agent_configs,
         profile_assignments=profile_assignments,
         profile_requirements=profile_requirements,
     )
+    if dt is not None:
+        require_matching_profile_interval(request.manifest["interval_seconds"], dt)
     if episode_length is not None:
         require_episode_within_profile_segment(request.manifest, episode_length)
+    if verify:
+        hashes = require_verified_data(
+            request.dataset_root, request.requirements,
+            config_path=config_path, manifest=request.manifest,
+        )
+    else:
+        hashes = profile_file_hashes(request.dataset_root, request.manifest, request.requirements)
     cache_key = _profile_cache_key(
+        file_hashes=hashes,
         dataset_root=request.dataset_root,
-        manifest=request.manifest,
         profile_requirements=request.requirements,
         assignment=request.assignment,
         assignment_seed=request.assignment_seed,
@@ -593,21 +613,11 @@ def load_cached_profile_data(
     if not cache_hit:
         source_data = load_resolved_profile_data(request)
         dataset_identity = build_portable_dataset_identity(
+            file_hashes=hashes,
             dataset_root=request.dataset_root,
             manifest=request.manifest,
             profile_requirements=request.requirements,
         )
-        current_cache_key = _profile_cache_key(
-            dataset_root=request.dataset_root,
-            manifest=request.manifest,
-            profile_requirements=request.requirements,
-            assignment=request.assignment,
-            assignment_seed=request.assignment_seed,
-        )
-        if current_cache_key != cache_key:
-            raise RuntimeError(
-                "Profile dataset changed while its persistent cache was being built."
-            )
         _write_profile_cache(
             cache_path=cache_path,
             profile_data=source_data,
@@ -618,7 +628,7 @@ def load_cached_profile_data(
 
     profile_data, passive_maxima, tariff_maxima, dataset_identity = _load_profile_cache(
         cache_path=cache_path,
-        flat_devices=request.flat_devices,
+        num_devices=request.num_devices,
         profile_requirements=request.requirements,
         manifest=request.manifest,
         assignment=request.assignment,

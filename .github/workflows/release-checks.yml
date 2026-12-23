@@ -13,13 +13,30 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
       - name: Install the locked development environment
-        run: uv sync
+        run: uv sync --locked
+      - name: Prepare verified profiles for the test suite
+        run: >-
+          uv run python ci/prepare_verified_data.py
+          tests/configs/hems/ippo_smoke_2node.py
+          tests/configs/hems/prdl_ippo_smoke_2node.py
       - name: Run the test suite
         run: bash ci/tests.sh
       - name: Build distributions without uploading them
-        run: uv build
-      - name: Install and import the wheel in an isolated environment
         run: |
-          uv venv /tmp/sageflex-release-check
-          uv pip install --python /tmp/sageflex-release-check/bin/python dist/*.whl
-          /tmp/sageflex-release-check/bin/python -c "import sageflex; print(sageflex.__file__)"
+          uv build
+          echo "$GITHUB_SHA"
+          sha256sum dist/*.whl dist/*.tar.gz
+      - name: Install the wheel in an isolated environment
+        run: |
+          uv venv "$RUNNER_TEMP/sageflex"
+          uv pip install --python "$RUNNER_TEMP/sageflex/bin/python" dist/*.whl
+          echo "$RUNNER_TEMP/sageflex/bin" >> "$GITHUB_PATH"
+      - name: Run the installed CLI and CPU quickstart outside the checkout
+        run: |
+          cd "$(mktemp -d)"
+          sageflex --help
+          python "$GITHUB_WORKSPACE/docs/quickstart.py"
+      - name: Solve and differentiate power flow outside the checkout
+        run: |
+          cd "$(mktemp -d)"
+          python "$GITHUB_WORKSPACE/docs/examples/solve_power_flow.py"

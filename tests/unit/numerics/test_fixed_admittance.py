@@ -299,7 +299,7 @@ def test_native_public_feeder_root_and_load_gradient(case):
     def objective(scale):
         flow = solve(scale)
         voltage = flow.measurements.bus_voltage_pu[network.feeder.energised_phase_indices]
-        return flow.substation_p_kW / 1000 + .1 * jnp.mean(voltage)
+        return flow.slack_p_kW / 1000 + .1 * jnp.mean(voltage)
     solved = solve(1.)
     assert bool(solved.status.converged)
     if compact:

@@ -39,4 +39,4 @@ meaning and experiment protocol.
 
 Accepted design decisions remain in `docs/architecture/adr/` in the source
 repository. Historical proposals are not descriptions of current availability.
-For development checks and releases, see {doc}`contributing` and {doc}`releasing`.
+For development checks, see {doc}`contributing`.

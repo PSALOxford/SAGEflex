@@ -641,6 +641,16 @@ def test_evaluation_respects_independent_segments_across_batches():
         mode="independent",
     )
     assert independent.aggregate.episode_count == 2
+    with pytest.raises(ValueError, match="independent source segments"):
+        evaluate_policy(
+            _ToyEnv(), _RecurrentToyPolicy(), batches,
+            evaluation_seeds=(0,), mode="chronological_carry",
+        )
+    with pytest.raises(ValueError, match="not contiguous"):
+        evaluate_policy(
+            _ToyEnv(), _RecurrentToyPolicy(), [_episode_batch(_metadata(0, 0), _metadata(2, 6))],
+            evaluation_seeds=(0,), mode="chronological_carry",
+        )
     within_segment = evaluate_policy(
         _ToyEnv(),
         _RecurrentToyPolicy(),

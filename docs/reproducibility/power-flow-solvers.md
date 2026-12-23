@@ -1,8 +1,8 @@
 # Power-flow solver performance
 
-In the paper’s batched forward tests, **native JAX outperformed cuDSS
-on average** for both distribution and transmission networks. Some
-individual cases were faster with cuDSS.
+At batch size 100, native JAX was faster than cuDSS on every matched
+network on an NVIDIA RTX PRO 5000 Blackwell. At batch size 1, the
+fastest solver depended on the network.
 
 ## Batched forward solves
 
@@ -23,8 +23,61 @@ for transmission. Lines connect fully converged cases.
 
 The paper measured the GPU runs on NVIDIA hardware. The comparison
 does not predict timings on other JAX backends or the cost of an
-implicit gradient. The [experiment code](https://github.com/PSALOxford/SAGEflex/tree/main/benchmarks/case_study_2)
+implicit gradient. The [experiment code](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/case_study_2)
 measures forward solves, gradients and gradient accuracy separately.
+
+The CPU speedup compares the largest network in each family with one
+CPU worker at batch 1 and 100 persistent workers at batch 100. The
+cuDSS speedup is the geometric mean across all fully converged pairs.
+A win means that native JAX took less time than cuDSS.
+
+| Network family | Batch | Speedup over CPU | Speedup over cuDSS | Wins vs cuDSS |
+| --- | ---: | ---: | ---: | ---: |
+| Transmission | 1 | 115.97× | 1.13× | 22/26 |
+| Transmission | 100 | 13.57× | 1.55× | 24/24 |
+| Distribution | 1 | 141.84× | 1.33× | 47/48 |
+| Distribution | 100 | 9.76× | 1.26× | 48/48 |
+
+Against gpusim2grid with its default cuDSS backend, the geometric mean
+speedups on transmission networks were 0.95× at batch 1 (11/26 wins)
+and 1.66× at batch 100 (20/24 wins). The fixed-iteration comparison
+gives gpusim2grid the required iteration count in advance.
+
+At batch 100, adding the reverse pass increased native JAX forward time
+by 15.6% on the 70,000-bus transmission network and 48.9% on the
+853,503-node distribution network. The largest normalised difference
+from the reference directional finite differences was 2.01 × 10⁻⁵.
+
+### Timing protocol and measurements
+
+For direct GPU solvers and gpusim2grid, each run used six warmups and
+30 synchronised calls in varying solver order. CPU solvers, dense Z and
+GMRES used one warmup and five timed calls. The GPU measurements exclude
+compilation and input transfers.
+
+We screened only fully converged batches. We excluded the joint solves
+for ACTIVSg25k and ACTIVSg70k from screening because the earlier benchmark
+used a different objective. Their current joint timings still enter the
+gradient results.
+
+1. If any comparable GPU median differed by more than 30% from the earlier
+   measurement on the same hardware, we repeated both phases twice for
+   that network and batch. Only IEEE123 at batch 1 needed 90 calls.
+   Its initial cuDSS joint median fell from 3.535 to 2.392 ms (32.3%).
+2. We compared the resulting native JAX medians with the earlier measurements
+   separately for forward and joint solves. Differences above 5% in either
+   direction selected 32 forward and 47 joint timings out of 288. For each,
+   we alternated version order over five pairs of runs. The median of the
+   150 new calls for the current version replaced the screening median.
+   We retimed cuDSS on the same cases and both gpusim2grid backends for the
+   selected transmission forward solves.
+
+Download the {download}`timing selection <../../demonstration_projects/case_study_2/results/anchor/59fb7be/timing-selection.csv>`,
+{download}`forward measurements <../../demonstration_projects/case_study_2/results/anchor/59fb7be/forward.csv>` and
+{download}`joint measurements <../../demonstration_projects/case_study_2/results/anchor/59fb7be/joint.csv>`.
+Times are in milliseconds per instance. To compare the sparse JAX solver,
+match `native_direct_gpu` in the forward file with `native_gpu` in the joint
+file. In the forward file, `native_gpu` identifies GMRES or dense Z.
 
 ## Direct solvers
 
@@ -33,6 +86,45 @@ for both the forward solve and the adjoint. It needs no CUDA-specific
 solver library. `spineax_cudss` calls cuDSS on NVIDIA hardware.
 `sparsax_klu` uses KLU on CPU. [Choose the backend explicitly](../how-to/solve-power-flow.md);
 the hardware does not change the solver setting.
+
+### Reading solver diagnostics
+
+`status.residual` describes the nonlinear forward problem. For transmission,
+it is the maximum absolute active or reactive mismatch in pu. The CS2
+protocol uses `1e-8` pu. For the three-phase sparse admittance model,
+the solver compares sums of absolute complex voltage and current changes
+with `1e-3` V and `1e-3` A. The final current check also includes the
+largest absolute Kirchhoff current law (KCL) mismatch. The compact
+IEEE8500 model checks the maximum complex voltage change in pu and
+a row-scaled KCL mismatch, both at `1e-8`. Compare convergence flags
+within a model. The residual scalars use different units across models.
+
+The native direct solver also checks restricted-pivot linear solutions.
+The row test compares each residual with `1e-11` times the sum of the
+absolute matrix-vector terms and the absolute right-hand side. An
+inconclusive test can lead to refinement or wider pivoting. Dense and
+fully pivoted paths can return directly. This internal decision does
+not certify every final adjoint or set the nonlinear stopping tolerance.
+
+The transmission reverse pass solves the transposed Newton system.
+The three-phase sparse model and the native compact model use KCL
+coordinates. Compact KLU and cuDSS still transform the KCL adjoint to
+the fixed-point residual coordinates. Removing that transformation alone
+would change the differentiated equation. A failed nonlinear solve
+invalidates the implicit gradient. For a converged solve, check adjoint
+diagnostics and compare sensitivities independently.
+
+The [CS2 accuracy command](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/case_study_2#check-complex-voltages-and-gradients)
+compares complex phasors, wrapped angles and magnitudes with independent
+references. The magnitude acceptance threshold is `2e-5` p.u.
+
+The {download}`GPU voltage checks <../../demonstration_projects/case_study_2/results/anchor/59fb7be/phasors.csv>`
+cover 100 scenarios on each of 27 transmission and 48 distribution
+networks. Both solvers converged on the same 7,418 of 7,500 scenarios.
+We also solved the first scenario separately at batch size 1.
+Across converged pairs, the largest absolute complex voltage differences
+were 8.26 × 10⁻¹² p.u. against pandapower and 2.63 × 10⁻⁸ p.u. against
+OpenDSS.
 
 ## Indirect solvers: prototype limitations
 
@@ -79,8 +171,8 @@ linear solve fails. On supported NVIDIA hardware, consider
 described in {doc}`../installation` and measure memory at your intended batch size.
 
 For a complete opt-in coupled-network recipe, download
-{download}`conf/trans_distnet/gradmap_cudss.py
-<../../conf/trans_distnet/gradmap_cudss.py>`. It selects cuDSS for both networks,
+{download}`docs/reproducibility/gradmap_cudss.py
+<gradmap_cudss.py>`. It selects cuDSS for both networks,
 with 500 parallel environments and 200 GradMAP updates. Initialize and verify
 its `data_path` before training; the full comparison uses 365 daily episodes
 at 15-minute resolution. This fixed-penalty recipe is NVIDIA-only, not a new
@@ -89,31 +181,6 @@ portable default or a feasible-control guarantee.
 This recommendation is conditional: cuDSS does not guarantee nonlinear
 power-flow convergence, finite gradients of custom equations, or feasible
 operation. The combined metric alone does not identify the failure cause.
-Retained solver benchmarks support the direct-solve option; they do not prove
-that it eliminates every rejected row in a training run.
-
-Memory scopes matter: `static_matrix_bytes` in the benchmark is the retained
-device-side Z or sparse-Y storage, **not** total GPU memory. New measurements
-also report `host_dense_impedance_bytes` for CPU `Z`/`Znet`. Implicit-Zbus now
-releases its build-only Z after sensitivity setup and does not construct Znet.
-It still constructs dense Y and a temporary Z for that setup, so this is not
-a claim of entirely sparse build-time or peak CPU memory. Historical JSON is
-unchanged; its old `retains_dense_z` flag did not inspect host Znet.
-
-## Historical measurements
-
-The [archived comparison](https://github.com/PSALOxford/SAGEflex/tree/main/benchmarks/numerics/spineax)
-predates `native_lu`. It includes the original tables, inputs and
-reproduction commands for cuDSS and earlier native solvers.
-
-## Interpretation and reproduction
-
-The archived measurements exclude compilation. The transmission tests
-use a per-unit mismatch; the distribution tests use a current residual
-in amperes. The archived case118 loader used bus voltage magnitudes
-instead of generator setpoints for fixed PV voltages. The current loader
-uses the generator setpoints. The old timings do not describe the corrected
-operating point.
 
 See {doc}`../reference/networks` for solver applicability and
 {doc}`methodology` for the general benchmark contract.

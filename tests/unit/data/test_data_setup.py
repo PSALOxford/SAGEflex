@@ -82,8 +82,46 @@ def test_init_data_explicit_subpath_uses_configured_data_directory(
 
     assert destination == tmp_path / "data/profiles"
     assert not (tmp_path / "profiles").exists()
+    instructions = (destination / "README.md").read_text(encoding="utf-8")
+    assert "sageflex verify-data . --config ../../experiment.py" in instructions
     certificate = verify_data_package(destination, config=config, print_fn=lambda _: None)
     assert certificate["status"] == "passed"
+
+
+def test_reverified_network_profiles_follow_their_manifest_names(tmp_path, monkeypatch):
+    import pandas as pd
+    from sageflex import build_episode_provider
+    from sageflex.algorithms.ippo import IPPO
+    from sageflex.envs import TransDistNetEnv
+    from sageflex.examples import three_site_dispatch
+
+    monkeypatch.chdir(tmp_path)
+    config = three_site_dispatch(TransDistNetEnv, IPPO)
+    root = tmp_path / config.data_path
+    distribution = root / "distribution_demand.csv"
+    transmission = root / "transmission_demand.csv"
+    low = distribution.rename(root / "low.csv")
+    high = transmission.rename(root / "high.csv")
+    for path, scale in ((low, 0.2), (high, 0.8)):
+        frame = pd.read_csv(path)
+        frame["demand__unitless"] = scale
+        frame.to_csv(path, index=False)
+
+    for first, second, expected in ((low, high, 0.2), (high, low, 0.8)):
+        try:
+            distribution.symlink_to(first)
+            transmission.symlink_to(second)
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                pytest.skip("Creating symbolic links requires Windows developer mode.")
+            raise
+        certificate = verify_data_package(root, config=config)
+        assert {distribution.name, transmission.name} <= certificate["files"].keys()
+        with build_episode_provider(config, purpose="training") as provider:
+            batch = next(iter(provider))
+            assert batch["distribution_demand"]["demand"][0, 0, 0] == pytest.approx(expected)
+        distribution.unlink()
+        transmission.unlink()
 
 
 def test_init_verify_and_stale_certificate_boundary(tmp_path: Path) -> None:
@@ -101,7 +139,15 @@ def test_init_verify_and_stale_certificate_boundary(tmp_path: Path) -> None:
         input_fn=lambda _: next(answers),
         print_fn=lambda _: None,
     )
+    manifest_path = destination / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    demand_path = destination / "profiles/demand.csv"
+    demand_path.parent.mkdir()
+    (destination / "demand.csv").rename(demand_path)
+    manifest["groups"]["demand"]["file"] = "profiles/demand.csv"
+    manifest_path.write_text(json.dumps(manifest))
     certificate = verify_data_package(destination, print_fn=lambda _: None)
+    assert "profiles/demand.csv" in certificate["files"]
     plan = json.loads((destination / "data-plan.json").read_text())
     requirements = build_profile_requirements(
         [
@@ -161,12 +207,11 @@ def test_init_verify_and_stale_certificate_boundary(tmp_path: Path) -> None:
     assert (destination / CERTIFICATE_FILENAME).read_bytes() == certificate_bytes
     require_verified_data(destination, requirements)
 
-    demand_path = destination / "demand.csv"
     demand_path.write_bytes(demand_path.read_bytes() + b"\n")
     with pytest.raises(ValueError, match="changed after verification"):
         require_verified_data(destination, requirements)
 
-    bundled_source = ROOT / "src/sageflex/data/envs/realistic_default_data"
+    bundled_source = ROOT / "src/sageflex/examples/datasets/realistic_default"
     with pytest.raises(FileNotFoundError, match="missing data-plan.json"):
         require_verified_data(bundled_source, requirements)
 

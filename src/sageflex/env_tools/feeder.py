@@ -288,7 +288,7 @@ def build_coupled_network(
         meter_indices.append(jnp.asarray(indices, dtype=jnp.int32))
         zero_power = jnp.zeros((len(indices),), dtype=jnp.float32)
         baseline = distribution.solve_pf(zero_power, zero_power)
-        baselines.append(float(baseline.substation_p_kW) / 1000.0)
+        baselines.append(float(baseline.slack_p_kW) / 1000.0)
     # With no explicit transmission scale, this scaled feeder baseline
     # calibrates the coupling gain used by the transmission core.
     transmission = TransmissionNetwork.create(

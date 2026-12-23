@@ -107,12 +107,12 @@ def test_standalone_distribution_loads_support_jit_vmap_and_grad():
     scales = jnp.asarray([0.8, 1.0], dtype=jnp.float64)
     batched = jax.jit(jax.vmap(solve))(scales)
     assert np.all(batched.status.converged)
-    np.testing.assert_allclose(batched.substation_p_kW[1], nominal.substation_p_kW)
-    gradient = jax.jit(jax.grad(lambda scale: solve(scale).substation_p_kW))(scales[0])
+    np.testing.assert_allclose(batched.slack_p_kW[1], nominal.slack_p_kW)
+    gradient = jax.jit(jax.grad(lambda scale: solve(scale).slack_p_kW))(scales[0])
     difference = jnp.float64(0.001)
     finite_difference = (
-        solve(scales[0] + difference).substation_p_kW
-        - solve(scales[0] - difference).substation_p_kW
+        solve(scales[0] + difference).slack_p_kW
+        - solve(scales[0] - difference).slack_p_kW
     ) / (2 * difference)
     np.testing.assert_allclose(gradient, finite_difference, rtol=2e-3)
 
@@ -148,7 +148,7 @@ def test_standalone_transmission_preserves_case_bus_types_and_warm_start():
         power.imag[case.pq_idx], case.q_inj[case.pq_idx], atol=2e-5
     )
     np.testing.assert_allclose(
-        cold.substation_p_kW,
+        cold.slack_p_kW,
         power.real[case.slack_idx].sum() * case.base_mva * 1000,
         rtol=1e-6,
     )
@@ -183,7 +183,7 @@ def test_standalone_coupled_network_needs_no_agent_or_episode_configuration():
     independent = distribution.solve_pf()
     np.testing.assert_allclose(
         solved.measurements.feeder_p_kW,
-        np.repeat(independent.substation_p_kW, 2),
+        np.repeat(independent.slack_p_kW, 2),
         rtol=1e-6,
     )
 
@@ -205,7 +205,7 @@ def test_standalone_coupled_network_needs_no_agent_or_episode_configuration():
     assert bool(mixed_pf.status.converged)
     np.testing.assert_allclose(
         mixed_pf.measurements.feeder_p_kW[1],
-        lighter.solve_pf().substation_p_kW,
+        lighter.solve_pf().slack_p_kW,
         rtol=1e-6,
     )
 
@@ -223,8 +223,8 @@ class LossyCopperNetwork:
 
     meter_to_bus: chex.Array  # int32 (A,)
     loss_fraction: float = struct.field(pytree_node=False, default=0.05)
-    substation_import_limit_kW: float = struct.field(pytree_node=False, default=10.0)
-    substation_export_limit_kW: float = struct.field(pytree_node=False, default=8.0)
+    pcc_import_limit_kW: float = struct.field(pytree_node=False, default=10.0)
+    pcc_export_limit_kW: float = struct.field(pytree_node=False, default=8.0)
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
     @property
@@ -250,8 +250,8 @@ class LossyCopperNetwork:
                 dtype=np.float32,
             )
         return NetworkNumericBounds(
-            substation_p_abs_kW=p_bound,
-            substation_q_abs_kVAr=np.float32(aggregate_q_abs_kVAr),
+            slack_p_abs_kW=p_bound,
+            slack_q_abs_kVAr=np.float32(aggregate_q_abs_kVAr),
             voltage_abs_pu=np.float32(1.0),
             line_current_abs_A=np.float32(0.0),
             line_flow_abs_MVA=np.float32(0.0),
@@ -264,23 +264,23 @@ class LossyCopperNetwork:
             p_kW, q_kVAr, int(self.meter_to_bus.shape[0])
         )
         loss_kW = jnp.sum(jnp.abs(p_kW)) * self.loss_fraction
-        substation_p_kW = jnp.sum(p_kW, dtype=jnp.float32) + loss_kW
-        substation_q_kVAr = jnp.sum(q_kVAr, dtype=jnp.float32)
+        slack_p_kW = jnp.sum(p_kW, dtype=jnp.float32) + loss_kW
+        slack_q_kVAr = jnp.sum(q_kVAr, dtype=jnp.float32)
         finite = jnp.all(
             jnp.stack(
                 (
                     jnp.all(jnp.isfinite(p_kW)),
                     jnp.all(jnp.isfinite(q_kVAr)),
-                    jnp.isfinite(substation_p_kW),
-                    jnp.isfinite(substation_q_kVAr),
+                    jnp.isfinite(slack_p_kW),
+                    jnp.isfinite(slack_q_kVAr),
                     jnp.isfinite(loss_kW),
                 )
             )
         )
         return PowerFlowOutput(
             solver_state=(),
-            substation_p_kW=substation_p_kW,
-            substation_q_kVAr=substation_q_kVAr,
+            slack_p_kW=slack_p_kW,
+            slack_q_kVAr=slack_q_kVAr,
             status=SolverStatus(
                 converged=jnp.asarray(finite, dtype=jnp.bool_),
                 residual=jnp.where(finite, 0.0, jnp.inf).astype(jnp.float32),
@@ -323,8 +323,8 @@ class PythonOutputBoundCopperNetwork(LossyCopperNetwork):
     ) -> NetworkNumericBounds:
         del aggregate_p_abs_kW
         return NetworkNumericBounds(
-            substation_p_abs_kW=1.0,
-            substation_q_abs_kVAr=np.float32(aggregate_q_abs_kVAr),
+            slack_p_abs_kW=1.0,
+            slack_q_abs_kVAr=np.float32(aggregate_q_abs_kVAr),
             voltage_abs_pu=np.float32(1.0),
             line_current_abs_A=np.float32(0.0),
             line_flow_abs_MVA=np.float32(0.0),
@@ -372,10 +372,10 @@ class MalformedCopperNetwork(LossyCopperNetwork):
             return result.replace(status=())
         if self.fault == "state_signature":
             return result.replace(solver_state=jnp.asarray(0.0, dtype=jnp.float32))
-        if self.fault == "substation_p":
-            return result.replace(substation_p_kW=jnp.asarray(0, dtype=jnp.int32))
-        if self.fault == "substation_q":
-            return result.replace(substation_q_kVAr=jnp.zeros((1,), dtype=jnp.float32))
+        if self.fault == "slack_p":
+            return result.replace(slack_p_kW=jnp.asarray(0, dtype=jnp.int32))
+        if self.fault == "slack_q":
+            return result.replace(slack_q_kVAr=jnp.zeros((1,), dtype=jnp.float32))
         if self.fault == "converged":
             return result.replace(
                 status=result.status.replace(converged=jnp.asarray(1, dtype=jnp.int32))
@@ -474,8 +474,8 @@ class CounterDistributionNetwork:
         aggregate_q_abs_kVAr: np.float32,
     ) -> NetworkNumericBounds:
         return NetworkNumericBounds(
-            substation_p_abs_kW=np.float32(aggregate_p_abs_kW),
-            substation_q_abs_kVAr=np.float32(aggregate_q_abs_kVAr),
+            slack_p_abs_kW=np.float32(aggregate_p_abs_kW),
+            slack_q_abs_kVAr=np.float32(aggregate_q_abs_kVAr),
             voltage_abs_pu=np.float32(1.0),
             line_current_abs_A=np.float32(0.0),
             line_flow_abs_MVA=np.float32(0.0),
@@ -491,8 +491,8 @@ class CounterDistributionNetwork:
         zero = jnp.asarray(0.0, dtype=jnp.float32)
         return PowerFlowOutput(
             solver_state=next_state,
-            substation_p_kW=jnp.sum(p_kW, dtype=jnp.float32),
-            substation_q_kVAr=jnp.sum(q_kVAr, dtype=jnp.float32),
+            slack_p_kW=jnp.sum(p_kW, dtype=jnp.float32),
+            slack_q_kVAr=jnp.sum(q_kVAr, dtype=jnp.float32),
             status=SolverStatus(
                 converged=jnp.asarray(True, dtype=jnp.bool_),
                 residual=zero,
@@ -541,8 +541,8 @@ class FixedTransmissionCore:
     ):
         return PowerFlowOutput(
             solver_state=solver_state,
-            substation_p_kW=jnp.float32(0),
-            substation_q_kVAr=jnp.float32(0),
+            slack_p_kW=jnp.float32(0),
+            slack_q_kVAr=jnp.float32(0),
             status=SolverStatus(
                 converged=jnp.asarray(self.is_converged),
                 residual=jnp.float32(0),
@@ -602,7 +602,7 @@ def test_distribution_meter_placement_requires_both_delta_phases() -> None:
             jnp.asarray([0.1, -0.1], dtype=jnp.float32),
         )
         assert bool(solved.status.converged)
-        assert bool(jnp.isfinite(solved.substation_p_kW))
+        assert bool(jnp.isfinite(solved.slack_p_kW))
 
 
 def test_feeder_base_load_scale_changes_only_base_injections() -> None:
@@ -739,8 +739,8 @@ def test_copper_plate_capacity_outputs_match_frozen_golden_values(
 ):
     network = CopperPlateNetwork.create(
         num_meters=1,
-        substation_import_limit_kW=10.0,
-        substation_export_limit_kW=8.0,
+        pcc_import_limit_kW=10.0,
+        pcc_export_limit_kW=8.0,
     )
     env = _single_agent_env(network=network)
     power_flow_output = network.solve_pf(
@@ -756,22 +756,22 @@ def test_copper_plate_capacity_outputs_match_frozen_golden_values(
     metrics = env.aggregate_agent_metrics(state, device_output.buffers)
     output = env.constraints(state, actions, device_output, metrics, power_flow_output, state)
 
-    np.testing.assert_allclose(power_flow_output.substation_p_kW, p_kW)
+    np.testing.assert_allclose(power_flow_output.slack_p_kW, p_kW)
     np.testing.assert_allclose(
-        output.raw_global_violations["substation_kW"], expected_violation_kW
+        output.raw_global_violations["pcc_kW"], expected_violation_kW
     )
     np.testing.assert_allclose(
-        output.raw_global_margins["substation_kW"], expected_margin_kW
+        output.raw_global_margins["pcc_kW"], expected_margin_kW
     )
     np.testing.assert_allclose(
-        output.normalised_global_violations["substation"],
+        output.normalised_global_violations["pcc"],
         expected_violation_kW / 240.0,
     )
     np.testing.assert_allclose(
-        output.normalised_global_margins["substation"],
+        output.normalised_global_margins["pcc"],
         expected_margin_kW / 240.0,
     )
-    assert bool(output.global_applicability["substation"])
+    assert bool(output.global_applicability["pcc"])
 
 
 def test_network_block_boundary_locks_import_positive_float32_meter_arrays():
@@ -781,16 +781,16 @@ def test_network_block_boundary_locks_import_positive_float32_meter_arrays():
         jnp.asarray([0.4, -0.1], dtype=jnp.float32),  # float32 (A,)
     )
 
-    np.testing.assert_allclose(result.substation_p_kW, 1.15)
-    np.testing.assert_allclose(result.substation_q_kVAr, 0.3)
+    np.testing.assert_allclose(result.slack_p_kW, 1.15)
+    np.testing.assert_allclose(result.slack_q_kVAr, 0.3)
     np.testing.assert_allclose(result.measurements.loss_kW, 0.15)
 
 
 def test_copper_plate_marks_finite_input_sum_overflow_as_failed() -> None:
     network = CopperPlateNetwork.create(
         num_meters=2,
-        substation_import_limit_kW=10.0,
-        substation_export_limit_kW=8.0,
+        pcc_import_limit_kW=10.0,
+        pcc_export_limit_kW=8.0,
     )
     maximum = jnp.finfo(jnp.float32).max
     result = network.solve_pf(
@@ -798,7 +798,7 @@ def test_copper_plate_marks_finite_input_sum_overflow_as_failed() -> None:
         jnp.zeros((2,), dtype=jnp.float32),
     )
 
-    assert bool(jnp.isinf(result.substation_p_kW))
+    assert bool(jnp.isinf(result.slack_p_kW))
     assert not bool(result.status.converged)
     assert bool(jnp.isinf(result.status.residual))
     assert result.status.converged.dtype == jnp.bool_
@@ -906,7 +906,7 @@ def test_unrolled_derivative_reports_fixed_step_failure_status() -> None:
             jnp.reshape(active_power_kW, (1,)).astype(jnp.float32),
             jnp.zeros((1,), dtype=jnp.float32),
         )
-        return failed_step.substation_p_kW
+        return failed_step.slack_p_kW
 
     failed_gradient = jax.grad(failed_slack_power)(jnp.float32(1.0e5))
     assert bool(jnp.isnan(failed_gradient))
@@ -976,7 +976,7 @@ def test_coupled_network_block_retains_stateful_distribution_state_under_scan():
     assert not bool(failed.solve_pf(meter_p, meter_q).status.converged)
 
 
-def test_custom_copper_network_block_uses_task_defined_substation_plot(
+def test_custom_copper_network_block_uses_task_defined_pcc_plot(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -998,7 +998,7 @@ def test_custom_copper_network_block_uses_task_defined_substation_plot(
     plot_rollout(env, rollout, save_path=output_path)
 
     assert output_path.is_file()
-    assert "Substation Power (kW)" in {axis.get_ylabel() for axis in plt.gcf().axes}
+    assert "Total PCC power (kW)" in {axis.get_ylabel() for axis in plt.gcf().axes}
     plt.close(plt.gcf())
 
 
@@ -1076,7 +1076,7 @@ def test_failed_solver_reports_failure_and_applies_only_explicit_penalty():
     assert float(time_step.rewards["home_0"]) == 0.0
     assert float(time_step.costs.normalised_global_extra) == 0.0
     assert "network_failure" not in time_step.constraints.normalised_global_violations
-    assert not bool(time_step.constraints.global_applicability["substation"])
+    assert not bool(time_step.constraints.global_applicability["pcc"])
     assert not bool(telemetry["network_solver_converged"])
     assert float(telemetry["network_solver_residual"]) == 2.0
     assert int(telemetry["network_solver_iterations"]) == 3
@@ -1108,4 +1108,4 @@ def test_nonfinite_copper_input_is_reported_without_coercion():
     )
 
     assert not bool(result.status.converged)
-    assert not bool(jnp.isfinite(result.substation_p_kW))
+    assert not bool(jnp.isfinite(result.slack_p_kW))

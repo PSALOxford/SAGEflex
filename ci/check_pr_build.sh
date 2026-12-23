@@ -25,12 +25,12 @@ export XDG_CACHE_HOME="${XDG_CACHE_HOME:-${sageflex_preflight_tmp_root%/}/sagefl
 export JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}"
 
 uv run python ci/prepare_verified_data.py \
-  conf/hems/ippo_smoke_2node.py \
-  conf/hems/prdl_ippo_smoke_2node.py
+  tests/configs/hems/ippo_smoke_2node.py \
+  tests/configs/hems/prdl_ippo_smoke_2node.py
 if [[ "$run_full_suite" == true ]]; then
   bash ci/tests.sh
 else
   bash ci/check_platform.sh
 fi
-uv run sageflex train conf/hems/ippo_smoke_2node.py
-uv run sageflex train conf/hems/prdl_ippo_smoke_2node.py
+uv run sageflex train tests/configs/hems/ippo_smoke_2node.py
+uv run sageflex train tests/configs/hems/prdl_ippo_smoke_2node.py

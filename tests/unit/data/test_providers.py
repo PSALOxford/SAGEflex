@@ -1077,10 +1077,12 @@ def test_profile_cache_invalidates_when_source_csv_changes(
     first.close()
 
     demand_path = Path(profile_assignments["path"]) / "demand.csv"
-    frame = pd.read_csv(demand_path)
-    first_source_row = (frame["device_id"] == "demand_a") & (frame["time_idx"] == 0)
-    frame.loc[first_source_row, "demand__unitless"] = first_value + 0.123456
-    frame.to_csv(demand_path, index=False)
+    stamp = demand_path.stat()
+    original = demand_path.read_bytes()
+    changed = original.replace(b"demand_a,0.32", b"demand_a,0.52", 1)
+    assert len(changed) == len(original) and changed != original
+    demand_path.write_bytes(changed)
+    os.utime(demand_path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
 
     second = _build_provider(
         (agent_configs, profile_assignments),
@@ -1118,7 +1120,8 @@ def test_dataset_identity_is_portable_while_cache_key_is_local(
         )
         assert len(source.dataset_identity.content_sha256) == 64
         assert source.cache_key != copied.cache_key
-        assert source.cache_key != retouched.cache_key
+        assert source.cache_key == retouched.cache_key
+        assert retouched.profile_cache_hit
         assert source.profile_cache_path.name == source.cache_key
         assert copied.profile_cache_path.name == copied.cache_key
     finally:
@@ -1162,28 +1165,16 @@ def test_dataset_content_hash_covers_manifest_and_every_required_csv(
         changed.close()
 
 
-def test_cache_hit_reuses_stored_portable_identity_without_hashing_sources(
-    mixed_config: ProviderConfig,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    first = _build_provider(mixed_config)
-    expected_identity = first.dataset_identity
-    first.close()
-
-    def fail_source_hash(**_: object) -> None:
-        raise AssertionError("A local cache hit must not hash source CSV bytes.")
-
-    monkeypatch.setattr(
-        profile_cache_module,
-        "build_portable_dataset_identity",
-        fail_source_hash,
-    )
-    second = _build_provider(mixed_config)
-    try:
-        assert second.profile_cache_hit is True
-        assert second.dataset_identity == expected_identity
-    finally:
-        second.close()
+def test_cache_rejects_corrupted_arrays(mixed_config: ProviderConfig) -> None:
+    with _build_provider(mixed_config) as first:
+        cached = first.profile_cache_path / "timeline.npy"
+    with cached.open("r+b") as stream:
+        stream.seek(-1, os.SEEK_END)
+        last = stream.read(1)
+        stream.seek(-1, os.SEEK_END)
+        stream.write(bytes([last[0] ^ 1]))
+    with pytest.raises(ValueError, match="cache checksum"):
+        _build_provider(mixed_config)
 
 
 def test_profile_cache_identity_includes_target_scales(

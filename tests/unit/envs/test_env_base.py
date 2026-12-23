@@ -234,14 +234,14 @@ def _provider_for(
 
 def _params(
     capacity_scale: float = 1.0,
-    substation_import_limit: float = 10.0,
-    substation_export_limit: float = 8.0,
+    pcc_import_limit: float = 10.0,
+    pcc_export_limit: float = 8.0,
     solver_failure_penalty: float = 0.0,
 ) -> EnvironmentParameters:
     return EnvironmentParameters(
         capacity_scale=capacity_scale,
-        substation_import_limit=substation_import_limit,
-        substation_export_limit=substation_export_limit,
+        pcc_import_limit=pcc_import_limit,
+        pcc_export_limit=pcc_export_limit,
         solver_failure_penalty=solver_failure_penalty,
     )
 
@@ -681,7 +681,7 @@ def test_hems_step_includes_passive_net_load():
         actions,
     )
 
-    assert float(next_state.substation_p_kW) == pytest.approx(1.0)
+    assert float(next_state.slack_p_kW) == pytest.approx(1.0)
     np.testing.assert_allclose(
         np.asarray(time_step.costs.raw_agent),
         np.asarray([0.2], dtype=np.float32),
@@ -1158,7 +1158,7 @@ def test_step_done_at_episode_end():
     assert float(time_step.discount) == 0.0
 
 
-def test_step_infos_use_substation_constraint_namespace():
+def test_step_infos_use_pcc_constraint_namespace():
     env = _two_agent_battery_env()
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(3)) for a in env.agents}
@@ -1166,9 +1166,9 @@ def test_step_infos_use_substation_constraint_namespace():
 
     normalised = time_step.constraints.normalised_global_violations
     raw = time_step.constraints.raw_global_violations
-    assert "substation" in normalised
-    assert np.isfinite(float(normalised["substation"]))
-    assert set(raw) == {"substation_kW"}
+    assert "pcc" in normalised
+    assert np.isfinite(float(normalised["pcc"]))
+    assert set(raw) == {"pcc_kW"}
     assert np.isfinite(float(next(iter(raw.values()))))
 
 
@@ -1245,7 +1245,7 @@ def test_idle_battery_soc_unchanged(mixed_home_env):
     )
 
 
-def test_substation_violation_is_positive_when_capacity_is_tight():
+def test_pcc_violation_is_positive_when_capacity_is_tight():
     configs = [
         {
             "agent_name": "home_0",
@@ -1260,7 +1260,7 @@ def test_substation_violation_is_positive_when_capacity_is_tight():
         agent_configs=configs,
         dt=1.0,
         environment_parameters=_params(
-            substation_import_limit=0.1, substation_export_limit=0.1
+            pcc_import_limit=0.1, pcc_export_limit=0.1
         ),
         episode_provider=_provider_for(configs),
     )
@@ -1270,4 +1270,4 @@ def test_substation_violation_is_positive_when_capacity_is_tight():
         "home_1": jnp.array([1.0], dtype=jnp.float32),
     }
     _, time_step = _step(env, jax.random.PRNGKey(0), state, actions)
-    assert float(time_step.constraints.raw_global_violations["substation_kW"]) > 0.0
+    assert float(time_step.constraints.raw_global_violations["pcc_kW"]) > 0.0

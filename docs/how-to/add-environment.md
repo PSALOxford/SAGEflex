@@ -38,7 +38,7 @@ format these arrays as agent dictionaries. See the
 ## Select it in the config
 
 ```python
-from research_hems import ResearchHEMS
+from envs.research_hems import ResearchHEMS
 
 config = dict(
     environment=ResearchHEMS,
@@ -51,20 +51,19 @@ module-qualified identity and reconstruct its source.
 
 ## Complete example and invocation
 
-Download {download}`research_hems.py <../tutorials/examples/research_hems.py>`
-and {download}`research_hems_experiment.py <../tutorials/examples/research_hems_experiment.py>`,
-copy them into one local project directory, then run:
+Create a project with `sageflex init my-project`. Save
+{download}`research_hems.py <../tutorials/examples/research_hems.py>` in
+`my-project/envs/` and
+{download}`research_hems_experiment.py <../tutorials/examples/research_hems_experiment.py>`
+in `my-project/conf/`. This experiment selects `StartupLockoutHEMS`, a
+subclass of `ResearchHEMS`.
 
 ```shell
-mkdir -p projects/research_hems
-cp docs/tutorials/examples/research_hems.py projects/research_hems/research_hems.py
-cp docs/tutorials/examples/research_hems_experiment.py projects/research_hems/experiment.py
-uv run sageflex init-data --config projects/research_hems/experiment.py
-uv run sageflex verify-data data/tutorial_custom_env \
-  --config projects/research_hems/experiment.py
-uv run sageflex train projects/research_hems/experiment.py
+cd my-project
+uv run sageflex init-data --config conf/research_hems_experiment.py
+uv run sageflex verify-data data/tutorial_custom_env --config conf/research_hems_experiment.py
+uv run sageflex train conf/research_hems_experiment.py
 ```
 
-The repository ignores `projects/`; the downloaded documentation examples are
-the maintained, tested copies. Detailed method contracts are in
+Detailed method contracts are in
 {doc}`../custom-environment` and {doc}`../reference/environment-contract`.

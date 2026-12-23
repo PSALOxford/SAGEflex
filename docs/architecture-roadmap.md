@@ -428,7 +428,7 @@ Installable project scripts should replace direct execution of files under
 ```bash
 sageflex train conf/hems/ippo.py
 sageflex evaluate runs/2026-07-31_ippo_hems
-sageflex inspect-data src/sageflex/data/envs/example_device_data
+sageflex inspect-data src/sageflex/examples/datasets/example_device
 sageflex benchmark conf/hems/ippo_smoke_2node.py
 ```
 
@@ -473,7 +473,7 @@ with sageflex.build_experiment(config, purpose="evaluation") as runtime:
     )
 ```
 
-`load_config` returns only immutable user intent. `build_experiment` returns an
+`load_config` returns editable experiment settings. `build_experiment` returns an
 `ExperimentRuntime` containing the resolved metadata, scenario source,
 environment, and environment parameters. Runtime objects never get written
 back into `ExperimentConfig`. `ExperimentRuntime` is a context manager that
@@ -508,17 +508,17 @@ comparison that proves the customization changed behavior.
 Separate user-authored configuration from built runtime objects:
 
 ```text
-ExperimentConfig (immutable user intent)
-    -> validate and resolve once
-ResolvedExperiment (paths, names, data identities, derived dimensions)
+Training config (editable dataclass)
+    -> copy settings and resolve the experiment
+Run snapshot (settings, data identities, derived dimensions)
     -> build
 ExperimentRuntime (scenario source, env, params, algorithm, logger)
 ```
 
 Rules:
 
-- config dataclasses are frozen;
-- mappings exposed by configs are immutable or copied during validation;
+- users can edit training dataclasses and their nested settings;
+- each experiment takes its own copy before building the runtime;
 - derived values such as `num_agents` and `action_dim` are not user fields;
 - providers, environments, and model parameters are never inserted into the
   user config;
@@ -754,7 +754,7 @@ device bounds with reduction-error guards and rejects unsafe configurations
 before tracing.
 
 `NetworkStep` has a small common shell: updated network state, scalar
-substation P/Q, and `SolverStatus(converged: bool[], residual: float32[],
+slack P/Q, and `SolverStatus(converged: bool[], residual: float32[],
 iterations: int32[])`. Its `measurements` field is a network-specific typed
 pytree. A copper-plate network uses an empty measurements pytree; a distribution
 network may return typed bus-voltage and line-loading arrays. The contract never
@@ -1030,12 +1030,11 @@ Use a transparent directory rather than a database or tracking service:
 
 ```text
 runs/2026-07-31_153012_ippo_hems/
-  config.py                  original user config, copied as text
+  config.py                  final Python settings for replay
   resolved_config.json       normalized, serializable values
   metadata.json              versions, git state, shapes, device, timings
   source.json                module/qualified-name and source hashes
   source.patch               tracked dirty diff, when present
-  local_source/              referenced untracked/local modules, when needed
   dataset.json               release digest, local cache key, split IDs
   checkpoints/
     resume_<update>.msgpack  full learner and iterator state
@@ -1068,14 +1067,10 @@ At minimum, metadata records:
 - compilation and steady-state training time separately;
 - checkpoint format version.
 
-The copied config preserves config-local functions. Referenced untracked local
-modules are copied selectively into `local_source/`; the runner must not archive
-the entire repository or datasets. If a callable is a closure, lambda, generated
-object, or otherwise cannot be tied to captured source, metadata marks the run
-as non-reconstructable with the exact reason. JSON is never claimed to recreate
-Python callables by itself. Ad-hoc local training may proceed with that marker;
-`sageflex benchmark` and published reference-result generation fail unless both
-source provenance and portable dataset identity are reconstructable.
+Each training run writes the effective parameters to `config.py`. Configured
+classes and functions refer to their importable definitions. Researchers keep
+the corresponding project modules and dependencies available. The run records
+package and callable hashes and the original input text when supplied.
 
 Weights & Biases or another service may mirror these records, but local files
 are authoritative and training must work without a network account.
@@ -1168,7 +1163,7 @@ Logging occurs only at learner-chunk/evaluation boundaries so scalar extraction
 does not introduce per-step or per-update device synchronization.
 
 An offline run remains complete locally and may later use a command such as
-`sageflex sync runs/<run> --wandb` or `sageflex sync sweeps/<sweep> --wandb`.
+`sageflex sync results/runs/<run> --wandb` or `sageflex sync sweeps/<sweep> --wandb`.
 Repeated sync is idempotent through stored remote IDs. Offline mode requires
 the optional dependency and an explicit intended entity but no credentials;
 online logging and later sync also require credentials. If the selected mode's
@@ -1381,7 +1376,7 @@ src/sageflex/
   __init__.py                 tiny, explicit public exports only
   api.py                      load_config, build_experiment, train, evaluate
   cli.py                      installable `sageflex` command
-  config.py                   immutable experiment config and resolution
+  config.py                   editable experiment configuration
 
   envs/
     builder.py                Python-side validation and construction
@@ -1450,7 +1445,7 @@ Behavior-preserving phases must compare results against a frozen baseline.
 
 **Status:** complete and independently reviewed on 2026-07-31. The accepted
 evidence includes clean-clone CPU/GPU/import records in
-`benchmarks/architecture/baselines/2026-07-31-current.json`, executable shape
+`tests/benchmarks/architecture/baselines/2026-07-31-current.json`, executable shape
 contracts, split-safety tests, numerical compatibility tests, and the legacy
 `HEMS-v0/action-v1` differentiability certificate over `BlockNetworkSimple`.
 Distribution and
@@ -1549,7 +1544,7 @@ boundaries, explicit discount semantics, no auto-reset, opt-in telemetry, and
 strict action/state/timestep specs. Trainers, evaluation, visualization, and
 all six executable tutorials use that contract; the copied JaxMARL base and
 wrapper are gone. Clean-clone CPU/GPU records are stored in
-`benchmarks/architecture/baselines/2026-07-31-phase2-runtime.json`. On the
+`tests/benchmarks/architecture/baselines/2026-07-31-phase2-runtime.json`. On the
 reference GPU, the 500-update run measured 10.33 seconds JIT, 31.41 seconds
 steady state, 764,087.87 environment steps/second, and 120,137,216 bytes peak
 device allocation, passing the five-percent regression gate.
@@ -1626,7 +1621,7 @@ Acceptance:
 - exact-size typed batching and no-padding memory properties remain intact;
 - unsafe device, owner, local-cost, named-constraint, reactive-power, and
   network-input reductions are rejected at startup from explicit float32 bounds;
-- every network declares finite successful-output bounds for substation power
+- every network declares finite successful-output bounds for slack power
   and physical measurements, and environment shells independently turn an
   out-of-domain output into the documented solver-failure path;
 - each independent state, profile, and network PR reports compile time,
@@ -1830,17 +1825,6 @@ NVIDIA RTX A6000 (driver 610.43.02) in 224.80 seconds. Its saved first/last-100
 update mean costs fall from 14.476 to 11.536, 19.142 to 16.811, 21.305 to
 18.398, and 21.255 to 18.411 GBP. This is practical end-to-end customization
 evidence, not a multi-seed convergence claim.
-
-The committed {doc}`benchmarks` evidence records CPU and GPU compile time,
-throughput, host/device memory, hardware, runtime, source, data, and exact
-replay commands. The {doc}`science-baselines` page is generated from three
-schema-validated, clean-source GPU records sharing one commit, lockfile, and
-dataset identity. Their three-seed held-out costs are 27.549373 ± 0.230003 GBP
-for HEMS, 921.683852 ± 104.531726 GBP for distribution, and 931.936549 ±
-93.691273 GBP for transmission-distribution. These are practical protocol
-calibrations, not convergence, feasibility, safety, or differentiability
-claims; all recorded constraint outcomes remain visible and only the dedicated
-HEMS fixture is certified.
 
 The `performance evidence` workflow now measures the accepted frozen
 state-layout spike plus the real HEMS profile-gather and network-scan paths at

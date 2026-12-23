@@ -19,7 +19,7 @@ from sageflex.networks.transmission_distribution import (
 )
 
 from sageflex.evaluation.rollouts import RolloutTrace
-from sageflex.viz_tools.network_series import substation_power_series
+from sageflex.viz_tools.network_series import slack_power_series
 
 
 _MAX_INDIVIDUAL_TRACES = 8
@@ -225,7 +225,7 @@ def _plot_system_panel(
     interval_edges: np.ndarray,
     device_net_load: np.ndarray,
     agent_net_load: np.ndarray,
-    substation_p_kW: np.ndarray,
+    slack_p_kW: np.ndarray,
 ) -> None:
     # Use actual meter contributions for every type, including custom
     # passive devices. All curves use consumption-positive power.
@@ -244,7 +244,7 @@ def _plot_system_panel(
             baseline=None,
             label=label,
         )
-    network_exchange = substation_p_kW - agent_net_load.sum(axis=1)
+    network_exchange = slack_p_kW - agent_net_load.sum(axis=1)
     if not np.allclose(network_exchange, 0.0, atol=1e-5):
         ax.stairs(
             network_exchange,
@@ -252,30 +252,31 @@ def _plot_system_panel(
             baseline=None,
             label="network demand and losses",
         )
+    power_label = "Total PCC power" if "pcc" in env.global_constraint_names else "Total slack power"
     ax.stairs(
-        substation_p_kW,
+        slack_p_kW,
         interval_edges,
         baseline=None,
         color="black",
         linewidth=2.0,
-        label="grid import",
+        label=power_label,
     )
     network = env.network
-    if hasattr(network, "substation_import_limit_kW"):
+    if hasattr(network, "pcc_import_limit_kW"):
         ax.axhline(
-            float(network.substation_import_limit_kW),
+            float(network.pcc_import_limit_kW),
             color="red",
             linestyle="--",
             label="network import rating",
         )
-    if hasattr(network, "substation_export_limit_kW"):
+    if hasattr(network, "pcc_export_limit_kW"):
         ax.axhline(
-            -float(network.substation_export_limit_kW),
+            -float(network.pcc_export_limit_kW),
             color="green",
             linestyle="--",
             label="network export rating",
         )
-    ax.set_title("System power and grid exchange")
+    ax.set_title("System power")
     ax.set_ylabel("Power (kW)")
 
 
@@ -398,7 +399,6 @@ def plot_dispatch(
     device_power = np.asarray(telemetry["device_action_power_kW"], dtype=np.float32)
     device_net_load = np.asarray(telemetry["device_net_load_kW"], dtype=np.float32)
     agent_net_load = np.asarray(telemetry["agent_net_load_kW"], dtype=np.float32)
-    substation_p_kW = np.asarray(telemetry["substation_power_kW"], dtype=np.float32)
 
     network_converged = np.asarray(
         telemetry.get("network_solver_converged", np.ones(num_steps, dtype=bool)),
@@ -408,7 +408,7 @@ def plot_dispatch(
         telemetry.get("distribution_power_flow_converged", network_converged),
         dtype=bool,
     )
-    substation_p_kW = substation_power_series(telemetry)
+    slack_p_kW = slack_power_series(telemetry)
 
     selected_agents = tuple(env.agents if agents is None else agents)
     if not selected_agents or set(selected_agents) - set(env.agents):
@@ -433,7 +433,7 @@ def plot_dispatch(
         interval_edges=interval_edges,
         device_net_load=device_net_load,
         agent_net_load=agent_net_load,
-        substation_p_kW=substation_p_kW,
+        slack_p_kW=slack_p_kW,
     )
 
     panels.append(system_panel)

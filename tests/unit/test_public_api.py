@@ -142,7 +142,7 @@ def test_explicit_environment_class_is_constructed():
         def __init__(self, **kwargs):
             self.kwargs = kwargs
 
-    PROVIDER = object()
+    provider = SimpleNamespace(interval_seconds=900, episode_length=4)
 
     def _config(**overrides):
         fields = dict(
@@ -150,6 +150,7 @@ def test_explicit_environment_class_is_constructed():
             environment_options={},
             hours=1.0,
             dt=0.25,
+            episode_length=4,
             network_name="hems",
             action_type="continuous",
             discrete_action_bins=5,
@@ -161,16 +162,17 @@ def test_explicit_environment_class_is_constructed():
     env = build_environment(
         _config(agent_configs=[{"agent_name": "home_0"}]),
         data_split="test",
-        episode_provider=PROVIDER,
+        episode_provider=provider,
     )
 
     assert type(env) is _ProjectEnvironment
+    assert env.kwargs["episode_provider"] is provider
     assert env.kwargs == {
         "discrete_action_bins": 5,
         "action_type": "continuous",
         "agent_configs": [{"agent_name": "home_0"}],
         "dt": 0.25,
-        "episode_provider": PROVIDER,
+        "episode_provider": provider,
         "hours": 1,
         "data_split": "test",
         "network_name": "hems",

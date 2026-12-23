@@ -2,7 +2,7 @@
 
 from sageflex.algorithms.ippo import IPPO
 
-from research_hems import StartupLockoutHEMS
+from envs.research_hems import StartupLockoutHEMS
 
 
 config = dict(
@@ -48,7 +48,7 @@ config = dict(
         "temp_step": 50.0,
         "temp_end": 50.0,
         "gen_ramp": 0.0,
-        "substation": 50.0,
+        "pcc": 50.0,
     },
     profile_assignments={
         "assignment": {

@@ -84,10 +84,10 @@ r_{a,t} = -\frac{\widetilde C_{a,t}}{1000}
 - C^{\mathrm{failure}}_t.
 $$
 
-Constraint signals remain separate. A soft-constrained algorithm adds fixed
-penalties in its learning objective. A primal-dual algorithm updates
-multipliers. Neither method projects, shields, or verifies an action.
-Neither method guarantees that a rollout satisfies all constraints.
+Constraint signals remain separate. Standard algorithms apply fixed penalties.
+Primal-dual algorithms update multipliers. The validation criterion only ranks
+saved policies. It cannot enforce physical feasibility during training or
+guarantee that a rollout satisfies all constraints.
 
 ## Constraint values
 
@@ -133,7 +133,7 @@ Its numerical value retains an hours factor and changes with time resolution.
 Use raw constraint KPIs to interpret physical violations.
 
 The maintained device constraints are battery state-of-charge step/end,
-heat-pump temperature step/end, and generator ramp. HEMS adds substation
+heat-pump temperature step/end, and generator ramp. HEMS adds PCC
 capacity. DistNet adds voltage. TransDistNet adds distribution voltage,
 transmission voltage, and optional transmission line flow. Solver failure is a
 separate status, termination, telemetry, and evaluation KPI rather than a

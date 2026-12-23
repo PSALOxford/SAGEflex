@@ -202,7 +202,7 @@ def test_agent_margin_is_worst_case_without_changing_violation_sum():
     )
 
 
-def test_substation_margin_active_inactive_and_boundary():
+def test_pcc_margin_active_inactive_and_boundary():
     env = _two_battery_env()
     state = _reset(env)
     actions = {
@@ -221,8 +221,8 @@ def test_substation_margin_active_inactive_and_boundary():
             state, actions, device_output, metrics, power_flow_output, state
         )
         return (
-            output.raw_global_margins["substation_kW"],
-            output.raw_global_violations["substation_kW"],
+            output.raw_global_margins["pcc_kW"],
+            output.raw_global_violations["pcc_kW"],
         )
 
     for load, expected_margin, expected_violation in (
@@ -294,13 +294,13 @@ def _rollout_outputs(env, initial_state, requested_power_kW):
                 raw_margins["temp_step_degC"][0],
                 raw_margins["temp_end_degC"][0],
                 raw_margins["gen_ramp_kW"][0],
-                time_step.constraints.raw_global_margins["substation_kW"],
+                time_step.constraints.raw_global_margins["pcc_kW"],
                 normalised_margins["soc_step"][0],
                 normalised_margins["soc_end"][0],
                 normalised_margins["temp_step"][0],
                 normalised_margins["temp_end"][0],
                 normalised_margins["gen_ramp"][0],
-                time_step.constraints.normalised_global_margins["substation"],
+                time_step.constraints.normalised_global_margins["pcc"],
             ]
         ).astype(jnp.float32)
         return next_state, values
@@ -406,7 +406,7 @@ def test_nonfinite_network_inputs_do_not_produce_plausible_finite_outputs():
         )
         return env.constraints(
             state, actions, device_output, metrics, power_flow_output, state
-        ).raw_global_margins["substation_kW"]
+        ).raw_global_margins["pcc_kW"]
 
     for invalid_value in (jnp.nan, jnp.inf):
         assert not bool(jnp.isfinite(margin(invalid_value)))

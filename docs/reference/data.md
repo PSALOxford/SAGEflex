@@ -1,15 +1,40 @@
 # Data and manifest format
 
-Every experiment uses a package below repository `data/`. A package is usable
-only after `sageflex init-data` has written its plan and `sageflex verify-data`
-has written a certificate for the current bytes and schemas. There is no
-implicit runtime profile directory.
+The default episode provider reads a profile package prepared by
+`sageflex init-data`. Run `sageflex verify-data` to check the source files and
+write a certificate for their contents and schemas.
 
 `verify-data --config` reads component schemas from the config. Its certificate
 records that the package passed the content and schema checks. It does not
 guarantee compatibility with every experiment. Training also checks `dt`,
 horizon boundaries, and assignment capacity. For example, a valid 15-minute package is not compatible
 with `dt=0.5`, and one tariff trajectory cannot serve two `unique` agents.
+
+The closest project containing the config owns its `data/` directory.
+Both `data_path="three_sites"` and `data_path="data/three_sites"` refer to
+`data/three_sites` in that project. Nested projects keep separate copies.
+Python configurations can also point to an existing verified package with an
+absolute `str` or `pathlib.Path`. Keep profiles available for evaluation and
+checkpoint resume. A custom episode provider may supply its own data source.
+
+## Installed examples
+
+The installed library keeps read-only datasets under
+`sageflex/examples/datasets/`. The `sageflex.data` module prepares, verifies
+and loads profile packages. Network models live in `sageflex/networks/cases/`.
+
+```python
+from sageflex.examples import datasets
+
+profiles = datasets.realistic_default()
+archive = datasets.hedge()
+```
+
+The default profiles include 20 households. The standalone
+[dataset tutorial](../tutorials/1_dataset.ipynb) reads a four-home HEDGE
+sample. The training notebooks generate a separate synthetic three-site
+profile package under `data/three_sites/`. You can inspect and reuse these
+profiles without downloading a demonstration project.
 
 ## Package layout
 
@@ -22,8 +47,14 @@ data/<package>/
 └── <one CSV for each selected device or network group>
 ```
 
-The exact certificate filename and extra generated templates are managed by
-the commands; user code should not construct certificates manually.
+Use forward slashes for nested profile paths in the manifest, such as
+`profiles/demand.csv`. The certificate uses the same path on every platform.
+Keep CSV paths inside the dataset and omit parent components (`..`).
+For a symbolic link within the dataset, the certificate records the name
+in the manifest and hashes the target contents. Verify again after
+changing a link.
+If an older Windows certificate contains backslashes, run `sageflex verify-data`
+again before sharing the dataset. Let the command generate the certificate.
 
 ## Manifest schema 0.3.0
 
@@ -148,24 +179,67 @@ non-commercial data terms. Exact provenance and licensing ship beside the
 bundled files; use custom data when those assumptions or terms do not fit a
 study.
 
-The bundled values are derived from the following sources; their calendar
-periods remain separate rather than being presented as one observed year:
+The bundled demand library uses offline interpolation across the retained
+days. At 23:45 the interpolated value includes 00:00 of the next retained
+day, even across a date gap or a later split. Episode resets isolate physical
+state. They do not make these precomputed shapes causal. For forecasting,
+split raw observations first and fit preprocessing on the training split.
 
-- Residential demand uses 365 complete days selected from a
-  2012-01-01--2013-01-05 CLNR observation span: R. Wardle et al., “Dataset
-  (TC1a): basic profiling of domestic smart meter customers,” accessed
-  September 27, 2020.
-- Solar availability and outdoor temperature use hourly 2023 Oxford point
-  series from S. Pfenninger and I. Staffell,
-  [Renewables.ninja](https://www.renewables.ninja/).
-- Import and export prices use the calendar-year 2025 records obtained from
-  Octopus Energy's [Agile historical data
-  portal](https://agile.octopushome.net/historical-data), accessed March 26,
-  2026.
+The following terms apply separately to each series.
+
+- `demand.csv` uses 20 household profiles from the [CLNR TC1a trial](https://www.networkrevolution.co.uk/resources/project-data/)
+  between 1 January 2012 and 5 January 2013. Retain the project and partner
+  credits and [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+- `solar.csv` uses 2023 Oxford PV from S. Pfenninger and I. Staffell,
+  [Renewables.ninja](https://www.renewables.ninja/about), under
+  [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
+- `heat_pump.csv` uses 2023 Oxford temperature from NASA MERRA-2 via
+  [Renewables.ninja](https://www.renewables.ninja/news/raw-weather-data).
+  Its header references NASA policy. Check their terms for your own use cases.
+- `agent.csv` uses 2025 Octopus Energy Agile prices from the third-party
+  [Agile Portal](https://agile.octopushome.net/historical-data), accessed
+  26 March 2026. Check their terms for your own use cases.
 
 The distributed files retain exact input hashes, selected and omitted dates,
 transformations, units, and source-specific terms in their adjacent
 `provenance.json` and `DATA_LICENSES.md`.
+
+## Extended household demand
+
+The standard dataset includes 20 household demand profiles. To create a
+project with access to 2,116 CLNR profiles, run
+
+```shell
+sageflex init homes
+cd homes
+sageflex download clnr-data
+```
+
+If you already have a project, run only `sageflex download clnr-data` from
+its root. The command checks the download and saves the profiles in
+`data/clnr-data/`. If the folder already exists, it stays unchanged.
+
+### Train IPPO with 24 households
+
+Save {download}`clnr_hems.py <../examples/clnr_hems.py>` in the project root
+and run
+
+```shell
+python clnr_hems.py
+```
+
+The script takes the first 12 days from 24 different households in
+`data/clnr-data/demand.npy`, adds the bundled solar and tariff profiles,
+and writes `data/clnr_hems/`. It checks that each household has a distinct
+demand profile, then trains and evaluates IPPO.
+
+Each profile contains 365 days of 48 half-hourly samples. The samples are
+fractions of each household's maximum half-hourly energy use. For example, a sample of 0.6
+with `peak_power_kW=5` gives 3 kW. Use these interpolated profiles for
+simulation and reset at day boundaries. The demand, solar and tariff
+series come from different years. Keep the mixed example local. Before
+sharing derived data, retain the source notices and obtain permission
+for the tariffs or supply your own.
 
 ## Runtime shapes and splits
 
@@ -184,9 +258,28 @@ experiment config. For the full authoring workflow, interpolation rules, and
 verification diagnostics, see
 {doc}`../how-to/dataset-authoring`.
 
+## Runtime checks and caching
+
+`verify-data` checks the whole package, including CSV layout, time axes,
+physical ranges and the data plan. The default provider reads the manifest
+once and checks the configured schemas, interval and episode boundaries.
+It streams the manifest, data plan and required CSV files through SHA-256
+and compares the hashes with the certificate. Unused CSV groups are left to
+`verify-data`. Editing a file without changing its size or timestamp still
+invalidates its certificate for that input.
+
+The cache key includes these hashes, the requested schemas and assignments.
+A cache hit avoids CSV parsing. The provider verifies the cache metadata and
+array bytes before using them. It fits normalization on the training episodes
+of the current split. A restored split must have chronological, disjoint
+episode IDs, and a restored batch order must match its split. A group of
+training seeds shares one provider. Independent candidates reopen their
+inputs so that source changes remain detectable.
+
 ## Offline cache tools
 
-These host-side functions are provisional. They use a loaded configuration and
+This example uses the [HEMS project configuration](../how-to/configure-experiment.md)
+and [verified profiles](../how-to/manage-data.md). These host-side functions are provisional. They use a loaded configuration and
 its explicit device/network profile requirements; no environment or learner is
 constructed.
 
@@ -196,7 +289,7 @@ from sageflex.data.profile_cache import (
     prepare_profile_cache, export_profile_cache, install_profile_cache,
 )
 
-config = sageflex.load_config("conf/hems/ippo.py")
+config = sageflex.load_config("conf/ippo.py")
 cache = prepare_profile_cache(config)
 bundle = export_profile_cache(config, "profile-cache-export")
 # On another host with the identical verified dataset and configuration:

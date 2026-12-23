@@ -1,0 +1,5 @@
+time_idx,agent_id,import_price__GBP_per_kWh,export_price__GBP_per_kWh
+0,profile_0,0.2,0.1
+1,profile_0,0.2,0.1
+2,profile_0,0.2,0.1
+3,profile_0,0.2,0.1

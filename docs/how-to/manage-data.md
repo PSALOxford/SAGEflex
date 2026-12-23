@@ -1,17 +1,18 @@
 # Initialise and reuse profile data
 
-Every experiment must use an initialized and verified package below repository
+Every experiment must use an initialized and verified package below project
 `data/`. Training does not create or select a default package automatically.
 
 ## Create the package
 
+Use the [HEMS project example](configure-experiment.md) in `conf/ippo.py`.
 In Python, pass your experiment configuration to both calls. If you choose
 custom profiles, fill the CSV templates before you run the last line.
 
 ```python
 import sageflex
 
-config = sageflex.load_config("conf/hems/ippo.py")
+config = sageflex.load_config("conf/ippo.py")
 profiles = sageflex.init_data(config=config)
 report = sageflex.verify_data(profiles, config=config)
 ```
@@ -19,7 +20,7 @@ report = sageflex.verify_data(profiles, config=config)
 From the terminal, use the same configuration:
 
 ```shell
-uv run sageflex init-data --config conf/hems/ippo.py
+uv run sageflex init-data --config conf/ippo.py
 ```
 
 When asked whether to provide custom data, answer `no` to use compatible
@@ -31,7 +32,7 @@ measurements for any groups that you selected as custom data.
 ## Verify the package from the terminal
 
 ```shell
-uv run sageflex verify-data data/hems --config conf/hems/ippo.py
+uv run sageflex verify-data data/hems --config conf/ippo.py
 ```
 
 Verification checks the manifest, CSV schema, values, timeline, plan, and

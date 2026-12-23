@@ -52,10 +52,8 @@ def make_sparsax_solve(matrix: sp.csr_matrix | sp.csc_matrix) -> Callable:
     return solve
 
 
-def require_sparse_linear_solver(value: object, field_name: str) -> str:
+def require_sparse_linear_solver(value: str, field_name: str) -> str:
     """Validate one researcher-visible sparse linear solver name."""
-    if type(value) is not str:
-        raise TypeError(f"{field_name} must be a string.")
     if value not in SPARSE_LINEAR_SOLVERS:
         choices = ", ".join(repr(name) for name in SPARSE_LINEAR_SOLVERS)
         raise ValueError(

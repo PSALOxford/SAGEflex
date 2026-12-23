@@ -1,4 +1,4 @@
-from dataclasses import FrozenInstanceError, replace
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -6,13 +6,13 @@ import numpy as np
 import pytest
 
 from sageflex.data.providers import GrainEpisodeProvider
-from sageflex.api import build_experiment, build_episode_provider
+from sageflex.api import build_environment, build_experiment, build_episode_provider
 from sageflex.algorithm_tools.provenance import shape_document
 from sageflex.envs import HEMS
 from sageflex.algorithm_tools.configuration import load_config
 
 
-CONFIG_PATH = "conf/hems/ippo_smoke_2node.py"
+CONFIG_PATH = "tests/configs/hems/ippo_smoke_2node.py"
 
 
 class _ProjectHEMS(HEMS):
@@ -47,12 +47,62 @@ def test_provider_only_construction_and_factory_preserve_batches(monkeypatch):
         custom.close()
 
 
-def test_loaded_config_is_immutable_experiment_intent() -> None:
+def test_numpy_counts_preserve_rollout_size_and_batch_memory():
     config = load_config(CONFIG_PATH)
+    config.hours = 24
+    config.steps_per_environment_per_update = np.int8(96)
+    config.num_parallel_envs = np.int16(512)
+    with build_experiment(config, purpose="training") as runtime:
+        assert runtime.learner.steps_per_environment_per_update * runtime.config.num_parallel_envs == 49152
+        expected_bytes = runtime.episode_provider.episode_batch_bytes
+    with build_episode_provider(config, purpose="training") as training:
+        assert training.episode_batch_bytes == expected_bytes > 0
 
-    assert not hasattr(config, "episode_provider")
-    with pytest.raises(FrozenInstanceError):
-        config.seed = 99
+
+def test_provider_does_not_reinterpret_data_or_restore_another_split():
+    config = load_config(CONFIG_PATH)
+    with build_episode_provider(config, purpose="training") as training:
+        with pytest.raises(ValueError, match="interval_seconds=900"):
+            build_environment(replace(config, dt=0.5), data_split="train", episode_provider=training)
+        with pytest.raises(ValueError, match="same episode length"):
+            build_environment(replace(config, hours=48), data_split="train", episode_provider=training)
+        snapshot = training.batches(
+            split="train", batch_size=1, seed=0, shuffle=False, repeat=True
+        ).snapshot()
+        with pytest.raises(ValueError, match="dataset split"):
+            training.restore_batches(replace(snapshot, order=(len(snapshot.order),)))
+        with pytest.raises(ValueError, match="chronological"):
+            build_episode_provider(config, purpose="evaluation", saved_split_episode_ids={
+                "train": [0], "validation": [], "test": [0],
+            })
+    config.dt = 0.5
+    with pytest.raises(ValueError, match="interval_seconds=900"):
+        build_episode_provider(config, purpose="training")
+
+
+def test_experiments_take_independent_snapshots_of_editable_settings(tmp_path, monkeypatch):
+    from sageflex.algorithms.ippo import IPPO
+    from sageflex.examples import three_site_dispatch
+
+    monkeypatch.chdir(tmp_path)
+    config = three_site_dispatch(HEMS, IPPO, num_parallel_envs=4)
+    config.hours = 12
+    config.dt = 0.5
+    assert config.episode_length == 24
+    config.dt = 1.0
+    config.steps_per_environment_per_update = 12
+    with build_experiment(config, purpose="training") as first:
+        config.learning_rate = 0.001
+        config.agent_configs[0]["devices"][0]["capacity"] = 2000.0
+        config.hours = 24
+        with build_experiment(config, purpose="training") as second:
+            assert first.environment.episode_length == first.config.episode_length == 12
+            assert second.environment.episode_length == second.config.episode_length == 24
+            assert first.config.learning_rate == 0.002
+            assert second.config.learning_rate == 0.001
+            assert first.environment.all_device_instances[0].battery_capacity == 1200.0
+            assert second.environment.all_device_instances[0].battery_capacity == 2000.0
+            assert first.config.agent_configs[0]["devices"][0]["capacity"] == 1200.0
 
 
 def test_training_runtime_owns_provider_env_and_learner() -> None:
@@ -63,7 +113,7 @@ def test_training_runtime_owns_provider_env_and_learner() -> None:
         purpose="training",
         config_path=CONFIG_PATH,
     ) as runtime:
-        assert runtime.config is config
+        assert runtime.config is not config
         assert runtime.config_path is not None
         assert runtime.learner is not None
         assert runtime.environment.episode_provider is runtime.episode_provider

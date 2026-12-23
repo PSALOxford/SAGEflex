@@ -30,7 +30,7 @@ def test_ieee8500_matches_frozen_opendss(ieee8500):
                                np.abs(original['reference_voltage_pu'][3:]), atol=5e-5)
     np.testing.assert_allclose(solved.measurements.line_current_A,
                                np.abs(original['reference_branch_current_A']), atol=3e-4, rtol=3e-4)
-    np.testing.assert_allclose([solved.substation_p_kW, solved.substation_q_kVAr],
+    np.testing.assert_allclose([solved.slack_p_kW, solved.slack_q_kVAr],
                                original['reference_source_power_kVA'], atol=2e-3, rtol=1e-5)
 
 
@@ -39,7 +39,7 @@ def test_ieee8500_gradients_and_jax_batching(ieee8500):
         solved = ieee8500.solve_pf(fixed_demand_scale=jnp.full(
             ieee8500.feeder.fixed_demand_indices.shape, scale, dtype=jnp.float32))
         voltage = solved.measurements.bus_voltage_pu[ieee8500.feeder.energised_phase_indices]
-        return solved.substation_p_kW / 1000 + .1 * voltage.mean()
+        return solved.slack_p_kW / 1000 + .1 * voltage.mean()
 
     scales = jnp.asarray([.9, 1.1], dtype=jnp.float32)
     gradients = jax.jit(jax.vmap(jax.grad(objective)))(scales)
@@ -102,7 +102,7 @@ def test_multi_feeder_source_scaling_and_cross_gradients(ieee8500, three_feeders
     comparison = [original_rows[case['node_names'][row + 3].split(':', 1)[1]] for row in private_rows]
     np.testing.assert_allclose(solved.measurements.bus_voltage_pu[private_rows],
                                single.measurements.bus_voltage_pu[np.asarray(comparison)], atol=2e-6)
-    np.testing.assert_allclose(solved.substation_p_kW, 3 * single.substation_p_kW, rtol=1e-6)
+    np.testing.assert_allclose(solved.slack_p_kW, 3 * single.slack_p_kW, rtol=1e-6)
     np.testing.assert_allclose(solved.measurements.line_current_A[0],
                                3 * single.measurements.line_current_A[np.flatnonzero(
                                    original['branch_names'] == 'Reactor.hvmv_sub_hsb')[0]], atol=1e-4)

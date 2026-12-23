@@ -184,7 +184,7 @@ def test_spineax_nested_batches_reuse_state_across_forward_and_gradient_calls():
         )
         power_flow = network.solve_pf(p_inj, q_inj, solver_state=row_state)
         objective = (
-            power_flow.substation_p_kW / 100_000.0
+            power_flow.slack_p_kW / 100_000.0
             + 0.1 * jnp.mean(power_flow.measurements.bus_voltage_pu)
         )
         return objective, power_flow

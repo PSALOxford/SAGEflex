@@ -409,7 +409,7 @@ def test_new_passive_spec_batches_and_steps_without_coordinator_changes():
         state,
         jnp.zeros((1,), dtype=jnp.float32),
     )
-    assert float(next_state.substation_p_kW) == pytest.approx(5.0)
+    assert float(next_state.slack_p_kW) == pytest.approx(5.0)
     np.testing.assert_allclose(
         time_step.costs.raw_agent,
         np.asarray([1.0], dtype=np.float32),
@@ -895,8 +895,8 @@ class ReactiveProbeNetwork:
     """Minimal typed network that exposes the received reactive power."""
 
     meter_to_bus: jax.Array  # int32 (A,)
-    substation_import_limit_kW: float = struct.field(pytree_node=False, default=100.0)
-    substation_export_limit_kW: float = struct.field(pytree_node=False, default=100.0)
+    pcc_import_limit_kW: float = struct.field(pytree_node=False, default=100.0)
+    pcc_export_limit_kW: float = struct.field(pytree_node=False, default=100.0)
     episode_length: int = struct.field(pytree_node=False, default=24)
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
@@ -915,8 +915,8 @@ class ReactiveProbeNetwork:
     ) -> NetworkNumericBounds:
         bound = np.float32(max(aggregate_p_abs_kW, aggregate_q_abs_kVAr))
         return NetworkNumericBounds(
-            substation_p_abs_kW=bound,
-            substation_q_abs_kVAr=bound,
+            slack_p_abs_kW=bound,
+            slack_q_abs_kVAr=bound,
             voltage_abs_pu=np.float32(1.0),
             line_current_abs_A=np.float32(0.0),
             line_flow_abs_MVA=np.float32(0.0),
@@ -937,8 +937,8 @@ class ReactiveProbeNetwork:
             solver_state=(),
             # The probe deliberately routes Q into this visible scalar so the
             # full environment step proves which typed vector reached it.
-            substation_p_kW=reactive_power_kVAr,
-            substation_q_kVAr=reactive_power_kVAr,
+            slack_p_kW=reactive_power_kVAr,
+            slack_q_kVAr=reactive_power_kVAr,
             status=SolverStatus(
                 converged=jnp.asarray(True, dtype=jnp.bool_),
                 residual=jnp.asarray(0.0, dtype=jnp.float32),
@@ -982,4 +982,4 @@ def test_custom_q_over_p_reaches_typed_network_boundary():
         jnp.ones((1,), dtype=jnp.float32),
     )
     # The battery consumes 5 kW, so Q/P=0.75 sends float32 (A,) = [3.75].
-    assert float(next_state.substation_p_kW) == pytest.approx(3.75)
+    assert float(next_state.slack_p_kW) == pytest.approx(3.75)

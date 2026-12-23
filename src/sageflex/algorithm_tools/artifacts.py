@@ -14,6 +14,7 @@ import hashlib
 import gzip
 import io
 import json
+from operator import index
 import os
 from pathlib import Path
 from pathlib import PurePosixPath
@@ -207,6 +208,7 @@ def canonical_json(value: Any) -> bytes:
         value,
         allow_nan=False,
         ensure_ascii=False,
+        default=np.generic.item,
         separators=(",", ":"),
         sort_keys=True,
     ).encode("utf-8")
@@ -474,8 +476,8 @@ class SourceProvenance:
     callables: tuple[CallableProvenance, ...]
     reconstructable: bool
     non_reconstructable_reasons: tuple[str, ...]
-    captured_files: Mapping[str, str] = field(default_factory=dict)
     package_tree_sha256: str | None = None
+    project_files: dict[str, str] = field(default_factory=dict)
 
     def to_document(self) -> dict[str, Any]:
         document = {
@@ -490,8 +492,9 @@ class SourceProvenance:
             ],
             "reconstructable": self.reconstructable,
             "non_reconstructable_reasons": list(self.non_reconstructable_reasons),
-            "captured_files": dict(self.captured_files),
         }
+        if self.project_files:
+            document["project_files"] = self.project_files
         if self.package_tree_sha256 is not None:
             document["package_tree_sha256"] = self.package_tree_sha256
         return document
@@ -538,8 +541,8 @@ class RunIdentity:
         return cls(**dict(document))
 
 
-def execution_source_fingerprint(source: Mapping[str, Any]) -> str:
-    """Compare execution content, not Git history or installation location.
+def execution_source_fingerprint(source: Mapping[str, Any], *, strict: bool = True) -> str:
+    """Hash selected implementations and, for recorded identities, all package bytes.
 
     Legacy bundles without a package-tree digest retain their exact-provenance
     identity. Their missing content evidence is not inferred or rewritten.
@@ -548,8 +551,7 @@ def execution_source_fingerprint(source: Mapping[str, Any]) -> str:
         return fingerprint_json(source)
     return fingerprint_json(
         {
-            "package_tree_sha256": source["package_tree_sha256"],
-            "captured_files": source["captured_files"],
+            "package_tree_sha256": source["package_tree_sha256"] if strict else None,
             "callables": [
                 {
                     key: record[key]
@@ -604,6 +606,8 @@ def validate_run_bundle_core_documents(
     metadata = documents["metadata.json"]
     dataset = documents["dataset.json"]["dataset"]
     source = documents["source.json"]["source"]
+    if "source_sha256" in metadata and fingerprint_json(source) != metadata["source_sha256"]:
+        raise ValueError("Saved source provenance does not match its recorded digest.")
     resolved_config = documents["resolved_config.json"]["config"]
     _validate_normalization_split(dataset, metadata["normalization"])
     stored_identity = RunIdentity.from_document(metadata["identity"])
@@ -626,6 +630,7 @@ class RunBundle:
 
     path: Path
     identity: RunIdentity
+    project_files: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def create(
@@ -642,9 +647,8 @@ class RunBundle:
         seeds: SeedRecord,
         runtime: Mapping[str, Any],
         details: Mapping[str, Any],
-        config_text: str | None = None,
+        config_text: str,
         tracked_source_patch: bytes | None = None,
-        local_sources: Mapping[str, bytes] | None = None,
     ) -> "RunBundle":
         """Write one new run directory and its source records."""
         destination = Path(path)
@@ -662,7 +666,12 @@ class RunBundle:
             dataset,
             source,
         )
+        # Check the file before executing it. Scientific identity separately
+        # hashes the resolved inputs and excludes run names and other controls.
+        config_bytes = config_text.encode("utf-8")
         metadata_document = {
+            "config_sha256": hashlib.sha256(config_bytes).hexdigest(),
+            "source_sha256": fingerprint_json(source_document),
             "schema_version": RUN_BUNDLE_VERSION,
             "checkpoint_format_version": CHECKPOINT_FORMAT_VERSION,
             "policy_format_version": POLICY_FORMAT_VERSION,
@@ -690,22 +699,15 @@ class RunBundle:
                 "source": source_document,
             },
         }
-        source_files = dict(local_sources or {})
         destination.mkdir(parents=True)
         for file_name, document in documents.items():
             write_json_document(destination / file_name, document)
-        if config_text is not None:
-            (destination / "config.py").write_bytes(config_text.encode("utf-8"))
+        (destination / "config.py").write_bytes(config_bytes)
         if tracked_source_patch is not None:
             (destination / "source.patch").write_bytes(tracked_source_patch)
-        for relative_path, source_bytes in source_files.items():
-            _validate_captured_path(relative_path)
-            source_path = destination / relative_path
-            source_path.parent.mkdir(parents=True, exist_ok=True)
-            source_path.write_bytes(source_bytes)
         for directory in ("checkpoints", "policies", "figures"):
             (destination / directory).mkdir()
-        return cls(path=destination, identity=identity)
+        return cls(path=destination, identity=identity, project_files=source.project_files.copy())
 
     @classmethod
     def open(cls, path: str | Path) -> "RunBundle":
@@ -723,8 +725,15 @@ class RunBundle:
         stored_identity = validate_run_bundle_core_documents(documents)
         _verify_artifact_payloads(bundle_path, documents, set())
         _validate_stored_source_patch(bundle_path, documents["source.json"]["source"])
-        _validate_stored_captured_files(bundle_path, documents["source.json"]["source"])
-        return cls(path=bundle_path, identity=stored_identity)
+        config_path = bundle_path / "config.py"
+        if file_sha256(config_path) != documents["metadata.json"]["config_sha256"]:
+            raise ValueError(f"Saved config.py was modified: {config_path}")
+        details = documents["metadata.json"]["details"]
+        project_files = documents["source.json"]["source"].get("project_files", {})
+        return cls(
+            path=bundle_path, identity=stored_identity,
+            project_files=details.get("validation_project_files", {}) | project_files,
+        )
 
     def update_details(self, details: Mapping[str, Any]) -> None:
         """Atomically merge runtime details without changing run identity."""
@@ -830,7 +839,7 @@ def prune_resume_checkpoints(
         ):
             checkpoints.append((int(step), path))
     checkpoints.sort()
-    for _, path in checkpoints[:-keep]:
+    for _, path in checkpoints[:-index(keep)]:
         path.unlink()
 
 
@@ -893,8 +902,8 @@ def save_policy_artifact(
     artifact: PolicyArtifact,
     *,
     environment_metadata: Mapping[str, Any],
-) -> None:
-    """Atomically save inference bytes and a typed JSON policy configuration."""
+) -> str:
+    """Save inference bytes and return the digest of the complete policy file."""
     policy_config_class = type(artifact.policy_config)
     header = {
         "format_version": POLICY_FORMAT_VERSION,
@@ -906,10 +915,9 @@ def save_policy_artifact(
         "policy_config": asdict(artifact.policy_config),
         "payload_sha256": hashlib.sha256(artifact.parameter_bytes).hexdigest(),
     }
-    _atomic_write(
-        Path(path),
-        _encode_frame(_POLICY_MAGIC, header, artifact.parameter_bytes),
-    )
+    encoded = _encode_frame(_POLICY_MAGIC, header, artifact.parameter_bytes)
+    _atomic_write(Path(path), encoded)
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def load_policy_artifact(
@@ -1081,7 +1089,7 @@ def _decode_frame(
 def _atomic_write(path: Path, payload: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+        prefix=".sf-", suffix=".tmp", dir=path.parent
     )
     temporary = Path(temporary_name)
     try:
@@ -1112,68 +1120,12 @@ def _validate_stored_source_patch(bundle_path: Path, source: Mapping[str, Any]) 
     patch_path = bundle_path / "source.patch"
     expected = source["tracked_patch_sha256"]
     actual = (
-        hashlib.sha256(patch_path.read_bytes()).hexdigest()
+        file_sha256(patch_path)
         if patch_path.exists()
         else None
     )
     if actual != expected:
         raise ValueError("Stored source.patch does not match source provenance.")
-
-
-def _validate_stored_captured_files(
-    bundle_path: Path,
-    source: Mapping[str, Any],
-) -> None:
-    declared = source["captured_files"]
-    for relative_path, expected_digest in declared.items():
-        _validate_captured_path(relative_path)
-        path = bundle_path / relative_path
-        if path.is_symlink() or not path.is_file():
-            raise FileNotFoundError(f"Captured source file is missing: {path}")
-        if hashlib.sha256(path.read_bytes()).hexdigest() != expected_digest:
-            raise ValueError(f"Captured source file was modified: {path}")
-    actual: set[str] = set()
-    config_path = bundle_path / "config.py"
-    if config_path.exists():
-        if config_path.is_symlink() or not config_path.is_file():
-            raise ValueError("Captured config.py must be a regular file.")
-        actual.add("config.py")
-    local_source = bundle_path / "local_source"
-    if local_source.exists():
-        if local_source.is_symlink() or not local_source.is_dir():
-            raise ValueError("Captured local_source must be a regular directory.")
-        for path in local_source.rglob("*"):
-            if path.is_symlink():
-                raise ValueError(f"Captured source cannot be a symlink: {path}")
-            if path.is_file():
-                if path.suffix != ".py":
-                    raise ValueError(
-                        f"Captured local source must be Python text: {path}"
-                    )
-                actual.add(path.relative_to(bundle_path).as_posix())
-    if actual != set(declared):
-        undeclared = sorted(actual - set(declared))
-        missing = sorted(set(declared) - actual)
-        raise ValueError(
-            "Captured source file set differs from source provenance: "
-            f"undeclared={undeclared}, missing={missing}"
-        )
-
-
-def _validate_captured_path(path: str) -> None:
-    if not isinstance(path, str) or not path:
-        raise ValueError("Captured source paths must be non-empty text.")
-    pure = PurePosixPath(path)
-    if pure.is_absolute() or ".." in pure.parts or str(pure) != path:
-        raise ValueError(
-            f"Captured source path must be canonical and relative: {path!r}"
-        )
-    if path != "config.py" and not path.startswith("local_source/"):
-        raise ValueError(
-            "Captured sources must be config.py or live below local_source/."
-        )
-    if path.startswith("local_source/") and pure.suffix != ".py":
-        raise ValueError("Captured local source paths must end in .py.")
 
 
 def _validate_normalization_split(

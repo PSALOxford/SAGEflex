@@ -123,15 +123,17 @@ Static plots and animations share bus connections and resource placement;
 the IEEE8500 resource shapes also match. Static colors identify primary phase.
 Animation colors instead show recorded voltage, current loading and net power.
 
-Run the complete example with either explicit solver choice:
+Download {download}`ieee8500.py <../examples/ieee8500.py>` and run it in
+your [SAGEflex environment](../installation.md). Use the first command for
+the JAX-native solver or the second for CUDA 13 with cuDSS.
 
 ```shell
-JAX_PLATFORMS=cpu uv run python docs/examples/ieee8500.py --output /tmp/ieee8500.png
-CUDA_VISIBLE_DEVICES=0 uv run python docs/examples/ieee8500.py --solver spineax_cudss --output /tmp/ieee8500-gpu.png
+python ieee8500.py --output ieee8500.png
+python ieee8500.py --solver spineax_cudss --output ieee8500-gpu.png
 ```
 
-The {download}`bundled model record <../../src/sageflex/data/networks/ieee8500/README.md>`
-and {download}`source checksums <../../src/sageflex/data/networks/ieee8500/metadata.json>`
+The {download}`bundled model record <../../src/sageflex/networks/cases/ieee8500/README.md>`
+and {download}`source checksums <../../src/sageflex/networks/cases/ieee8500/metadata.json>`
 describe the import. Runtime loading does not require OpenDSS or the GradMA
 repository.
 
@@ -189,11 +191,11 @@ non-convergence; check `power_flow.status`.
 These settings do not guarantee feasibility or convergence.
 `available_networks()` lists bundled cases, not every integer-suffix variant.
 
-Generate a three-feeder drawing and solve on CPU or GPU:
+Use the same script and solver choice for the three-copy network.
 
 ```shell
-JAX_PLATFORMS=cpu uv run python docs/examples/ieee8500.py --network ieee8500_multi_3 --output /tmp/ieee8500-multi.png
-CUDA_VISIBLE_DEVICES=0 uv run python docs/examples/ieee8500.py --network ieee8500_multi_3 --solver spineax_cudss --output /tmp/ieee8500-multi-gpu.png
+python ieee8500.py --network ieee8500_multi_3 --output ieee8500-multi.png
+python ieee8500.py --network ieee8500_multi_3 --solver spineax_cudss --output ieee8500-multi-gpu.png
 ```
 
 ### Transmission imports
@@ -241,19 +243,28 @@ Every model returns `PowerFlowOutput`:
 | Field | Meaning |
 | --- | --- |
 | `solver_state` | Persistent numerical PyTree, not RL state; stateless models return `()` |
-| `substation_p_kW` | float32 scalar active import; transmission reports solved slack generation, coupled models sum feeder imports before coupling scales |
-| `substation_q_kVAr` | float32 scalar reactive import in the same boundary convention |
+| `slack_p_kW` | float32 scalar active power supplied by the slack in kW |
+| `slack_q_kVAr` | float32 scalar reactive power supplied by the slack in kVAr |
 | `status` | `SolverStatus`: bool convergence, float32 residual, int32 iteration count |
 | `measurements` | Fixed-shape model-specific PyTree below |
 
-`initial_solver_state()` supplies persistent factor state. All `solve_pf`
-calls accept `solver_state`; Z-bus and copper plate do not use it. Native NR
-and CPU KLU also return `()`. KLU reuses an internal content-keyed numeric
-cache; no issued factor token enters the numerical state. The cuDSS path
-returns reusable numerical factors, not
-previous voltage guesses. Every voltage solve starts from its case settings.
-The network object is never mutated. Failure remains visible and
-never substitutes stale successful physics.
+Positive slack power supplies the modelled network. The copper plate sums
+meter imports at the shared point of common coupling (PCC). Distribution
+networks sum the slack phases, and standalone transmission networks sum
+net injections at the slack buses. A coupled network reports the sum of
+the **unscaled distribution imports**. Its transmission slack injection
+is a separate quantity.
+
+`initial_solver_state()` supplies the initial numerical state. Transmission
+cuDSS returns factor storage that subsequent calls can reuse with the same
+batch layout. Coupled models carry it in the transmission component.
+Distribution and copper plate solves return `()`, as do native and CPU KLU
+transmission solves. KLU caches numerical factors internally.
+
+The default voltage start comes from the case. A standalone transmission
+solve accepts explicit `initial_voltage_pu` and `initial_angle_rad` independently
+of the factor state. The network object stays unchanged. A failed solve
+returns its own measurements and convergence status.
 
 For cuDSS transmission, ordinary forward calls prepare only the factors used
 by Newton iterations. Reverse-mode differentiation also prepares the final

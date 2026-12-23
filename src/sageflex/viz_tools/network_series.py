@@ -6,9 +6,9 @@ from typing import Any
 import numpy as np
 
 
-def substation_power_series(telemetry: Mapping[str, Any]) -> np.ndarray:
-    """Return float32 ``(T,)`` feeder power, with NaN for failed feeder solves."""
-    power = np.asarray(telemetry["substation_power_kW"], dtype=np.float32)
+def slack_power_series(telemetry: Mapping[str, Any]) -> np.ndarray:
+    """Return float32 ``(T,)`` slack power, with NaN for failed source solves."""
+    power = np.asarray(telemetry["slack_power_kW"], dtype=np.float32)
     network_converged = telemetry.get(
         "network_solver_converged",
         np.ones(power.shape, dtype=bool),
@@ -17,6 +17,5 @@ def substation_power_series(telemetry: Mapping[str, Any]) -> np.ndarray:
         telemetry.get("distribution_power_flow_converged", network_converged),
         dtype=bool,
     )
-    # This exchange belongs to distribution substations. A transmission-only
-    # failure does not invalidate the recorded feeder power.
+    # Coupled networks report distribution imports even if only transmission fails.
     return np.where(distribution_converged, power, np.nan)

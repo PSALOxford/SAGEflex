@@ -7,6 +7,11 @@ until a maintainer creates the release.
 
 ### Added
 
+- Editable Python training configurations, standalone tutorials and
+  `sageflex init` projects with project-local results.
+- Optional CLNR household demand profiles with `sageflex download clnr-data`.
+- Downloadable examples for power flow, sensitivities, network diagrams
+  and dispatch animations.
 - Typed environment, device, network-backend, learner, policy, and scenario
   contracts for JAX-native research experiments.
 - Versioned local run bundles with exact resume, validation-only selection,
@@ -19,6 +24,12 @@ until a maintainer creates the release.
 
 - The standard installation includes pandapower and PYPOWER. Remove
   `--extra power-flow` from existing installation commands.
+- Evaluation checks the selected implementations and warns when only
+  the package fingerprint differs. Use `sageflex evaluate RUN_DIR --strict-source`
+  for an exact source check. Checkpoint resume always requires it.
+- The default episode provider checks the profile interval against `dt`
+  and verifies cached arrays without parsing the original profiles again.
+- QMIX accepts both increasing and decreasing exploration schedules.
 - Consolidated experiment construction and environment transitions into
   explicit host-build and compiled-kernel boundaries.
 - Replaced legacy training, data, and compatibility paths with one documented

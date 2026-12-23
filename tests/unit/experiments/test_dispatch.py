@@ -22,7 +22,7 @@ from sageflex.evaluation.rollouts import collect_policy_rollout, collect_rollout
 
 
 ROOT = Path(__file__).resolve().parents[3]
-CONFIG = ROOT / "conf" / "hems" / "ippo_smoke_2node.py"
+CONFIG = ROOT / "tests/configs/hems/ippo_smoke_2node.py"
 
 
 @pytest.mark.parametrize("battery_count", [1, 9])
@@ -143,7 +143,7 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
             policy,
             scenarios,
             evaluation_seeds=(19,),
-            constraint_mode=config.constraint_mode,
+            primal_dual=config.primal_dual,
             constraint_penalties=config.constraint_penalties,
         )
         initial_episode = next(scenarios())
@@ -158,7 +158,7 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
         explicit_start = dict(
             evaluation_seeds=(19,),
             initial_state_arrays=initial_arrays,
-            constraint_mode=config.constraint_mode,
+            primal_dual=config.primal_dual,
             constraint_penalties=config.constraint_penalties,
         )
         unbatched = evaluate_policy(
@@ -208,7 +208,7 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
             for curve in figure.axes[0].patches
         }
         np.testing.assert_allclose(power_curves["fixed_load power"], 0.5)
-        grid_import = power_curves.pop("grid import")
+        grid_import = power_curves.pop("Total PCC power")
         np.testing.assert_allclose(sum(power_curves.values()), grid_import, atol=1e-5)
 
         with patch(
@@ -225,7 +225,7 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
         selected_grid_import = next(
             curve.get_data().values
             for curve in selected_figure.axes[0].patches
-            if curve.get_label() == "grid import"
+            if curve.get_label() == "Total PCC power"
         )
         np.testing.assert_array_equal(selected_grid_import, grid_import)
 
@@ -233,7 +233,12 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
     assert output.stat().st_size > 0
 
     trained = run_training(config)
-    run_evaluation(trained.run_directory, evaluation_seeds=(19,))
+    run_evaluation(trained.run_directory, evaluation_seeds=(19,), max_episodes=2)
+    for seed, episode in ((20, 0), (19, 2)):
+        with pytest.raises(ValueError, match="episodes evaluated"):
+            dispatch_runner.plot_dispatches(
+                trained.run_directory, evaluation_seed=seed, episode_indices=(episode,),
+            )
     first_output = tmp_path / "first-output.png"
     later_output = tmp_path / "later-output.png"
     with patch(

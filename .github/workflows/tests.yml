@@ -6,14 +6,14 @@ on:
     paths:
     - '.github/workflows/tests.yml'
     - 'src/sageflex/**'
-    - 'conf/**'
+    - 'demonstration_projects/**'
     - 'ci/tests.sh'
     - 'ci/check_pr_build.sh'
     - 'ci/check_platform.sh'
     - 'ci/check_multi_device.sh'
     - 'ci/prepare_verified_data.py'
     - 'tests/**'
-    - '!tests/unit/benchmarks/**'
+    - '!tests/benchmarks/**'
     - 'docs/**/*.py'
     - pyproject.toml
     - uv.lock
@@ -22,14 +22,14 @@ on:
     paths:
     - '.github/workflows/tests.yml'
     - 'src/sageflex/**'
-    - 'conf/**'
+    - 'demonstration_projects/**'
     - 'ci/tests.sh'
     - 'ci/check_pr_build.sh'
     - 'ci/check_platform.sh'
     - 'ci/check_multi_device.sh'
     - 'ci/prepare_verified_data.py'
     - 'tests/**'
-    - '!tests/unit/benchmarks/**'
+    - '!tests/benchmarks/**'
     - 'docs/**/*.py'
     - pyproject.toml
     - uv.lock
@@ -85,8 +85,8 @@ jobs:
     - name: Prepare verified profile data for tests and smoke training
       run: >-
         uv run python ci/prepare_verified_data.py
-        conf/hems/ippo_smoke_2node.py
-        conf/hems/prdl_ippo_smoke_2node.py
+        tests/configs/hems/ippo_smoke_2node.py
+        tests/configs/hems/prdl_ippo_smoke_2node.py
     - name: Run unit suite excluding benchmarks
       if: github.event_name == 'workflow_dispatch'
       run: bash ci/tests.sh
@@ -97,6 +97,6 @@ jobs:
       if: github.event_name != 'workflow_dispatch'
       run: bash ci/check_platform.sh
     - name: Run installed HEMS 2-node smoke training
-      run: uv run sageflex train conf/hems/ippo_smoke_2node.py
+      run: uv run sageflex train tests/configs/hems/ippo_smoke_2node.py
     - name: Run installed primal-dual smoke training
-      run: uv run sageflex train conf/hems/prdl_ippo_smoke_2node.py
+      run: uv run sageflex train tests/configs/hems/prdl_ippo_smoke_2node.py

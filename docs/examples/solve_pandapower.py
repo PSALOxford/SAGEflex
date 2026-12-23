@@ -28,12 +28,12 @@ def main():
     print("Case:", network.case_name, "buses:", len(network.bus_ids))
     print("Converged:", bool(solved.status.converged))
     print("Maximum mismatch (pu):", float(solved.status.residual))
-    print("Slack generation (kW):", float(solved.substation_p_kW))
+    print("Net slack injection (kW):", float(solved.slack_p_kW))
 
-    def slack_generation(load_scale):
-        return solve(load_scale, solved.solver_state).substation_p_kW
+    def slack_injection(load_scale):
+        return solve(load_scale, solved.solver_state).slack_p_kW
 
-    sensitivity = jax.block_until_ready(jax.grad(slack_generation)(jnp.float64(1)))
+    sensitivity = jax.block_until_ready(jax.grad(slack_injection)(jnp.float64(1)))
     print("Slack sensitivity to a dimensionless load multiplier (kW):", float(sensitivity))
 
 

@@ -13,11 +13,11 @@ from sageflex.algorithm_tools.rollout import slice_episode_step
 
 
 STUDY = Path(__file__).resolve().parent
-from benchmarks.case_study_1.worker_scaling import experiment_jobs, summarize_record
-from benchmarks.case_study_1.worker_scaling import prepare_inputs
-from benchmarks.case_study_1.worker_scaling import training_config
-from benchmarks.case_study_1.worker_scaling import TransNetBatteryEnv
-from benchmarks.case_study_1.worker_scaling import load_case
+from demonstration_projects.case_study_1.scripts.worker_scaling import experiment_jobs, summarize_record
+from demonstration_projects.case_study_1.scripts.worker_scaling import prepare_inputs
+from demonstration_projects.case_study_1.scripts.worker_scaling import training_config
+from demonstration_projects.case_study_1.scripts.worker_scaling import TransNetBatteryEnv
+from demonstration_projects.case_study_1.scripts.worker_scaling import load_case
 from sageflex.networks.transmission_nr_sparse import transmission_case_from_ppc
 
 
@@ -30,7 +30,7 @@ def isolated_profile_cache(tmp_path, monkeypatch):
 def test_gradmap_collects_transmission_adjoint_status(tmp_path):
     """A complete learner update carries the diagnostic through both network layers."""
     from sageflex.algorithms.gradmap import GRADMAP, TrainingConfig
-    from benchmarks.case_study_1.worker_scaling import EnvironmentParameters, TransNetEnv
+    from demonstration_projects.case_study_1.scripts.worker_scaling import EnvironmentParameters, TransNetEnv
 
     prepare_inputs(tmp_path, 10, "case14")
     fleet = [dict(agent_name=f'battery_{i}', devices=[

@@ -14,17 +14,17 @@ validation episodes to choose a policy and reserve the test set for
 
 ## Start one run
 
-Training never creates or guesses profile data. Initialize and verify the
-package named by the config, then train:
+In a research project, save the [HEMS example](how-to/configure-experiment.md)
+as `conf/ippo.py`. Initialize and verify its profiles before training.
 
 ```shell
-uv run sageflex init-data --config conf/hems/ippo_smoke_2node.py
+uv run sageflex init-data --config conf/ippo.py
 uv run sageflex verify-data data/hems \
-  --config conf/hems/ippo_smoke_2node.py
-uv run sageflex train conf/hems/ippo_smoke_2node.py
+  --config conf/ippo.py
+uv run sageflex train conf/ippo.py
 ```
 
-The last line prints `Run bundle: runs/<run>`. Keep that directory: it is the
+The last line prints `Run bundle: results/runs/<run>`. Keep that directory: it is the
 source of truth for evaluation, resume, metrics, configuration, source, data,
 and optional tracking.
 
@@ -33,16 +33,15 @@ Python invokes the same workflow after data setup:
 ```python
 import sageflex
 
-config = sageflex.load_config("conf/hems/ippo_smoke_2node.py")
-training = sageflex.train(
-    config,
-    config_path="conf/hems/ippo_smoke_2node.py",
-)
+config = sageflex.load_config("conf/ippo.py")
+config.learning_rate = 0.001
+training = sageflex.train(config)
 print(training.run_directory)
 ```
 
-The return dataclass is provisional. The versioned run format is documented in
-{doc}`reference/run-artifacts`.
+The same edits work on configurations created in a notebook. Each call to
+`train` saves the final settings before the first update. See
+{doc}`reference/run-artifacts` for the run format.
 
 ## Custom profile providers
 
@@ -65,11 +64,11 @@ Implement `get_episode_profiles` and `get_episode_metadata`; the base class
 combines them in `get_episode`. For state-carry evaluation, implement
 `contiguous` with the source's continuous-segment boundaries.
 Forward the saved split IDs and any data-path override when constructing the
-underlying reader. The factory source is captured with the run; train, resume,
-and evaluate reconstruct the reader from the same saved config. A live reader
-object is not a configuration value.
+underlying reader. The run's `config.py` imports the factory from your
+project. Keep the factory module available so evaluation and resume can
+rebuild the reader.
 
-The CS4 example is `benchmarks/case_study_4/run.py`.
+The CS4 example is `demonstration_projects/case_study_4/scripts/run.py`.
 Its independent-feeder data mapping stays in the benchmark, while training and
 checkpointing use the standard runner. This interface is provisional.
 
@@ -88,7 +87,7 @@ across `(T, E)`. Sample these keys for the full effective batch **before**
 dividing it across devices or accumulation groups. The record's
 `key_rule="episode_gradient_keys-v1"` identifies this ordering.
 
-See `benchmarks/case_study_4/learning_curves.py` for a zero-
+See `demonstration_projects/case_study_4/scripts/learning_curves.py` for a zero-
 control baseline that reads these records instead of guessing the training
 stream. This is an optional research output, not part of the numerical update.
 
@@ -154,14 +153,10 @@ All built-in learners and the MADDPG example use this path. QMIX and MADDPG
 retain a replicated global replay buffer; this is not a replay-memory saving.
 Validation and saved-run evaluation retain their existing execution path.
 
-The checkout example
-{download}`prdl_gradmap_ieee13_multigpu.py <../conf/distnet/prdl_gradmap_ieee13_multigpu.py>`
-imports the adjacent
-{download}`prdl_gradmap_ieee13.py <../conf/distnet/prdl_gradmap_ieee13.py>`;
-keep both files together if copying them outside the checkout. It uses
-`native_lu` for both distribution power flow and its implicit derivative.
-Choose a JAX installation for your hardware, then prepare data and train
-as for a single device. No cuDSS package is needed.
+To try this layout with a distribution network, start with the
+[IEEE13 GradMAP tutorial](tutorials/2_08_training_distnet_gradmap.ipynb).
+Set `training_device_ids` in the experiment configuration before training.
+The default JAX-native power flow solver supports this layout.
 
 Use matching GPUs. Each must have room for the full network and all
 policy parameters. The [fleet study](reproducibility/index.md#fleet-control)
@@ -184,17 +179,30 @@ inference parameters only.
 
 ## Select a policy without test leakage
 
-`selection_strategy="validation"`
-: Requires a positive validation fraction and non-empty validation seeds.
-  Update zero and configured later boundaries are evaluated on the same
-  chronological validation episodes. Soft-constrained algorithms select by
-  equal-seed-mean return. Primal-dual algorithms apply the declared feasibility
-  tolerance before cost. Training does not stop early.
+The default `selection_strategy="final"` selects the last training policy
+directly. It needs no validation split, validation seeds or feasibility tolerance.
 
-`selection_strategy="final"`
-: Requires no validation split or validation seeds and intentionally publishes
-  the final update. Use it for smoke checks or a final fit whose protocol was
-  selected elsewhere. It is never a fallback for failed validation selection.
+With `selection_strategy="validation"`, set a positive `validation_fraction`
+and non-empty `validation_seeds`. SAGEflex evaluates update zero and later
+validation boundaries on the same chronological episodes. Training continues
+to the configured budget.
+
+| Training algorithm | Default `selection_criterion` | Other supported criterion |
+| --- | --- | --- |
+| Standard, with fixed penalties | `"reward"` | `"constraint"` |
+| Primal-dual (PRDL) | `"constraint"` | None |
+
+- **Reward** maximizes mean validation episode return, including fixed
+  constraint penalties. Each validation seed has equal weight.
+- **Constraint** requires `feasibility_tolerance`. A checkpoint is feasible if
+  the largest seed mean of total normalized violation is at most the tolerance.
+  Feasible checkpoints rank first, by lower mean economic cost and then lower
+  violation. Infeasible checkpoints rank by lower violation and then lower cost.
+
+Exact ties keep the earlier checkpoint. The criterion only ranks policies.
+It leaves rewards, gradients and multiplier updates unchanged. A feasible
+validation score does not guarantee physical feasibility at each time step
+or during training.
 
 Test data remains inaccessible to training and model selection. Evaluation
 opens it only after `selection.json` names the policy.
@@ -202,8 +210,7 @@ opens it only after `selection.json` names the policy.
 ## Resume the same run
 
 ```shell
-uv run sageflex train conf/hems/ippo_smoke_2node.py \
-  --resume runs/<run>
+uv run sageflex train --resume results/runs/<run>
 ```
 
 Resume validates source, resolved config, dataset, environment/layout,

@@ -3,21 +3,19 @@
 Create a custom environment and config. Prepare data in the terminal, then
 train and evaluate in Python.
 
-The final project contains only two files:
+Add two files to a standard SAGEflex project.
 
 ```text
-projects/custom_env/
-├── research_hems.py   # device physics and the RL formulation
-└── experiment.py      # fleet, data, algorithm, and hyperparameters
+my-project/
+├── envs/research_hems.py            # device physics and the RL formulation
+└── conf/research_hems_experiment.py # fleet, data, algorithm and hyperparameters
 ```
-
-Keep both files in your project; no package-source edit is needed.
 
 ## 1. Choose where to make the change
 
 | You want to change… | Put the change in… |
 | --- | --- |
-| battery size, power rating, timestep, or an existing limit | `experiment.py` |
+| battery size, power rating, timestep, or an existing limit | `conf/research_hems_experiment.py` |
 | the physics of one appliance | one device block and `DeviceSpec` |
 | state, actions, observations, costs, constraints, or rewards | a small `GridEnv` subclass |
 | the order of a complete step | the subclass's `step_env` method |
@@ -96,9 +94,9 @@ device section of {doc}`../custom-environment` shows the schema boundary.
 
 1. `cumulative_command` remembers the sum of earlier commands.
 2. Each home sends one scalar action, broadcast to both batteries.
-3. Each agent observes standard HEMS features, 5 kW substation
+3. Each agent observes standard HEMS features, 5 kW PCC
    headroom, and its command memory.
-4. The substation constraint uses one explicit 5 kW threshold.
+4. The PCC constraint uses one explicit 5 kW threshold.
 5. The reward penalizes large commands with a small quadratic term.
 
 The state update is ordinary JAX code:
@@ -150,15 +148,14 @@ the first step, the current requested action is applied immediately.
 
 ## 6. Create the reusable environment file
 
-Run from the SAGEflex repository root:
+Create a project and open the environment module.
 
 ```bash
-mkdir -p projects/custom_env
-nano projects/custom_env/research_hems.py
+sageflex init my-project
+cd my-project
+uv sync --locked
+nano envs/research_hems.py
 ```
-
-The repository ignores `projects/` so this research environment stays local.
-Completed runs still capture its exact imported source for reproducibility.
 
 Copy the complete source rendered below into the editor. It is also available
 as {download}`research_hems.py <../tutorials/examples/research_hems.py>`.
@@ -183,11 +180,11 @@ line keeps those devices and adds exactly one new type.
 Open the second file:
 
 ```bash
-nano projects/custom_env/experiment.py
+nano conf/research_hems_experiment.py
 ```
 
 Copy the complete config below, or use
-{download}`the standalone file <../tutorials/examples/research_hems_experiment.py>`.
+{download}`the config file <../tutorials/examples/research_hems_experiment.py>`.
 
 ```{literalinclude} ../tutorials/examples/research_hems_experiment.py
 :language: python
@@ -197,7 +194,7 @@ Copy the complete config below, or use
 Select the class in the config:
 
 ```python
-from research_hems import StartupLockoutHEMS
+from envs.research_hems import StartupLockoutHEMS
 
 config = dict(
     environment=StartupLockoutHEMS,
@@ -206,16 +203,15 @@ config = dict(
 ```
 
 `environment` is the exact class used for data-schema resolution,
-environment construction, provenance, resume, and evaluation. Another IPPO or
-MAPPO config in the same directory may import the same continuous-action
-environment class.
+environment construction, provenance, resume, and evaluation. An IPPO or
+MAPPO config anywhere in the project can use the same import.
 
-Check the files with the normal loader:
+Start Python with `uv run python` in the project root and load the config.
 
 ```python
 import sageflex
 
-config = sageflex.load_config('projects/custom_env/experiment.py')
+config = sageflex.load_config('conf/research_hems_experiment.py')
 print(config.environment.__name__, config.episode_length)
 ```
 
@@ -276,9 +272,8 @@ dispatch_path = sageflex.plot_dispatch(
 )
 ```
 
-The run bundle captures `research_hems.py` under `local_source/`. Evaluation
-therefore reconstructs the environment that actually produced the policy,
-rather than importing whichever project file happens to exist later.
+The saved `config.py` imports your environment from `envs/research_hems.py`.
+Keep this module available for evaluation and checkpoint resume.
 
 ## Next step
 

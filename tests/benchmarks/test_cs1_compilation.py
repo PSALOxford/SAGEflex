@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-from benchmarks.case_study_1.compilation import compile_boundary, diagnose_update
-from benchmarks.case_study_1.compilation import preload_training, training_config
+from demonstration_projects.case_study_1.scripts.compilation import compile_boundary, diagnose_update
+from demonstration_projects.case_study_1.scripts.compilation import preload_training, training_config
 from sageflex import build_experiment
 from sageflex.algorithms.ippo import IPPOLearner
 
@@ -19,7 +19,10 @@ from sageflex.algorithms.ippo import IPPOLearner
 def test_six_boundaries_match_current_complete_learner_state(environment, network, num_agents, tmp_path, monkeypatch):
     """Catch changed RNG, profiles, episode ends, advantages, Adam or loop carry."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    dataset = ROOT / "data" / ("distnet" if environment == "DistNetEnv" else "hems")
+    dataset = (
+        ROOT / "demonstration_projects/case_study_1/data/distnet"
+        if environment == "DistNetEnv" else ROOT / "data/hems"
+    )
     job = dict(environment=environment, network=network, num_agents=num_agents, num_envs=2,
                seed=42, episode_steps=96, trainer_updates=2, repetitions=1,
                hidden_dims=[16,16], ppo_epochs=2, dataset_path=str(dataset))
@@ -73,7 +76,7 @@ def test_six_boundaries_match_current_complete_learner_state(environment, networ
 
 def test_boundary_records_count_complete_trainers_and_null_incomplete_work(tmp_path):
     """Keep repeated trainer work and environment transitions distinct from agents."""
-    from benchmarks.case_study_1.compilation import jit_jobs, jit_record
+    from demonstration_projects.case_study_1.scripts.compilation import jit_jobs, jit_record
     parameters = argparse.Namespace(
         jit_envs=("HEMS", "DistNetEnv"), jit_network="ieee123", jit_distnet_agents=100,
         jit_batches=(10,60,120,240,480), jit_seeds=(42,43,44), jit_agents=10,

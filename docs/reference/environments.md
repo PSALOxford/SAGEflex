@@ -9,7 +9,7 @@ state and learning signals.
 
 | Environment | System boundary | Network order | Global constraints |
 | --- | --- | --- | --- |
-| `HEMS` | Agent meters behind one aggregate connection | Sum meter P/Q in a copper plate | forward/reverse substation capacity |
+| `HEMS` | Agent meters behind one aggregate connection | Sum meter P/Q in a copper plate | forward/reverse PCC capacity |
 | `DistNetEnv` | Agent meters placed on one unbalanced three-phase feeder | Feeder power flow | worst bus-voltage excursion |
 | `TransDistNetEnv` | One or more feeders, each embedded at a distinct transmission bus | Independent distribution solves, then one transmission solve | distribution voltage; transmission voltage; optional MVA or branch-current limits |
 
@@ -41,7 +41,7 @@ for the violation, and divides both by the same learner scale:
 
 | Environment signal | Raw signed margin $m$ | Learner scale $s$ |
 | --- | --- | --- |
-| HEMS `substation` | $B(P_{sub}-P_{import}^{max},-P_{sub}-P_{export}^{max})$ kW | $L\,\max(P_{import}^{max},P_{export}^{max},10^{-6}\ \mathrm{kW})$ |
+| HEMS `pcc` | $B(P_{pcc}-P_{import}^{max},-P_{pcc}-P_{export}^{max})$ kW | $L\,\max(P_{import}^{max},P_{export}^{max},10^{-6}\ \mathrm{kW})$ |
 | DistNet `voltage` | $B(\max_i(v_{min}-v_i),\max_i(v_i-v_{max}))$ pu | $L(v_{max}-v_{min})/2$ |
 | TransDistNet `distribution_voltage` | the same $B$ expression over feeder voltages and bounds, in pu | $L(v_{max}^{D}-v_{min}^{D})/2$ for a common band; per-feeder bands below |
 | TransDistNet `transmission_voltage` | the same $B$ expression over constrained transmission buses and bounds, in pu | $L(v_{max}^{T}-v_{min}^{T})/2$ |
@@ -81,11 +81,11 @@ Physics
   voltage and always converges for finite validated inputs.
 
 Constraint
-: Import violation is `relu(P_sub - P_import_max)`; reverse-flow violation is
-  `relu(-P_sub - P_export_max)`. Their sum is `substation_kW`.
+: Import violation is `relu(P_pcc - P_import_max)`; reverse-flow violation is
+  `relu(-P_pcc - P_export_max)`. Their sum is `pcc_kW`.
 
 Important parameters
-: `substation_import_limit` and `substation_export_limit` are kW before
+: `pcc_import_limit` and `pcc_export_limit` are kW before
   `capacity_scale`; voltage/line fields exist for the common interface but do
   not create HEMS power-flow physics.
 
@@ -96,8 +96,8 @@ Limitation
 
 | Field | Default | Unit | Meaning |
 | --- | ---: | --- | --- |
-| `substation_import_limit` | `10.0` | kW | Maximum import before `substation_kW` becomes positive. |
-| `substation_export_limit` | `8.0` | kW | Maximum export magnitude before violation. |
+| `pcc_import_limit` | `10.0` | kW | Maximum import before `pcc_kW` becomes positive. |
+| `pcc_export_limit` | `8.0` | kW | Maximum export magnitude before violation. |
 | `capacity_scale` | `1.0` | dimensionless | Multiplies controllable-device power and energy ratings at build time. |
 | `solver_failure_penalty` | `0.0` | normalized reward penalty | Optional dimensionless penalty subtracted from reward after non-convergence. It is not added to physical/economic cost. The built-in copper plate converges for finite validated input. |
 | `v_min`, `v_max` | `0.95`, `1.05` | pu | Common-interface fields; HEMS does not solve bus voltages. |
@@ -222,7 +222,7 @@ without padding. The concatenated phase/line arrays follow feeder order, while
 meter voltages retain global agent order. Network state retains one state per
 feeder. Feeder imports $P_f$ enter separate transmission rows as
 $s_f P_f/1000$ MW; `power_scale` is a modelling gain, not a unit conversion.
-The public substation P/Q is the sum of **unscaled** feeder slack powers.
+The public slack P/Q is the sum of **unscaled** feeder slack powers.
 
 `distribution_demand` targets become `A/phase_4`, etc.; they still use one
 reusable profile library. Assigning with replacement fixes each target's ID
@@ -251,7 +251,7 @@ the worst two-ended current loading. The topology animation renders the
 transmission mesh and all configured distribution feeders.
 
 Use {doc}`../reproducibility/joint-constraints` for the current five-feeder
-validation example, or the smaller {download}`three-feeder configuration <../../conf/trans_distnet/prdl_gradmap_three_feeders.py>`
+validation example, or the smaller {download}`three-feeder configuration <../reproducibility/prdl_gradmap_three_feeders.py>`
 with {doc}`../reproducibility/multiple-feeders`. This model still has no
 transmission-to-feeder voltage feedback, generator reactive limits, dedicated
 shield, or formal feasibility guarantee.

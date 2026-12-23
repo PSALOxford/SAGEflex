@@ -65,7 +65,7 @@ from sageflex.agents.batching import (
     group_rngs,
     stack_group_scalars_in_agent_order,
 )
-from sageflex.agents.networks import IndependentGaussianPolicy, get_activation
+from sageflex.agents.networks import IndependentGaussianPolicy, get_activation, policy_initial_log_std
 from sageflex.algorithm_tools.distributions import gaussian_entropy
 from sageflex.algorithm_tools.rollout import (
     episode_gradient_keys,
@@ -95,24 +95,8 @@ GRADMAP_METRICS_TO_TRACK = MetricsToTrack(
 )
 
 
-def _policy_hyperparameters(config: Any) -> tuple[str, float]:
-    if not isinstance(config.activation, str):
-        raise TypeError("activation must be a string.")
-    get_activation(config.activation)
-    log_std = np.asarray(config.initial_log_std)
-    if (
-        log_std.shape
-        or not np.issubdtype(log_std.dtype, np.number)
-        or np.issubdtype(log_std.dtype, np.complexfloating)
-    ):
-        raise TypeError("initial_log_std must be a real numeric scalar.")
-    runtime_log_std = np.float32(log_std)
-    if not np.isfinite(runtime_log_std):
-        raise ValueError("initial_log_std must remain finite in float32.")
-    return config.activation, float(runtime_log_std)
 
-
-@dataclass(frozen=True)
+@dataclass
 class _GradMAPConfig(BaseTrainingConfig):
     """Policy, rollout, and proximal choices shared by both constraint modes."""
 
@@ -179,7 +163,7 @@ class _GradMAPConfig(BaseTrainingConfig):
     """Hidden activation, exactly ``"tanh"`` or ``"relu"``."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class TrainingConfig(_GradMAPConfig):
     """GradMAP with fixed differentiable constraint penalties."""
 
@@ -187,7 +171,7 @@ class TrainingConfig(_GradMAPConfig):
     """Number of fresh gradients followed by cached proximal updates."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class PrimalDualTrainingConfig(_GradMAPConfig):
     """GradMAP with projected dual-ascent constraints."""
 
@@ -253,15 +237,15 @@ def _build_policy_network(
     config: Any,
     group: ExecutionGroup,
 ) -> IndependentGaussianPolicy:
-    activation, initial_log_std = _policy_hyperparameters(config)
+    get_activation(config.activation)
     return IndependentGaussianPolicy(
         action_dim=group.action_dim,
         hidden_dims=(
             config.hidden_dims if config.actor_hidden_dims is None
             else config.actor_hidden_dims
         ),
-        activation=activation,
-        initial_log_std=initial_log_std,
+        activation=config.activation,
+        initial_log_std=policy_initial_log_std(config.initial_log_std),
     )
 
 
@@ -297,23 +281,16 @@ def _apply_independent_policy(
 
 
 def _positive_float32(value: Any, name: str) -> np.float32:
-    numeric = np.asarray(value)
-    if (
-        numeric.shape
-        or not np.issubdtype(numeric.dtype, np.number)
-        or np.issubdtype(numeric.dtype, np.complexfloating)
-    ):
-        raise TypeError(f"{name} must be a real numeric scalar.")
-    runtime_value = np.float32(numeric)
+    runtime_value = np.float32(value)
     if not np.isfinite(runtime_value) or runtime_value <= 0.0:
         raise ValueError(f"{name} must remain finite and positive in float32.")
     return runtime_value
 
 
 def _inference_config(config: _GradMAPConfig) -> GradMAPInferenceConfig:
-    activation, initial_log_std = _policy_hyperparameters(config)
     return GradMAPInferenceConfig(
-        config.hidden_dims, activation, initial_log_std, config.actor_hidden_dims,
+        config.hidden_dims, config.activation,
+        policy_initial_log_std(config.initial_log_std), config.actor_hidden_dims,
     )
 
 
@@ -323,11 +300,15 @@ class GradMAPLearner:
     def __init__(self, config: _GradMAPConfig, env: Any):
         self.config = config
         self.env = env
+        if config.num_parallel_envs <= 0:
+            raise ValueError("num_parallel_envs must be a positive integer.")
         self.episode_batch_size = (
             config.num_parallel_envs
             if config.episode_batch_size is None else config.episode_batch_size
         )
-        self.accumulation_steps = self.episode_batch_size // config.num_parallel_envs
+        self.accumulation_steps, remainder = divmod(self.episode_batch_size, config.num_parallel_envs)
+        if remainder or self.accumulation_steps < 1:
+            raise ValueError("episode_batch_size must be a positive multiple of num_parallel_envs.")
         self.metadata = build_environment_metadata(env)
         self.algorithm_name = config.algorithm_name
         if self.metadata.action_type != "continuous":
@@ -339,8 +320,6 @@ class GradMAPLearner:
                 "config.action_type must match the built environment: "
                 f"{config.action_type!r} != {self.metadata.action_type!r}."
             )
-        if type(config.num_parallel_envs) is not int or config.num_parallel_envs <= 0:
-            raise ValueError("num_parallel_envs must be a positive integer.")
         if config.steps_per_environment_per_update != env.episode_length:
             raise ValueError(
                 f"{self.algorithm_name} requires one complete episode per "
@@ -389,7 +368,7 @@ class GradMAPLearner:
             optax.adam(config.learning_rate),
         )
 
-        if type(config.proximal_updates) is not int or config.proximal_updates <= 0:
+        if config.proximal_updates <= 0:
             raise ValueError("proximal_updates must be a positive integer.")
         initial_coefficient = _positive_float32(
             config.initial_proximal_coefficient,
@@ -427,8 +406,8 @@ class GradMAPLearner:
             config.proximal_adjustment_factor,
             "proximal_adjustment_factor",
         )
-        if adjustment_factor <= np.float32(1.0):
-            raise ValueError("proximal_adjustment_factor must be greater than 1.")
+        if adjustment_factor < np.float32(1.0):
+            raise ValueError("proximal_adjustment_factor must be at least 1.")
         self.proximal_adjustment_factor = jnp.asarray(
             adjustment_factor,
             dtype=jnp.float32,
@@ -452,7 +431,7 @@ class GradMAPLearner:
             *(f"vio_{name}" for name in self.all_constraint_names),
             *(
                 (f"lam_{name}" for name in self.all_constraint_names)
-                if self.constraint_schedule.mode == "hard"
+                if self.constraint_schedule.primal_dual
                 else ()
             ),
         )
@@ -1090,7 +1069,7 @@ class GradMAPLearner:
             )
         ).astype(jnp.float32)
         metric_parts = [base_metrics, mean_violations]
-        if self.constraint_schedule.mode == "hard":
+        if self.constraint_schedule.primal_dual:
             metric_parts.append(learner_state.constraint_multipliers)
         return next_state, TrainingMetrics(
             metric_values=jnp.concatenate(tuple(metric_parts))
@@ -1328,11 +1307,7 @@ def _decode_policy_config(
     for name in ("hidden_dims", "actor_hidden_dims"):
         if decoded.get(name) is not None:
             decoded[name] = tuple(decoded[name])
-    inference_config = GradMAPInferenceConfig(**decoded)
-    activation, initial_log_std = _policy_hyperparameters(inference_config)
-    return GradMAPInferenceConfig(
-        inference_config.hidden_dims, activation, initial_log_std, inference_config.actor_hidden_dims,
-    )
+    return GradMAPInferenceConfig(**decoded)
 
 
 def _update_chunk(
@@ -1476,7 +1451,7 @@ GRADMAP = AlgorithmDefinition(
     build_learner=_build_learner,
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
-    constraint_mode="soft",
+    primal_dual=False,
     metrics_to_track=GRADMAP_METRICS_TO_TRACK,
 )
 
@@ -1487,6 +1462,6 @@ PRDL_GRADMAP = AlgorithmDefinition(
     build_learner=_build_learner,
     load_policy=_load_primal_dual_policy,
     decode_policy_config=_decode_policy_config,
-    constraint_mode="hard",
+    primal_dual=True,
     metrics_to_track=GRADMAP_METRICS_TO_TRACK,
 )

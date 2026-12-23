@@ -36,7 +36,7 @@ def test_native_adjoint_hyperparameters_change_gradient_not_forward(representati
 
     explicit_defaults, changed = make_network(**defaults), make_network(**settings)
     def objective(network, scale):
-        return solve(network, scale).substation_p_kW / 1000.
+        return solve(network, scale).slack_p_kW / 1000.
 
     value_and_grad = jax.jit(jax.value_and_grad(objective, argnums=1))
     scale = jnp.float64(1.)
@@ -67,7 +67,7 @@ def test_complete_direct_adjoint_matches_independent_pq_and_eager(network_name):
     def objective(powers):
         solved = network.solve_pf(powers[:1], powers[1:])
         voltage = solved.measurements.bus_voltage_pu[network.feeder.energised_phase_indices]
-        return solved.substation_p_kW / 1000. + .1 * voltage.mean()
+        return solved.slack_p_kW / 1000. + .1 * voltage.mean()
 
     powers = jnp.asarray([3., .8], dtype=jnp.float32)
     gradient = jax.jit(jax.grad(objective))(powers)
@@ -92,7 +92,7 @@ def test_complete_direct_adjoint_nested_batches_scan_and_failed_row():
 
     def objective(powers):
         solved = network.solve_pf(powers[:1], powers[1:])
-        return solved.substation_p_kW / 1000.
+        return solved.slack_p_kW / 1000.
 
     powers = jnp.asarray([3., .8], dtype=jnp.float32)
     scales = jnp.asarray([[.9, 1.], [1.1, 1.2]], dtype=jnp.float32)
@@ -155,7 +155,7 @@ def test_approximate_distribution_gradient_preserves_forward_and_direction(
             reactive_power,
         )
         return (
-            power_flow_output.substation_p_kW,
+            power_flow_output.slack_p_kW,
             power_flow_output.measurements.bus_voltage_pu,
             power_flow_output.status.converged,
         )
@@ -262,7 +262,7 @@ def test_implicit_y_forward_and_backend_gradient_policy(linear_solver):
             active_power,
             jnp.float32(0.2) * active_power,
         )
-        value = power_flow_output.substation_p_kW + jnp.float32(100.0) * jnp.mean(
+        value = power_flow_output.slack_p_kW + jnp.float32(100.0) * jnp.mean(
             power_flow_output.measurements.bus_voltage_pu
         )
         return value, power_flow_output.status.converged

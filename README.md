@@ -20,7 +20,7 @@
   <a href="docs/installation.md">Installation</a> ·
   <a href="docs/tutorials/index.md">Tutorials</a> ·
   <a href="docs/reference/index.md">API reference</a> ·
-  <a href="benchmarks/PAPER.md">Paper experiments</a>
+  <a href="demonstration_projects/PAPER.md">Paper experiments</a>
 </p>
 
 SAGEflex combines multi-agent learning with **differentiable sparse AC power
@@ -65,15 +65,18 @@ The solver has no CUDA or cuDSS dependency. It targets CPUs, AMD and NVIDIA
 GPUs, and TPUs through [JAX backends](docs/installation.md#choose-a-backend).
 [Double precision support](docs/concepts/sparse-power-flow.md#hardware-and-precision) varies by backend.
 
-In the paper’s [batched forward tests](docs/reproducibility/power-flow-solvers.md),
-**native JAX was faster than cuDSS on average** for both network families,
-though cuDSS was faster on some networks.
+At batch size 100, **native JAX was faster than cuDSS on all 72 matched
+networks** on an RTX PRO 5000 Blackwell. The [geometric mean speedups](docs/reproducibility/power-flow-solvers.md)
+were **1.55× for transmission** and **1.26× for distribution**. On the
+largest networks, the same solver was 13.57× faster than pandapower and
+9.76× faster than OpenDSS, each using 100 persistent CPU workers.
 
 ## Training a million agents on a million-node network
 
 GradMAP trained **1,020,000 agents** without parameter sharing on a
-**1,024,206-node network**. Training took **2.26 hours** on four NVIDIA
-GH200 GPUs, excluding setup, compilation and warm-up.
+**1,024,206-node network**. Four NVIDIA GH200 GPUs completed **400 updates**
+(614,400 environment steps across 16 parallel environments) in **1.82 hours**.
+This includes runner overhead and excludes setup, compilation and warm-up.
 
 <p align="center">
   <img src="docs/_static/gallery/million_agents_topology.png" width="610" alt="120 IEEE8500 feeders connected to one high-voltage bus, with one feeder enlarged below.">
@@ -82,26 +85,24 @@ GH200 GPUs, excluding setup, compilation and warm-up.
 *All 120 IEEE8500 feeders share one high-voltage bus. The rings show the
 layout, not electrical connections.*
 
-<!-- ![GradMAP cost relative to the naive controller, voltage violations and terminal state violations by environment steps and elapsed update time](docs/_static/gallery/million_agents_training.png)
-
-*Each point represents one batch. Negative cost differences favour GradMAP.
-The time axis sums update intervals and excludes checkpoint writes.* -->
-
-Across 31 held-out days, GradMAP reduced mean daily cost by **12.63%** and
-the sum of normalised constraint violations by **87.68%** relative to the
+Across 31 held-out days, GradMAP reduced mean daily cost by **12.57%** and
+the sum of normalised constraint violations by **88.34%** relative to the
 naive controller. This run used one training seed. Some violations remained.
 
-[Experiment setup](benchmarks/PAPER.md#cs4-local-and-remote) ·
+[Experiment setup](demonstration_projects/case_study_4/README.md#cs4-local-and-remote) ·
+[Training curves](docs/_static/gallery/million_agents_training.png) ·
 [Measurements and figure sources](docs/_static/gallery/million_agents.json)
 
 ## Quickstart
 
 [Install SAGEflex](docs/installation.md) for your CPU, NVIDIA GPU, AMD GPU or Google TPU.
 
-### Solve IEEE13 and differentiate substation imports
+### Solve IEEE13 and differentiate slack power
 
-Scale all wye and delta loads together. The derivative gives the change
-in substation import, in kW, per unit change in the load multiplier.
+Scale the active and reactive power of all wye and delta loads by the same
+factor. At `scale = 1`, `power_kW` is the active power supplied at the slack
+bus, including network losses. `sensitivity` is its derivative with respect
+to this single load multiplier.
 
 ```python
 import jax
@@ -116,31 +117,46 @@ def feeder_import(scale):
         wye_load_kVA=wye_kVA * scale,
         delta_load_kVA=delta_kVA * scale,
     )
-    return flow.substation_p_kW
+    return flow.slack_p_kW
 
 power_kW, sensitivity = jax.value_and_grad(feeder_import)(1.0)
 print(power_kW, sensitivity)
 ```
 
+Increasing all loads by 1% raises imports by approximately
+`0.01 * sensitivity`, or 35.5 kW at this operating point.
+
 ### Train and evaluate a policy
 
-This small HEMS example runs one IPPO update. On first use, enter `24` hours,
-`15` minutes, `8` days and `no` for custom data. If you already verified
-`data/hems`, skip the two data preparation calls.
+After [installing SAGEflex](docs/installation.md), run this example in an
+empty directory. The example creates the profiles and saves a configuration
+for evaluation and checkpoint resume.
 
 ```python
 import sageflex
+from sageflex.algorithms.ippo import IPPO
+from sageflex.envs import HEMS
+from sageflex.examples import three_site_dispatch
 
-config = sageflex.load_config("conf/hems/ippo_smoke_2node.py")
-profiles = sageflex.init_data(config=config)
-report = sageflex.verify_data(profiles, config=config)
-
+config = three_site_dispatch(HEMS, IPPO, training_updates=2, num_parallel_envs=4)
 training = sageflex.train(config)
 sageflex.evaluate(training.run_directory)
 ```
 
-The [quickstart guide](docs/quickstart.md) shows where to find the saved
-policy, evaluation metrics and dispatch plots.
+### Start a research project
+
+```shell
+sageflex init my-project
+sageflex init --list-demos
+sageflex init my-study --demo ev_charging
+sageflex init paper --demos
+```
+
+The first command creates a blank project. The other commands list or
+create demonstration projects. See the
+[CLI reference](docs/reference/cli.md#research-projects) for the project
+structure and the [paper guide](demonstration_projects/PAPER.md) for
+input data and hardware.
 
 ## Policy visualisation
 
@@ -163,7 +179,7 @@ For a compatible run, use
 ```python
 import sageflex
 
-animation = sageflex.animate_run("runs/<run>", save_path="dispatch.gif")
+animation = sageflex.animate_run("results/runs/<run>", save_path="dispatch.gif")
 ```
 
 ## Tutorials
@@ -171,14 +187,38 @@ animation = sageflex.animate_run("runs/<run>", save_path="dispatch.gif")
 1. [Plot and verify the default dataset and HEDGE profiles](docs/tutorials/1_dataset.ipynb).
 2. [Train IPPO, MAPPO, QMIX or GradMAP](docs/tutorials/index.md#2-train-a-policy) and [compare parameter sharing strategies](docs/tutorials/2_09_training_distnet_mappo_heterogeneous.ipynb).
 3. [Tune MAPPO learning rates and batch sizes](docs/tutorials/3_tuning_distnet_mappo.ipynb).
-4. [Build an EV charging experiment with MADDPG](docs/tutorials/4_customisation.ipynb) in [project_demo](project_demo).
+4. [Build an EV charging experiment with MADDPG](docs/tutorials/4_customisation.md) in the [EV charging project](demonstration_projects/ev_charging/README.md).
 5. [Batch power flows and gradients for distribution and transmission grids](docs/tutorials/5_standalone_power_flow.ipynb).
 
 ## Citation
 
-If you use SAGEflex in your research, cite the software using [CITATION.cff](CITATION.cff).
+If you use SAGEflex in your research, please cite the preprint and report
+the software version or commit you used. See [CITATION.cff](CITATION.cff)
+for the citation metadata.
+
+```bibtex
+@unpublished{zhou_sageflex,
+  title  = {{SAGEflex: A Platform for Scalable Agent-based Grid-Edge Flexibility}},
+  author = {Zhou, Yihong and Cope, Dylan and Zeng, Hongtai and Dasgupta, Abhishek
+            and Briant, James and Foerster, Jakob and Morstyn, Thomas},
+  note   = {Preprint, University of Oxford}
+}
+```
 
 ## Contributing
 
 See the [developer guide](docs/contributing.md) for tests, documentation
-builds and contribution guidelines. SAGEflex uses the [Apache 2.0 licence](LICENSE).
+builds and contribution guidelines.
+
+## Licence
+
+SAGEflex is licensed under the [Apache License 2.0](LICENSE), which permits
+both commercial and non-commercial use of the software.
+
+The datasets distributed with SAGEflex are subject to their respective
+licences and terms of use. Users are responsible for verifying that their
+intended use, including commercial use, complies with the applicable terms
+and for obtaining any necessary permissions.
+
+See [Data Licences and Attribution](src/sageflex/examples/datasets/realistic_default/DATA_LICENSES.md)
+for details.

@@ -50,7 +50,7 @@ Passive device
 
 Network
 : A pure `NetworkBlock` selected at build time. It maps meter P/Q injections
-  and network-owned profiles to substation exchange, solver status, typed
+  and network-owned profiles to slack power, solver status, typed
   measurements, and fixed-shape network state.
 
 Profile data

@@ -5,8 +5,16 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 import json
+from pathlib import PureWindowsPath
 import sys
 from typing import Any
+
+
+def _sweep_name(name: str) -> str:
+    """Accept one directory name on both Windows and POSIX."""
+    if not name or name == ".." or PureWindowsPath(name).name != name:
+        raise argparse.ArgumentTypeError("Use one experiment name without a path.")
+    return name
 
 
 def _resume_option(argument: str) -> tuple[str, Any]:
@@ -29,6 +37,18 @@ def build_parser() -> argparse.ArgumentParser:
         description="Train and evaluate SAGEflex research experiments.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
+
+    from sageflex.project import DEMOS, PAPER_DATASETS
+
+    init_parser = commands.add_parser("init", help="Create a research project or list the demonstrations.")
+    init_parser.add_argument("directory", nargs="?", help="New or empty project directory.")
+    contents = init_parser.add_mutually_exclusive_group()
+    contents.add_argument("--demo", choices=DEMOS, help="Initialise a specific demonstration project.")
+    contents.add_argument("--demos", action="store_true", help="Initialise every demonstration in its own folder.")
+    contents.add_argument("--list-demos", action="store_true", help="List the available demonstrations.")
+
+    download_parser = commands.add_parser("download", help="Download an optional dataset.")
+    download_parser.add_argument("dataset", choices=["clnr-data", *PAPER_DATASETS.values()])
 
     init_data_parser = commands.add_parser(
         "init-data",
@@ -61,7 +81,7 @@ def build_parser() -> argparse.ArgumentParser:
         "train",
         help="Train one experiment from a Python config.",
     )
-    train_parser.add_argument("config", help="Path to the Python config file.")
+    train_parser.add_argument("config", nargs="?", help="Python config file for a new run.")
     train_parser.add_argument(
         "--resume",
         default=None,
@@ -76,6 +96,10 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate_parser = commands.add_parser(
         "evaluate",
         help="Evaluate the selected policy from one run directory.",
+    )
+    evaluate_parser.add_argument(
+        "--strict-source", action="store_true",
+        help="Require the exact package and selected source fingerprints used in training.",
     )
     evaluate_parser.add_argument("run_directory", help="Versioned training run directory.")
     evaluate_parser.add_argument(
@@ -156,9 +180,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Python file defining one SweepSpec named 'sweep'.",
     )
     sweep_parser.add_argument(
-        "--output",
-        default=None,
-        help="New directory for the sweep output.",
+        "--name",
+        type=_sweep_name,
+        help="Save this sweep in results/runs/NAME within the project.",
     )
     sweep_parser.add_argument(
         "--no-final-evaluation",
@@ -172,6 +196,24 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> None:
     """Parse one command and import its numerical implementation lazily."""
     args = build_parser().parse_args(argv)
+    if args.command == "init":
+        from sageflex.project import DEMOS, init_project
+
+        if args.list_demos:
+            print("\n".join(DEMOS))
+            return
+        if not args.directory:
+            build_parser().error("sageflex init requires a directory or --list-demos")
+        destination = init_project(args.directory, demo=args.demo, demos=args.demos)
+        print(f"Created SAGEflex {'projects' if args.demos else 'project'} at {destination}")
+        return
+
+    if args.command == "download":
+        from sageflex.project import download_dataset
+
+        download_dataset(args.dataset)
+        return
+
     if args.command == "init-data":
         from sageflex.data.terminal import DataTerminalUI
 
@@ -227,7 +269,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         from sageflex.algorithm_tools.configuration import load_config
         from sageflex.algorithm_tools.training import run_training
 
-        config = load_config(args.config)
+        config = None
+        if args.resume is None:
+            if args.config is None:
+                build_parser().error("train requires a Python config file or --resume.")
+            config = load_config(args.config)
         run_training(
             config,
             config_path=args.config,
@@ -238,10 +284,11 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     if args.command == "sweep":
         from sageflex.algorithm_tools.sweeps import run_sweep_file
+        from sageflex.project import project_root
 
         run_sweep_file(
             args.spec,
-            output_directory=args.output,
+            output_directory=project_root(args.spec) / "results/runs" / args.name if args.name else None,
             final_evaluation=not args.no_final_evaluation,
         )
         return
@@ -267,6 +314,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         mode=args.mode,
         deterministic=not args.stochastic,
         max_episodes=args.max_episodes,
+        strict_source=args.strict_source,
         data_path=args.data_path,
     )
 

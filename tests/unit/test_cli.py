@@ -9,6 +9,8 @@ from pathlib import Path
 from types import ModuleType
 
 
+import pytest
+
 import sageflex
 from sageflex import cli
 
@@ -45,9 +47,99 @@ assert not loaded, loaded
     assert result.returncode == 0, result.stderr
     assert "sageflex train" not in result.stderr
     assert (
-        "{init-data,verify-data,train,evaluate,plot-dispatch,sweep}"
+        "{init,download,init-data,verify-data,train,evaluate,plot-dispatch,sweep}"
         in result.stdout
     )
+
+
+def test_download_households_checks_archive_and_preserves_local_edits(tmp_path, monkeypatch, capsys):
+    import hashlib
+    from importlib.metadata import version
+    from zipfile import ZipFile
+
+    import numpy as np
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SAGEFLEX_RESOURCES", str(tmp_path))
+    archive = tmp_path / f"sageflex-profiles-clnr-data-{version('sageflex')}.zip"
+    profiles = np.arange(21 * 48, dtype=np.float32).reshape(21, 1, 48)
+    np.save(tmp_path / "demand.npy", profiles)
+    with ZipFile(archive, "w") as bundle:
+        bundle.write(tmp_path / "demand.npy", "clnr-data/demand.npy")
+    checksum = archive.with_suffix(".zip.sha256")
+    checksum.write_text("0" * 64)
+    target = tmp_path / "data/clnr-data/demand.npy"
+    with pytest.raises(ValueError, match="Checksum mismatch"):
+        cli.main(["download", "clnr-data"])
+    assert not target.exists()
+
+    checksum.write_text(hashlib.sha256(archive.read_bytes()).hexdigest())
+    cli.main(["download", "clnr-data"])
+    assert "21 CLNR household profiles" in capsys.readouterr().out
+    np.testing.assert_array_equal(np.load(target), profiles)
+    np.save(target, profiles[:2])
+    cli.main(["download", "clnr-data"])
+    np.testing.assert_array_equal(np.load(target), profiles[:2])
+
+
+def test_init_creates_independent_demo_outside_the_checkout(tmp_path, monkeypatch):
+    from sageflex.algorithm_tools.sweeps import load_sweep_spec
+
+    project = tmp_path / "EV charging"
+    cli.main(["init", str(project), "--demo", "ev_charging"])
+    monkeypatch.chdir(project / "scripts")
+    for name in ("networks", "visualisation", "results/runs", "results/anchor"):
+        assert (project / name).is_dir()
+    assert not (project / "tutorials").exists()
+    spec = load_sweep_spec(project / "conf/sweeps/maddpg.py")
+    charging = sageflex.load_config(spec.base_config_path)
+    assert charging.environment.__name__ == "ChargingEnv"
+    assert charging.algorithm.name == "tutorial_maddpg"
+    assert (project / charging.data_path / "verification.json").is_file()
+
+
+def test_nested_project_resolves_its_own_config_modules_and_data(tmp_path, monkeypatch):
+    from sageflex.algorithm_tools.configuration import config_source
+    from sageflex.algorithm_tools.provenance import resolved_config_document
+    from sageflex.data.profile_manifest import resolve_config_data_path
+
+    parent = tmp_path / "study"
+    nested = parent / "studies" / "custom"
+    cli.main(["init", str(parent)])
+    cli.main(["init", str(nested)])
+    monkeypatch.chdir(parent)
+    for root, profile in ((parent, "outer"), (nested, "inner")):
+        (root / "envs/settings.py").write_text(f"PROFILE = {profile!r}\n", encoding="utf-8")
+        (root / "conf/envs.py").write_text("# Must not shadow the project's envs package.\n")
+        (root / "conf/settings.py").write_text("from envs.settings import PROFILE\n")
+        (root / "conf/train.py").write_text(
+            "from conf.settings import PROFILE\n"
+            "from sageflex.algorithms.ippo import IPPO\n"
+            "from sageflex.envs import HEMS\n"
+            "config = dict(algorithm=IPPO, environment=HEMS, hidden_dims=(8,), data_path=PROFILE)\n",
+            encoding="utf-8",
+        )
+    for root, profile in ((nested, "inner"), (parent, "outer")):
+        path = root / "conf/train.py"
+        config = sageflex.load_config(path)
+        assert config.data_path == profile
+        assert resolve_config_data_path(config.data_path, config_path=path) == root / "data" / profile
+        assert not (root / "tutorials").exists()
+
+        saved = root / "results/runs/saved"
+        saved.mkdir()
+        (saved / "config.py").write_text(config_source(config, resolved_config_document(config)))
+        (root / "envs/settings.py").write_text("PROFILE = 'changed'\n")
+        replay = sageflex.load_config(saved / "config.py")
+        assert replay.data_path == profile
+
+
+def test_init_preserves_existing_project_files(tmp_path):
+    notes = tmp_path / "README.md"
+    notes.write_text("Experiment notes", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        cli.main(["init", str(tmp_path)])
+    assert notes.read_text(encoding="utf-8") == "Experiment notes"
 
 
 def test_project_installs_the_sageflex_command():
@@ -83,13 +175,13 @@ def test_train_command_loads_config_and_calls_shared_runner(monkeypatch):
         )
     ]
     cli.main([
-        "train", "conf/example.py", "--resume", "runs/example",
+        "train", "--resume", "runs/example",
         "--resume-option", "log_each_update=true",
         "--resume-option", "evaluation_batch_size=2",
         "--resume-option", 'data_storage="memory"',
     ])
-    assert calls[-1] == (config, {
-        "config_path": "conf/example.py", "resume_from": "runs/example",
+    assert calls[-1] == (None, {
+        "config_path": None, "resume_from": "runs/example",
         "resume_options": {
             "log_each_update": True, "evaluation_batch_size": 2,
             "data_storage": "memory",
@@ -120,6 +212,7 @@ def test_evaluate_command_forwards_public_options(monkeypatch):
             "--max-episodes",
             "2",
             "--stochastic",
+            "--strict-source",
         ]
     )
 
@@ -131,6 +224,7 @@ def test_evaluate_command_forwards_public_options(monkeypatch):
                 "mode": "chronological_carry",
                 "deterministic": False,
                 "max_episodes": 2,
+                "strict_source": True,
                 "data_path": None,
             },
         )
@@ -177,7 +271,9 @@ def test_plot_dispatch_command_forwards_public_options(monkeypatch):
     ]
 
 
-def test_sweep_command_calls_the_standard_experiment_adapter(monkeypatch):
+def test_sweep_command_calls_the_standard_experiment_adapter(monkeypatch, tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[tool.sageflex]\n")
+    spec = tmp_path / "conf/sweep.py"
     calls = []
     monkeypatch.setitem(
         sys.modules,
@@ -191,22 +287,25 @@ def test_sweep_command_calls_the_standard_experiment_adapter(monkeypatch):
     cli.main(
         [
             "sweep",
-            "conf/sweep.py",
-            "--output",
-            "sweeps/example",
+            str(spec),
+            "--name",
+            "example",
             "--no-final-evaluation",
         ]
     )
 
     assert calls == [
         (
-            "conf/sweep.py",
+            str(spec),
             {
-                "output_directory": "sweeps/example",
+                "output_directory": tmp_path / "results/runs/example",
                 "final_evaluation": False,
             },
         )
     ]
+    with pytest.raises(SystemExit) as error:
+        cli.main(["sweep", str(spec), "--name", "../other"])
+    assert error.value.code == 2
 
 
 def test_public_python_entrypoints_are_lazy(monkeypatch):
@@ -269,6 +368,7 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
                 "mode": "independent",
                 "deterministic": True,
                 "nominal_reset": False,
+                "strict_source": False,
                 "max_episodes": 2,
                 "data_path": None,
             },

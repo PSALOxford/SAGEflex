@@ -24,7 +24,7 @@ def main():
     solved = solve_distribution(jnp.float64(1))
     print("IEEE13:", solved.status)
     gradient = jax.grad(
-        lambda scale: solve_distribution(scale).substation_p_kW
+        lambda scale: solve_distribution(scale).slack_p_kW
     )(jnp.float64(1))
     print("IEEE13 import sensitivity [kW per load multiplier]:", gradient)
     assert bool(solved.status.converged) and np.isfinite(gradient)

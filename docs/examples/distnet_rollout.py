@@ -1,4 +1,4 @@
-"""Render the first six hours of a seeded IEEE13 rollout from the repository root."""
+"""Render the first six hours of a seeded IEEE13 rollout."""
 
 import tempfile
 from pathlib import Path

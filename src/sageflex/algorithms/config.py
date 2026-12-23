@@ -1,15 +1,18 @@
 """Pure user configuration shared by SAGEflex algorithms and the runner."""
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
+from pathlib import Path
 from collections.abc import Callable
 
 from sageflex.algorithms.api import AlgorithmDefinition
 
+SelectionCriterion = Literal["reward", "constraint"]
 
-@dataclass(frozen=True)
+
+@dataclass
 class BaseTrainingConfig:
-    """Immutable experiment settings shared by every algorithm.
+    """Editable experiment settings shared by every algorithm.
 
     Runtime objects such as providers, environments, learner state, and output
     handles never belong here. ``build_experiment`` resolves those objects once
@@ -24,11 +27,11 @@ class BaseTrainingConfig:
     )
     """Direct algorithm definition selected by the Python config."""
 
-    data_path: str | None = None
-    """Required package subpath below the repository ``data/`` directory.
+    data_path: str | Path | None = None
+    """Input package. Relative paths start under the project ``data/`` folder.
 
-    For example, ``"hems"`` resolves to ``<repository>/data/hems``. Absolute
-    paths, ``data/`` prefixes, and parent traversal are not accepted.
+    For example, ``"hems"`` and ``"data/hems"`` refer to the same package.
+    Use an absolute path to read a dataset outside the project.
     """
 
     action_type: str = "continuous"
@@ -73,9 +76,6 @@ class BaseTrainingConfig:
     dt: float = 0.25
     """Physical timestep in hours; ``0.25`` means 15 minutes."""
 
-    episode_length: int = field(init=False, metadata={"resolved": True})
-    """Resolved number of timesteps, derived exactly as ``hours / dt``."""
-
     updates_per_chunk: int = 10
     """Number of learner updates per chunk reported to the host."""
 
@@ -101,12 +101,19 @@ class BaseTrainingConfig:
     validation_interval_chunks: int = 1
     """Runner chunks between held-out validation evaluations when configured."""
 
-    selection_strategy: str = "final"
+    selection_strategy: Literal["final", "validation"] = "final"
     """Explicit policy-selection strategy: ``"validation"`` or ``"final"``.
 
     ``"validation"`` evaluates
     update zero and later validation boundaries, while ``"final"`` deliberately
     publishes the last training policy without reserving validation data.
+    """
+
+    selection_criterion: SelectionCriterion | None = None
+    """Rank validation policies by reward or by feasibility and economic cost.
+
+    Defaults to reward for fixed penalties and constraint for primal-dual training.
+    Final selection does not rank policies.
     """
 
     validation_seeds: tuple[int, ...] = ()
@@ -116,7 +123,7 @@ class BaseTrainingConfig:
     """
 
     feasibility_tolerance: float | None = None
-    """Maximum validation violation accepted by hard-constrained RL."""
+    """Maximum seed-mean normalized violation for constraint-based validation."""
 
     log_each_update: bool = False
     """Allow per-update host metrics for interactive debugging only."""
@@ -128,7 +135,7 @@ class BaseTrainingConfig:
     """Fraction of episodes held out for validation."""
 
     environment: type[Any] | None = None
-    """Required module-level environment class imported by the Python config.
+    """Environment class for the experiment.
 
     Built-in and project-local experiments both provide one
     :class:`~sageflex.envs.GridEnv` subclass directly. The artifact layer
@@ -141,7 +148,7 @@ class BaseTrainingConfig:
     """Optional environment-specific arguments; ``hours`` and ``dt`` are top-level."""
 
     constraint_penalties: dict = field(default_factory=dict)
-    """Fixed soft-constraint penalty coefficients keyed by constraint name."""
+    """Fixed penalty coefficients keyed by constraint name."""
 
     max_gradient_norm: float = 0.5
     """Maximum norm for gradient clipping."""
@@ -161,14 +168,14 @@ class BaseTrainingConfig:
     """Profile storage mode: ``"auto"``, ``"memory"``, or ``"disk"``."""
 
     episode_provider_factory: Callable[..., Any] | None = None
-    """Optional module-level factory called by ``build_episode_provider``.
+    """Optional factory called by ``build_episode_provider``.
 
     Receives the config and keyword arguments ``purpose``, ``config_path``,
-    ``data_path`` and ``saved_split_episode_ids``. The saved Python config
-    imports this factory again for resume and evaluation. ``None`` uses Grain.
+    ``data_path`` and ``saved_split_episode_ids``. The run snapshot
+    preserves this factory for resume and evaluation. ``None`` uses Grain.
     """
 
-    runs_directory: str = "runs"
+    runs_directory: str = "results/runs"
     """Directory containing authoritative versioned run bundles."""
 
     run_name: str | None = None
@@ -210,11 +217,31 @@ class BaseTrainingConfig:
     """
 
     def __post_init__(self) -> None:
-        hours, dt = float(self.hours), float(self.dt)
-        episode_length = round(hours / dt)
-        object.__setattr__(self, "hours", hours)
-        object.__setattr__(self, "dt", dt)
-        object.__setattr__(self, "episode_length", episode_length)
+        self.hours = float(self.hours)
+        self.dt = float(self.dt)
+        if self.algorithm is not None:
+            self.resolve_selection()
+
+    def resolve_selection(self) -> None:
+        """Apply the algorithm default and check the requested validation ranking."""
+        if self.selection_criterion is None:
+            self.selection_criterion = "constraint" if self.primal_dual else "reward"
+        if self.selection_strategy == "final":
+            return
+        if self.selection_strategy != "validation":
+            raise ValueError("selection_strategy must be 'final' or 'validation'.")
+        if self.selection_criterion == "constraint":
+            if self.feasibility_tolerance is None:
+                raise ValueError("Constraint selection requires feasibility_tolerance.")
+        elif self.selection_criterion != "reward":
+            raise ValueError("selection_criterion must be 'reward' or 'constraint'.")
+        elif self.primal_dual:
+            raise ValueError("Primal-dual validation requires selection_criterion='constraint'.")
+
+    @property
+    def episode_length(self) -> int:
+        """Number of steps for the current episode duration and time step."""
+        return round(self.hours / self.dt)
 
     @property
     def algorithm_name(self) -> str:
@@ -224,11 +251,11 @@ class BaseTrainingConfig:
         return self.algorithm.name
 
     @property
-    def constraint_mode(self) -> str:
-        """Constraint protocol owned by the selected algorithm definition."""
+    def primal_dual(self) -> bool:
+        """Whether the algorithm updates multipliers instead of using fixed penalties."""
         if self.algorithm is None:
             raise ValueError("config.algorithm must be an AlgorithmDefinition.")
-        return self.algorithm.constraint_mode
+        return self.algorithm.primal_dual
 
     @property
     def num_agents(self) -> int:

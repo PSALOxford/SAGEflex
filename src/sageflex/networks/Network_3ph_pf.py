@@ -1458,7 +1458,7 @@ class Network_3ph:
     def setup_network_eulv_reduced(self, updateYZ=True):
         #path = os.path.dirname(os.path.abspath(__file__))
         #path = os.path.dirname(os.path.dirname(__file__))
-        file_location = Path(files("sageflex.data").joinpath('networks', 'eulv_reduced/'))  # pyright: ignore[reportArgumentType]
+        file_location = Path(files("sageflex.networks").joinpath('cases', 'eulv_reduced/'))  # pyright: ignore[reportArgumentType]
         buses_csv = pd.read_csv(file_location / 'eulv_bus_df.csv')
         lines_csv = pd.read_csv(file_location / 'Lines2.txt', sep=' ',
                                 names=["new", "name", "busA", "busB", "phases", "linecode", "length", "units"])
@@ -1680,7 +1680,7 @@ class Network_3ph:
 
         #path = os.path.dirname(os.path.abspath(__file__))
         #path = os.path.dirname(os.path.dirname(__file__))
-        file_location = Path(files("sageflex.data").joinpath('networks', 'feeder123/'))  # pyright: ignore[reportArgumentType]
+        file_location = Path(files("sageflex.networks").joinpath('cases', 'feeder123/'))  # pyright: ignore[reportArgumentType]
         lines_data = pd.read_excel(file_location / 'line data.xls', header=2)
 
         switch_data = pd.read_excel(file_location / 'switch data.xls', header=2)
@@ -1859,8 +1859,8 @@ class Network_3ph:
         #os.path.dirname(os.path.dirname(path))
         #path = os.path.dirname(os.path.abspath(__file__))
         #path = os.path.dirname(os.path.dirname(__file__))
-        path = Path(files('sageflex.data'))  # pyright: ignore[reportArgumentType]
-        self.feederLoc = os.path.join(path,'networks',
+        path = Path(files('sageflex.networks'))  # pyright: ignore[reportArgumentType]
+        self.feederLoc = os.path.join(path,'cases',
                                       ntwkName+'_dss',ntwkName)
 
         # LOAD dataframes and correct formatting V V V V

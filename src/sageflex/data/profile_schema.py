@@ -283,9 +283,9 @@ def resolve_profile_plan(
 ASSIGNMENT_MODES = ("shared", "unique", "sample_with_replacement")
 
 
-def require_assignment_mode(value: object, context: str) -> str:
+def require_assignment_mode(value: str, context: str) -> str:
     """Require one public static profile assignment mode."""
-    if type(value) is not str or value not in ASSIGNMENT_MODES:
+    if value not in ASSIGNMENT_MODES:
         raise ValueError(
             f"{context} must be one of {ASSIGNMENT_MODES}; received {value!r}."
         )

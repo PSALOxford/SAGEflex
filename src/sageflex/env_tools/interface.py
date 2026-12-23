@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from numbers import Integral
 from typing import Any, Protocol, runtime_checkable
 
 import chex
@@ -106,7 +107,7 @@ def _require_array_spec(
 ) -> ArraySpec:
     if not isinstance(value, ArraySpec):
         raise EnvInterfaceError(f"{name} must be an ArraySpec.")
-    if any(type(size) is not int or size < 0 for size in value.shape):
+    if any(not isinstance(size, Integral) or size < 0 for size in value.shape):
         raise EnvInterfaceError(
             f"{name} shape must contain non-negative Python integers."
         )
@@ -314,7 +315,7 @@ def validate_env(env: Any) -> None:
         or len(set(agents)) != len(agents)
     ):
         raise EnvInterfaceError("agents must be a non-empty list of unique names.")
-    if type(env.num_agents) is not int or env.num_agents != len(agents):
+    if env.num_agents != len(agents):
         raise EnvInterfaceError("num_agents must equal len(agents).")
     if env.action_type not in {"continuous", "discrete"}:
         raise EnvInterfaceError(

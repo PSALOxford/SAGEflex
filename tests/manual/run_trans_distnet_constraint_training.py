@@ -30,7 +30,7 @@ from sageflex.data.assignments import build_profile_requirements
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-BASE_CONFIG_PATH = REPO_ROOT / "conf" / "trans_distnet" / "prdl_mappo.py"
+BASE_CONFIG_PATH = REPO_ROOT / "tests/configs/trans_distnet/prdl_mappo.py"
 
 
 def load_base_config() -> dict:

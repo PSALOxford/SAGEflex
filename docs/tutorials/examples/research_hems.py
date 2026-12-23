@@ -13,7 +13,7 @@ from sageflex.devices import DEVICE_SPECS
 from sageflex.env_tools.spaces import Box
 
 
-RESEARCH_SUBSTATION_CAP_KW = 5.0
+RESEARCH_PCC_CAP_KW = 5.0
 ACTION_PENALTY = 0.02
 
 
@@ -112,8 +112,8 @@ class ResearchHEMS(HEMS):
 
     def get_obs(self, state, voltage_observation):
         standard = super().get_obs(state, voltage_observation)
-        cap = jnp.asarray(RESEARCH_SUBSTATION_CAP_KW, dtype=jnp.float32)
-        headroom = 1.0 - jnp.abs(state.substation_p_kW) / cap
+        cap = jnp.asarray(RESEARCH_PCC_CAP_KW, dtype=jnp.float32)
+        headroom = 1.0 - jnp.abs(state.slack_p_kW) / cap
         memory = state.user_state["cumulative_command"]
         observations = []
         start = 0
@@ -154,8 +154,8 @@ class ResearchHEMS(HEMS):
             power_flow_output,
             next_state,
         )
-        cap = jnp.asarray(RESEARCH_SUBSTATION_CAP_KW, dtype=jnp.float32)
-        margin_kW = (jnp.abs(next_state.substation_p_kW) - cap).astype(
+        cap = jnp.asarray(RESEARCH_PCC_CAP_KW, dtype=jnp.float32)
+        margin_kW = (jnp.abs(next_state.slack_p_kW) - cap).astype(
             jnp.float32
         )
         violation_kW = jax.nn.relu(margin_kW).astype(jnp.float32)
@@ -163,19 +163,19 @@ class ResearchHEMS(HEMS):
         return standard.replace(
             normalised_global_violations={
                 **standard.normalised_global_violations,
-                "substation": violation_kW / scale,
+                "pcc": violation_kW / scale,
             },
             raw_global_violations={
                 **standard.raw_global_violations,
-                "substation_kW": violation_kW,
+                "pcc_kW": violation_kW,
             },
             normalised_global_margins={
                 **standard.normalised_global_margins,
-                "substation": margin_kW / scale,
+                "pcc": margin_kW / scale,
             },
             raw_global_margins={
                 **standard.raw_global_margins,
-                "substation_kW": margin_kW,
+                "pcc_kW": margin_kW,
             },
         )
 

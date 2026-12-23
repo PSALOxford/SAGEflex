@@ -157,28 +157,26 @@ episode_provider=provider)` constructs `config.environment` directly.
 `network_name` then selects the topology used by that environment. There is no
 environment name lookup or fallback.
 
-A project-local environment uses the same path as a built-in. Put the class in
-one normal Python file and reference it directly from each experiment config
-that uses it:
+Keep a custom environment in `envs/` and import it from each experiment
+config that uses it. For example, two learners can share one environment.
 
 ```text
-conf/myenv/
-├── env.py
-├── ippo.py
-└── mappo.py                 # optional; reuses the same env.py
+my-project/
+├── envs/
+│   └── my_environment.py
+└── conf/
+    ├── ippo.py
+    └── mappo.py
 ```
 
-Ordinary local imports work at module scope or inside methods, for example
-`from local_network import MyNetwork` inside `build_network()`. Each config load
-retains its own local modules, so two projects can use the same filenames without
-sharing their module objects. Packages and relative imports work too. These
-static dependencies are captured with the run even when imported only later.
-
-For portable runs, use ordinary `import` statements rather than dynamically
-constructing module names for `importlib.import_module`.
+Start imports at the project root. For example, a method that needs a model
+from `networks/local_network.py` can use
+`from networks.local_network import MyNetwork` inside `build_network()`.
+Keep the modules you import with the project so that these methods work
+when you evaluate the policy or resume training.
 
 ```python
-# conf/myenv/env.py
+# envs/my_environment.py
 from sageflex.envs import HEMS
 
 
@@ -209,8 +207,8 @@ class MyEnvironment(HEMS):
 ```
 
 ```python
-# conf/myenv/ippo.py
-from env import MyEnvironment
+# conf/ippo.py
+from envs.my_environment import MyEnvironment
 from sageflex.algorithms.ippo import IPPO
 
 
@@ -224,7 +222,7 @@ config = dict(
 Run the config through the unchanged CLI:
 
 ```bash
-sageflex train conf/myenv/ippo.py
+sageflex train conf/ippo.py
 ```
 
 `environment` must be a module-level `GridEnv` subclass. Selection
@@ -240,11 +238,6 @@ factory. A subclass inherits its parent's `agent_spec`, `device_specs`, and
 requirements. A genuinely new network family must implement the build-time
 method explicitly:
 
-If this config is used as a sweep base, SAGEflex copies its imported
-config-local modules into the generated config directory. The generated child
-therefore resolves the same `env.py`; the user does not copy or register it a
-second time.
-
 ```python
 class MyEnvironment(GridEnv):
     @classmethod
@@ -258,10 +251,9 @@ runs before environment construction and must not read episode rows. An
 explicit `NetworkBlock` continues to supply its own exact
 `profile_requirements` tuple.
 
-The config, environment class, source hash, and imported config-local Python
-modules are recorded in the run bundle. Evaluation therefore reconstructs the
-same class without a global registry or a separately maintained environment
-specification.
+Each training run and sweep child saves its final settings in `config.py`.
+The file imports the environment from your project. Keep the same
+`envs/my_environment.py` available for evaluation.
 
 ## Runtime construction and provider ownership
 
@@ -273,7 +265,7 @@ The `sageflex train` runner and run-directory evaluator both use
 - episode length, storage, split, batch-size, and seed settings.
 
 It passes that provider directly to the selected environment without mutating
-the immutable config. The returned context owns the provider, environment,
+your configuration. The returned context owns the provider, environment,
 resolved metadata, and (for `purpose="training"`) learner:
 
 ```python
@@ -399,7 +391,7 @@ class CentralHEMS(HEMS):
     def get_global_state(self, state, observations):
         return jnp.concatenate((
             state.stored_energy_kWh, state.indoor_temperature_degC, state.previous_generator_power_kW,
-            state.substation_p_kW[None],
+            state.slack_p_kW[None],
         ))
 ```
 
@@ -511,12 +503,9 @@ progression, horizon truncation, discount, and construction of the public
 The transition does not use a plugin registry, behavior DSL, optional callback,
 or runtime fallback.
 
-The run bundle records the environment class, device catalogue, and network
-source. Module-level definitions alongside the experiment config may remain in
-the ignored `projects/` directory: their source is copied into the run's
-`local_source/` and reconstructed during evaluation. Source in the installed
-package or recorded checkout is identified separately. Closures, lambdas, and
-other callables without reconstructable source are not supported.
+The run records the environment class, device catalogue and network
+implementation by name and source hash. Keep your project code under
+version control. Use importable classes and functions in the configuration.
 
 ## Learner and telemetry boundary
 
@@ -1014,14 +1003,14 @@ A focused custom-environment suite should cover:
     for wrong type, shape, dtype, name, count, sign, and finiteness;
 17. startup rejection when device, owner, cost, constraint, reactive-power, or
     network-wide aggregation can exceed a finite float32 bound;
-18. network-declared successful substation P/Q bounds covering any loss or
+18. network-declared successful slack P/Q bounds covering any loss or
     transformation before task constraint normalization.
 
 Run:
 
 ```bash
 uv run pytest tests/unit/envs -q
-sageflex train conf/myenv/ippo.py
+sageflex train conf/ippo.py
 ```
 
 See the [Dataset Authoring Guide](how-to/dataset-authoring.md).

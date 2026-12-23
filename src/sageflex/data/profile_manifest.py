@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import math
-from numbers import Real
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from operator import index
+from pathlib import Path
 from typing import Any, TypedDict
+
+from sageflex.project import project_root
 
 from .profile_schema import (
     ProfileRequirement,
@@ -23,19 +25,10 @@ def require_matching_profile_interval(
     dt_hours: Any,
 ) -> None:
     """Require one profile row to represent one environment transition."""
-    if isinstance(dt_hours, bool) or not isinstance(dt_hours, Real):
-        raise TypeError("Environment dt must be a finite positive real scalar.")
     dt = float(dt_hours)
-    if not math.isfinite(dt) or dt <= 0.0:
-        raise ValueError("Environment dt must be finite and positive.")
     environment_interval_seconds = dt * 3600.0
-    tolerance = max(1.0e-9, 8.0 * math.ulp(environment_interval_seconds))
-    if not math.isclose(
-        float(interval_seconds),
-        environment_interval_seconds,
-        rel_tol=0.0,
-        abs_tol=tolerance,
-    ):
+    # A float32 time step can round a fractional hour, e.g. five minutes.
+    if not math.isclose(interval_seconds, environment_interval_seconds, rel_tol=2**-24):
         raise ValueError(
             f"Profile data interval_seconds={interval_seconds} "
             f"({interval_seconds / 3600.0:g} h) does not match environment "
@@ -82,60 +75,18 @@ def require_episode_within_profile_segment(
         )
 
 
-def _repository_root(config_path: str | Path | None) -> Path:
-    """Find the SAGEflex checkout that owns the repository data directory."""
-    anchors = []
-    if config_path is not None:
-        anchors.append(Path(config_path).expanduser().resolve())
-    anchors.append(Path.cwd())
-    anchors.append(Path(__file__).resolve())
-    for anchor in anchors:
-        start = anchor if anchor.is_dir() else anchor.parent
-        for candidate in (start, *start.parents):
-            if (
-                (candidate / "pyproject.toml").is_file()
-                and (candidate / "src" / "sageflex").is_dir()
-            ):
-                return candidate
-    raise ValueError(
-        "Could not find the SAGEflex repository root. Keep the config inside "
-        "the checkout, or run the command from that checkout."
-    )
-
-
 def require_data_subpath(data_path: Any) -> Path:
-    """Validate the config spelling of one path below repository ``data/``."""
-    if not isinstance(data_path, str) or not data_path.strip():
-        raise TypeError("config.data_path must be a non-empty string.")
-    if data_path != data_path.strip():
-        raise ValueError("config.data_path must not contain surrounding whitespace.")
-    if "\\" in data_path:
-        raise ValueError("config.data_path must use '/' as its path separator.")
-    portable_subpath = PurePosixPath(data_path)
-    windows_subpath = PureWindowsPath(data_path)
-    if portable_subpath.is_absolute() or windows_subpath.drive:
-        raise ValueError(
-            "config.data_path must be a subpath below repository data/, not an "
-            "absolute path."
-        )
-    if not portable_subpath.parts or any(
-        part in {".", ".."} for part in portable_subpath.parts
-    ):
-        raise ValueError(
-            "config.data_path must be a direct subpath below repository data/ "
-            "and cannot contain '.' or '..'."
-        )
-    if portable_subpath.parts[0] == "data":
-        suggested = (
-            PurePosixPath(*portable_subpath.parts[1:]).as_posix()
-            if len(portable_subpath.parts) > 1
-            else "hems"
-        )
-        raise ValueError(
-            "config.data_path is already relative to repository data/; write "
-            f"{suggested!r} instead of {data_path!r}."
-        )
-    return Path(*portable_subpath.parts)
+    """Use absolute input paths directly and keep relative paths under ``data/``."""
+    path = Path(data_path).expanduser()
+    if path.is_absolute():
+        return path
+    if not path.parts or path.anchor or ".." in path.parts:
+        raise ValueError("A relative config.data_path must stay under project data/.")
+    if path.parts[0] == "data":
+        if len(path.parts) == 1:
+            raise ValueError("config.data_path must name a package inside data/.")
+        return Path(*path.parts[1:])
+    return path
 
 
 def resolve_config_data_path(
@@ -143,12 +94,14 @@ def resolve_config_data_path(
     *,
     config_path: str | Path | None,
 ) -> Path:
-    """Resolve a config subpath under the checkout's single ``data/`` root."""
+    """Resolve an input path, keeping relative names under the project data directory."""
     subpath = require_data_subpath(data_path)
-    data_root = (_repository_root(config_path) / "data").resolve()
+    if subpath.is_absolute():
+        return subpath.resolve()
+    data_root = (project_root(config_path) / "data").resolve()
     dataset_root = (data_root / subpath).resolve()
     if not dataset_root.is_relative_to(data_root):
-        raise ValueError("config.data_path must remain inside repository data/.")
+        raise ValueError("config.data_path must remain inside project data/.")
     return dataset_root
 
 
@@ -286,12 +239,13 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
             f"{manifest_path} groups[{group_name!r}].file",
         )
         relative_path = Path(filename)
-        if relative_path.is_absolute():
+        if relative_path.anchor or ".." in relative_path.parts:
             raise ValueError(
-                f"{manifest_path} groups[{group_name!r}].file must be relative."
+                f"{manifest_path} groups[{group_name!r}].file must be relative without '..'."
             )
-        csv_path = (dataset_root / relative_path).resolve()
-        if dataset_root_resolved not in csv_path.parents:
+        # Certificates and caches bind each logical CSV name to its contents.
+        csv_path = dataset_root_resolved / relative_path
+        if dataset_root_resolved not in csv_path.resolve().parents:
             raise ValueError(
                 f"{manifest_path} groups[{group_name!r}].file leaves the dataset."
             )
@@ -375,7 +329,7 @@ def parse_profile_config(
             mode = assignment[owner][group]
         assignment_by_group[group] = mode
     return (
-        Path(profile_assignments["path"]),
+        Path(profile_assignments["path"]).expanduser().resolve(),
         assignment_by_group,
-        profile_assignments["assignment_seed"],
+        index(profile_assignments["assignment_seed"]),
     )

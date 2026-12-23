@@ -1,0 +1,68 @@
+{
+  "calendar_alignment": "Signals retain their own chronological order but come from different calendar years; equal time_idx values are not contemporaneous observations.",
+  "composite_profile_library": true,
+  "dataset_id": "sageflex-realistic-default-v1",
+  "generator": "tools/build_realistic_default_data.py",
+  "groups": {
+    "agent": {
+      "missing_local_intervals_filled": 2,
+      "source": "agile-half-hour-actual-rates-2025.csv",
+      "source_period": "2025-01-01 through 2025-12-31",
+      "source_sha256": "3fea9630125b8b428234a5b55f17eb9b02cf4f2ebc5870aaf2348e76ae72dab9",
+      "transformations": [
+        "regularize local wall-clock half hours by linear interpolation",
+        "convert pence/kWh to GBP/kWh",
+        "linearly interpolate 30-minute values to 15-minute values"
+      ]
+    },
+    "demand": {
+      "omitted_dates_within_observation_span": [
+        "2012-02-11",
+        "2012-02-20",
+        "2012-10-25",
+        "2012-11-29",
+        "2012-12-19",
+        "2013-01-02"
+      ],
+      "processed_source_value_unit_status": "unresolved: GradMA renamed the raw field to kW and divided it by two, which is not a dimensionally valid conversion from kWh per 30-minute interval to kW",
+      "raw_source_documented_unit": "kWh per 30-minute interval",
+      "selected_complete_day_count": 365,
+      "source": "res_load_data/processed_res_load_data.csv",
+      "source_observation_span": "2012-01-01 through 2013-01-05",
+      "source_sha256": "a9bc27c5130b5d4e6cf9867dcb7002f664e7fea5b46ac2a158aa43844093f38c",
+      "transformations": [
+        "consume GradMA's timestamped processed table; its upstream preparation renamed the raw kWh-per-period field to kW and divided it by two, removed households with at least 1% missing data, and linearly interpolated remaining household gaps",
+        "select the first 20 household columns and first 365 complete days on or after 2012-01-01",
+        "retain chronological day order while omitting incomplete source dates",
+        "normalize each selected 365-day profile by its maximum before interpolation",
+        "linearly interpolate 30-minute values to 15-minute values"
+      ]
+    },
+    "heat_pump": {
+      "source": "ninja_temp_oxford_2023_raw.csv",
+      "source_period": "2023-01-01 through 2023-12-31 UTC",
+      "source_sha256": "6bd3fe3a2716b92ad6aca425ffc169ccc6ec4348f23cf95212e4b012a85e2f3d",
+      "transformations": [
+        "retain outdoor temperature in degrees Celsius",
+        "linearly interpolate hourly values to 15-minute values"
+      ]
+    },
+    "solar": {
+      "source": "ninja_pv_oxford_2023_raw.csv",
+      "source_period": "2023-01-01 through 2023-12-31 UTC",
+      "source_profile_maximum": 0.7979999780654907,
+      "source_profile_maximum_unit": "kW for the source's nominal 1 kW PV system",
+      "source_sha256": "8557f508faa16417f98e00c216c153403cc64d956481ad9fa8022396e39c899f",
+      "transformations": [
+        "normalize Oxford 1 kW PV output by its annual maximum",
+        "linearly interpolate hourly values to 15-minute values"
+      ]
+    }
+  },
+  "output": {
+    "days": 365,
+    "interval_seconds": 900,
+    "steps": 35040
+  },
+  "schema_version": "1.0.0"
+}

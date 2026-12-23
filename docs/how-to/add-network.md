@@ -16,7 +16,7 @@ solve_pf(p_kW, q_kVAr, *, solver_state=None) -> PowerFlowOutput
 ```
 
 `p_kW` and `q_kVAr` are exact float32 meter vectors `(A,)`. `PowerFlowOutput`
-contains a numerical `solver_state`, scalar substation P/Q, `SolverStatus`, and a typed
+contains a numerical `solver_state`, scalar slack P/Q, `SolverStatus`, and a typed
 fixed-shape measurement PyTree. Failure must be explicit; do not return stale
 measurements as if a solve succeeded.
 

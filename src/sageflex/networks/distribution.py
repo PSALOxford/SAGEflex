@@ -51,10 +51,8 @@ _DISTRIBUTION_NUMERIC_PRECISION = NetworkNumericPrecision(
 )
 
 
-def require_distribution_derivative(value: object) -> str:
+def require_distribution_derivative(value: str) -> str:
     """Require one explicit distribution derivative implementation."""
-    if type(value) is not str:
-        raise TypeError("distribution_derivative must be a string.")
     if value not in DISTRIBUTION_DERIVATIVES:
         expected = ", ".join(repr(name) for name in DISTRIBUTION_DERIVATIVES)
         raise ValueError(
@@ -63,10 +61,8 @@ def require_distribution_derivative(value: object) -> str:
     return value
 
 
-def require_distribution_power_flow(value: object) -> str:
+def require_distribution_power_flow(value: str) -> str:
     """Require one explicit distribution power-flow representation."""
-    if type(value) is not str:
-        raise TypeError("distribution_power_flow must be a string.")
     if value not in DISTRIBUTION_POWER_FLOWS:
         expected = ", ".join(repr(name) for name in DISTRIBUTION_POWER_FLOWS)
         raise ValueError(
@@ -76,9 +72,9 @@ def require_distribution_power_flow(value: object) -> str:
 
 
 def require_distribution_solver_configuration(
-    power_flow: object,
-    linear_solver: object,
-    derivative: object,
+    power_flow: str,
+    linear_solver: str,
+    derivative: str,
 ) -> tuple[str, str, str]:
     """Validate one supported distribution numerical configuration."""
     power_flow = require_distribution_power_flow(power_flow)
@@ -179,7 +175,7 @@ class DistributionNetwork:
             are excluded. Discovery reads package resources on the host.
             Parameterized ``ieee8500_multi_N`` names are not enumerated.
         """
-        root = files("sageflex.data").joinpath("networks")
+        root = files("sageflex.networks").joinpath("cases")
         csv_networks = (
             folder.name.removesuffix("_dss")
             for folder in root.iterdir()
@@ -476,8 +472,8 @@ class DistributionNetwork:
         del aggregate_p_abs_kW, aggregate_q_abs_kVAr
         maximum = np.float32(np.finfo(np.float32).max)
         return NetworkNumericBounds(
-            substation_p_abs_kW=maximum,
-            substation_q_abs_kVAr=maximum,
+            slack_p_abs_kW=maximum,
+            slack_q_abs_kVAr=maximum,
             voltage_abs_pu=_SUCCESSFUL_COMPONENT_ABS_LIMIT,
             line_current_abs_A=_SUCCESSFUL_COMPONENT_ABS_LIMIT,
             line_flow_abs_MVA=np.float32(0.0),
@@ -521,7 +517,7 @@ class DistributionNetwork:
         Returns
         -------
         power_flow : PowerFlowOutput
-            Scalar substation active/reactive imports in kW/kVAr; convergence,
+            Scalar slack active/reactive imports in kW/kVAr; convergence,
             residual and iteration count; float32 measurements
             ``bus_voltage_pu`` of shape ``(N_phase,)``, ``line_current_A`` of
             shape ``(N_line, 3)``, and ``meter_voltage_pu`` of shape
@@ -636,8 +632,8 @@ class DistributionNetwork:
         )
         return PowerFlowOutput(
             solver_state=(),
-            substation_p_kW=slack_p_kW,
-            substation_q_kVAr=slack_q_kVAr,
+            slack_p_kW=slack_p_kW,
+            slack_q_kVAr=slack_q_kVAr,
             status=SolverStatus(
                 converged=jnp.logical_and(finite, residual <= tolerance),
                 residual=residual,

@@ -21,7 +21,7 @@ from sageflex.algorithm_tools.configuration import load_config
 
 
 ROOT = Path(__file__).resolve().parents[3]
-BASE_CONFIG = ROOT / "conf" / "hems" / "ippo_smoke_2node.py"
+BASE_CONFIG = ROOT / "tests/configs/hems/ippo_smoke_2node.py"
 
 
 def _config_file(tmp_path: Path, create_verified_data_package) -> Path:
@@ -126,7 +126,7 @@ def test_saved_checkpoint_can_change_environment_device_count(
     )
     assert resumed.completed_updates == reference.completed_updates == 4
     assert RunBundle.open(run_directory).identity == RunBundle.open(reference.run_directory).identity
-    assert (run_directory / "config.py").read_text() == config_path.read_text()
+    assert load_config(run_directory / "config.py").training_device_ids == config.training_device_ids
     settings = json.loads((run_directory / "metadata.json").read_text())["details"]
     assert settings["last_resume_operational_config"]["training_device_ids"] == [0, 1]
     expected = _scientific_metrics(reference.run_directory)
@@ -268,9 +268,8 @@ def test_training_and_saved_run_evaluation_accept_network_array_parameters(
     create_verified_data_package,
 ):
     config_path = _config_file(tmp_path, create_verified_data_package)
-    config_path.write_text(
-        config_path.read_text()
-        + """
+    (tmp_path / "custom_network.py").write_text(
+        """
 from flax import struct
 import jax
 import jax.numpy as jnp
@@ -287,10 +286,17 @@ class MeterEfficiencyNetwork(CopperPlateNetwork):
             state, p_kW * self.efficiency, q_kVAr, profile_values
         )
 
+""",
+        encoding="utf-8",
+    )
+    config_path.write_text(
+        config_path.read_text()
+        + """
+from custom_network import MeterEfficiencyNetwork
 config['environment_options'] = dict(network=MeterEfficiencyNetwork(
     num_meters=1,
-    substation_import_limit_kW=20.0,
-    substation_export_limit_kW=20.0,
+    pcc_import_limit_kW=20.0,
+    pcc_export_limit_kW=20.0,
 ))
 """,
         encoding="utf-8",
@@ -306,7 +312,7 @@ config['environment_options'] = dict(network=MeterEfficiencyNetwork(
     assert efficiency["shape"] == [1]
     assert efficiency["values"] == pytest.approx([0.8])
 
-    # Evaluation must reconstruct the network from the saved source alone.
+    # The run imports the project network without reading the initial configuration.
     config_path.unlink()
     evaluated = run_evaluation(
         trained.run_directory,
@@ -388,6 +394,56 @@ class ResearchHEMS(HEMS):
     assert evaluated.aggregate.episode_count == 1
 
 
+def test_notebook_learning_rate_changes_policy_without_a_config_file(tmp_path, monkeypatch):
+    import sageflex
+    from sageflex.algorithms.ippo import IPPO
+    from sageflex.envs import HEMS
+    from sageflex.examples import three_site_dispatch
+
+    monkeypatch.chdir(tmp_path)
+    config = three_site_dispatch(HEMS, IPPO)
+    config.hours = 24
+    config.dt = 1
+    config.data_path = Path(config.data_path).resolve()
+    config.training_updates = np.int64(2)
+    config.num_parallel_envs = np.int8(8)
+    config.steps_per_environment_per_update = np.int8(24)
+    config.num_minibatches = np.int8(4)
+    config.activation = np.str_("tanh")
+    config.selection_strategy = "final"
+    config.validation_fraction = 0.0
+    config.validation_seeds = ()
+    config.learning_rate = 0.0
+    fixed = sageflex.train(config).run_directory
+    config.learning_rate = np.float32(0.001)
+    learned = sageflex.train(config).run_directory
+    config.agent_configs[0]["devices"][0]["capacity"] = 2000.0
+    fixed_cost = sageflex.evaluate(fixed, nominal_reset=True).aggregate.economic_cost_mean
+    learned_cost = sageflex.evaluate(learned, nominal_reset=True).aggregate.economic_cost_mean
+    assert fixed_cost != pytest.approx(learned_cost)
+    assert sageflex.load_config(fixed / "config.py").learning_rate == 0.0
+    replay = sageflex.load_config(learned / "config.py")
+    assert replay.learning_rate == np.float32(0.001)
+    assert replay.agent_configs[0]["devices"][0]["capacity"] == 1200.0
+    assert not (learned / "effective_config.pkl").exists()
+    assert not (tmp_path / "results/runs/configs").exists()
+
+    # A packaging change preserves the evaluated policy but fails exact reproduction.
+    monkeypatch.setattr("sageflex.algorithm_tools.provenance._package_tree_digest", lambda _: "b" * 64)
+    with pytest.warns(RuntimeWarning, match="package contents"):
+        repeated = sageflex.evaluate(learned, nominal_reset=True)
+    assert repeated.aggregate.economic_cost_mean == learned_cost
+    report = json.loads((learned / "evaluation.json").read_text())
+    assert report["runtime"]["source"]["package_tree_sha256"] == "b" * 64
+    with pytest.raises(ValueError, match="source_fingerprint"):
+        sageflex.evaluate(learned, strict_source=True)
+
+    # Change a copy to start a new experiment. Never change a verified run in place.
+    (learned / "config.py").write_bytes((fixed / "config.py").read_bytes())
+    with pytest.raises(ValueError, match="config.py was modified"):
+        sageflex.evaluate(learned)
+
+
 def test_evaluation_caps_episode_limit_without_repeating_test_data(
     tmp_path,
     create_verified_data_package,
@@ -462,6 +518,8 @@ def test_explicit_checkpoint_resume_matches_uninterrupted_run(
     with config_path.open("a", encoding="utf-8") as stream:
         stream.write(f"config['max_resume_checkpoints'] = {max_resume_checkpoints!r}\n")
     config = load_config(str(config_path))
+    config.learning_rate = 0.001
+    config.agent_configs[0]["devices"][0]["capacity"] = 12.0
     uninterrupted = training.run_training(config)
 
     completed_bytes = _bundle_bytes(uninterrupted.run_directory)
@@ -485,6 +543,9 @@ def test_explicit_checkpoint_resume_matches_uninterrupted_run(
         return original(*args, **kwargs)
 
     monkeypatch.setattr(ippo, "_update_chunk", interrupt_second_chunk)
+    # Output controls must round-trip without changing scientific identity.
+    config.run_name = "interactive"
+    config.runs_directory = str(tmp_path / "other")
     checkpoint_run = tmp_path / "checkpoint_run"
     with pytest.raises(KeyboardInterrupt):
         training.run_training(config, output_directory=checkpoint_run)
@@ -509,22 +570,6 @@ def test_explicit_checkpoint_resume_matches_uninterrupted_run(
     original_config = config_path.read_text()
     if max_resume_checkpoints is None:
         interrupted_bytes = _bundle_bytes(checkpoint_run)
-        # A config file also owns executable scientific code. Do not ignore
-        # arbitrary edits just because its resolved dataclass is unchanged.
-        for source_edit in (
-            "REWARD_SCALE = 2.0\n",
-            "config['learning_rate'] = 0.02\n",
-            "config['log_each_update'] = True\n",
-        ):
-            config_path.write_text(original_config + source_edit)
-            with pytest.raises(ValueError, match="source_fingerprint"):
-                training.run_training(
-                    load_config(config_path),
-                    resume_from=checkpoint_run,
-                    resume_options={"log_each_update": True},
-                )
-            assert _bundle_bytes(checkpoint_run) == interrupted_bytes
-        config_path.write_text(original_config)
         for options, error in (
             ({"learning_rate": 0.02}, "Unsupported resume options"),
         ):
@@ -536,15 +581,27 @@ def test_explicit_checkpoint_resume_matches_uninterrupted_run(
                 )
         assert _bundle_bytes(checkpoint_run) == interrupted_bytes
 
+    config.learning_rate = 0.1
+    config.agent_configs[0]["devices"][0]["capacity"] = 16.0
+    # Resuming in another session must not execute the edited source.
+    config_path.write_text("raise RuntimeError('original file no longer usable')\n")
     resumed = training.run_training(
-        load_config(config_path),
         resume_from=checkpoint_run,
         resume_options={"log_each_update": True, "evaluation_batch_size": 2},
     )
 
+    from sageflex.evaluation.runs import open_evaluation_runtime
+
+    with open_evaluation_runtime(RunBundle.open(resumed.run_directory)) as runtime:
+        assert runtime.config.learning_rate == 0.001
+        assert runtime.config.run_name == "interactive"
+        assert runtime.environment.all_device_instances[0].battery_capacity == 12.0
     assert not resumed.interrupted
     assert resumed.completed_updates == uninterrupted.completed_updates == 4
-    assert (resumed.run_directory / "config.py").read_text() == original_config
+    saved = load_config(resumed.run_directory / "config.py")
+    assert saved.learning_rate == 0.001
+    assert saved.agent_configs[0]["devices"][0]["capacity"] == 12.0
+    assert json.loads((resumed.run_directory / "metadata.json").read_text())["details"]["source_config_text"] == original_config
     resume_settings = json.loads((resumed.run_directory / "metadata.json").read_text())[
         "details"
     ]["last_resume_operational_config"]

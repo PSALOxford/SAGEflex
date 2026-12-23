@@ -1,5 +1,0 @@
-# Frozen records have byte-level hashes; keep their original line endings.
-**/records/** -text
-**/results/** -text
-**/figures/** -text
-case_study_4/published/** -text

@@ -7,13 +7,13 @@ distribution feeders, and transmission cases.
 
 ## Create a data package
 
-Load the config for your experiment. For example, `conf/hems/ippo.py` sets
+The [HEMS project example](configure-experiment.md) in `conf/ippo.py` sets
 the package directory to `data/hems`. In Python, use:
 
 ```python
 import sageflex
 
-config = sageflex.load_config("conf/hems/ippo.py")
+config = sageflex.load_config("conf/ippo.py")
 profiles = sageflex.init_data(config=config)
 # Fill any custom CSV templates before verification.
 report = sageflex.verify_data(profiles, config=config)
@@ -22,15 +22,15 @@ report = sageflex.verify_data(profiles, config=config)
 For the same setup in the shell, run:
 
 ```console
-sageflex init-data --config conf/hems/ippo.py
+sageflex init-data --config conf/ippo.py
 ```
 
-The command resolves top-level `data_path` below repository `data/` and shows
-the resulting absolute package location before asking about the timeline. You
-do not type or pass a second, potentially inconsistent path.
+The command reads `data_path` from the config. A relative path resolves
+under the project's `data/` directory. An absolute path selects the directory
+directly. Check the displayed location before entering the timeline.
 
 You may run `sageflex init-data` without a config when authoring a reusable
-pool before any experiment exists. It then asks for a subpath below repository
+pool before any experiment exists. It then asks for a subpath below project
 `data/` (for example, `oxford-homes`), but
 every later experiment config must still point to that initialized and verified
 directory explicitly.
@@ -239,7 +239,7 @@ independently reset daily episodes, not chronological state carry. The library
 does not represent an observed joint demand-weather-price year. Exact hashes,
 selected and omitted dates, transformations, attribution, and source-specific
 data terms ship beside the source files in
-`src/sageflex/data/envs/realistic_default_data/`.
+`src/sageflex/examples/datasets/realistic_default/`.
 
 The 20 demand IDs can support 20 unique demand targets. Price, solar, and
 weather each have one regional trajectory and should normally be shared or
@@ -277,7 +277,7 @@ then inherit the limitations of every default group.
 After filling the templates, run:
 
 ```console
-sageflex verify-data data/hems --config conf/hems/ippo.py
+sageflex verify-data data/hems --config conf/ippo.py
 ```
 
 On success, SAGEflex writes `verification.json`. The certificate is bound to
@@ -290,10 +290,11 @@ sample_with_replacement   target count is not limited by source count
 unique                    at most N targets for N verified source IDs
 ```
 
-If any covered file changes, the certificate becomes stale. Training,
-evaluation, resume, sweep, and dispatch replay reject missing, stale,
-schema-incompatible, resolution-incompatible, or capacity-incompatible data
-before JAX compilation. Run `verify-data` again after an intentional edit.
+When a file changes, run `verify-data` again to certify the whole package.
+At startup, the default provider checks the manifest, data plan and source
+groups used by the experiment. A change to an unused CSV is detected by
+`verify-data` or when a later configuration requests that group. See
+[runtime checks and caching](../reference/data.md#runtime-checks-and-caching).
 
 `--config` selects the schemas used to verify the pool; it does not certify
 that the pool supports that experiment's assignments. For example, two valid
@@ -302,7 +303,7 @@ Experiment construction checks that capacity, plus `dt` and horizon compatibilit
 
 `data-plan.json` is the proof that the directory came through `init-data`.
 `verify-data` deliberately rejects a directory without it, including the
-bundled CSV source directories under `src/sageflex/data/envs/`. Those files are
+bundled CSV source directories under `src/sageflex/examples/datasets/`. Those files are
 starter material consumed by `init-data`, not training-ready packages.
 
 ## Map the verified pool in an experiment
@@ -310,7 +311,7 @@ starter material consumed by `init-data`, not training-ready packages.
 The data package does not decide agent count. The experiment does:
 
 ```python
-data_path = "oxford-homes"  # repository data/oxford-homes
+data_path = "oxford-homes"  # project data/oxford-homes
 profile_assignments = {
     "assignment": {
         "agents": "sample_with_replacement",

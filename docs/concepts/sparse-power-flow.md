@@ -28,7 +28,7 @@ def feeder_import(scale):
         wye_load_kVA=wye_kVA * scale,
         delta_load_kVA=delta_kVA * scale,
     )
-    return flow.substation_p_kW
+    return flow.slack_p_kW
 
 power_kW, sensitivity = jax.value_and_grad(feeder_import)(1.0)
 print(power_kW, sensitivity)

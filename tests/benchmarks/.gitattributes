@@ -1,0 +1,5 @@
+# Frozen records have byte-level hashes; keep their original line endings.
+**/records/** -text
+**/results/** -text
+**/figures/** -text
+**/scripts/*.sh text eol=lf

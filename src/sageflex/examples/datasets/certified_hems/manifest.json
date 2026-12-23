@@ -1,0 +1,40 @@
+{
+  "schema_version": "0.3.0",
+  "dataset_id": "certified-differentiable-hems-v2",
+  "time_axis": {
+    "column": "time_idx",
+    "step": 1,
+    "interval_seconds": 3600
+  },
+  "groups": {
+    "agent": {
+      "file": "agent.csv",
+      "id_column": "agent_id",
+      "signals": {
+        "import_price": "import_price__GBP_per_kWh",
+        "export_price": "export_price__GBP_per_kWh"
+      }
+    },
+    "demand": {
+      "file": "demand.csv",
+      "id_column": "device_id",
+      "signals": {
+        "demand": "demand__unitless"
+      }
+    },
+    "solar": {
+      "file": "solar.csv",
+      "id_column": "device_id",
+      "signals": {
+        "solar": "solar__unitless"
+      }
+    },
+    "heat_pump": {
+      "file": "heat_pump.csv",
+      "id_column": "device_id",
+      "signals": {
+        "outdoor_temp": "outdoor_temp__degC"
+      }
+    }
+  }
+}

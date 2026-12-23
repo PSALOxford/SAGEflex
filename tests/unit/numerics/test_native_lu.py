@@ -160,7 +160,7 @@ def test_native_root_sensitivity_matches_injection_difference():
         return network.solve_pf(
             p * scale, q * scale, initial_angle_rad=solver.Theta_base + guess,
             convergence_tolerance=1e-9,
-        ).substation_p_kW / 1e5
+        ).slack_p_kW / 1e5
 
     scales = jnp.asarray([[0.99, 1.], [1.01, 1.02]])
     guesses = jnp.asarray([[0.005, 0.012], [-0.01, -0.022]])

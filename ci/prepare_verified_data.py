@@ -17,15 +17,15 @@ from sageflex.algorithm_tools.configuration import load_config
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 DIFFERENTIABILITY_TUTORIAL_CONFIG = (
-    REPOSITORY_ROOT / "conf" / "hems" / "differentiability_tutorial.py"
+    REPOSITORY_ROOT / "docs/tutorials/examples/differentiability_tutorial.py"
 )
 CERTIFIED_HEMS_SOURCE = (
     REPOSITORY_ROOT
     / "src"
     / "sageflex"
-    / "data"
-    / "envs"
-    / "certified_hems_data"
+    / "examples"
+    / "datasets"
+    / "certified_hems"
 )
 CERTIFIED_HEMS_FILES = (
     "agent.csv",

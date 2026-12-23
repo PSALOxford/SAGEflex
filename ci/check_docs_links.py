@@ -7,6 +7,7 @@ from functools import lru_cache
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+from zipfile import ZipFile
 
 
 class _DocumentLinks(HTMLParser):
@@ -100,6 +101,15 @@ def main() -> None:
     parser.add_argument("site_root", type=Path)
     args = parser.parse_args()
     failures = check_site(args.site_root)
+    notebooks = sorted((Path(__file__).resolve().parents[1] / "docs/tutorials").glob("[0-9]*.ipynb"))
+    downloads = args.site_root / "_downloads/tutorials"
+    with ZipFile(downloads / "sageflex-tutorials.zip") as archive:
+        if archive.namelist() != [source.name for source in notebooks]:
+            failures.append("The tutorial ZIP must contain exactly the standalone notebooks.")
+        for source in notebooks:
+            content = source.read_bytes()
+            if archive.read(source.name) != content or (downloads / source.name).read_bytes() != content:
+                failures.append(f"Outdated tutorial download for {source.name}.")
     if failures:
         raise SystemExit(
             "Generated documentation link check failed:\n"

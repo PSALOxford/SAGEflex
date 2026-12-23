@@ -1,10 +1,11 @@
 Configuration reference
 =======================
 
-A config is executable Python containing one variable named ``config``. The
-loader validates it and returns the algorithm-specific frozen dataclass. Start
-from a maintained file under ``conf/<environment>/``; those files are the
-canonical complete examples.
+A training configuration is an editable Python dataclass. Get one from
+``three_site_dispatch`` or load a Python dictionary with ``sageflex.load_config``.
+Edit its fields, including nested device settings, before calling ``sageflex.train``.
+Each run records an independent snapshot. See :doc:`../quickstart` for an
+interactive example and :doc:`../how-to/configure-experiment` for project files.
 
 Shared fields
 -------------
@@ -12,16 +13,21 @@ Shared fields
 .. autoclass:: sageflex.algorithms.config.BaseTrainingConfig
    :members:
 
-``episode_length`` is resolved, not authored:
+``episode_length`` follows the current values of ``hours`` and ``dt``.
 
 .. math::
 
    \text{episode\_length} = \frac{\text{hours}}{\text{dt}}.
 
 The ratio must be an exact positive integer. ``dt`` is in hours and must equal
-``manifest.time_axis.interval_seconds / 3600``. ``constraint_mode`` is
-selected by the algorithm definition; ordinary configs do not choose it
-independently.
+``manifest.time_axis.interval_seconds / 3600``.
+
+``selection_strategy="final"`` (default) uses the last policy. With
+``selection_strategy="validation"``, standard algorithms default to
+``selection_criterion="reward"`` and also accept ``"constraint"``.
+PRDL validation requires ``"constraint"`` and chooses it by default.
+Only constraint-based validation needs ``feasibility_tolerance``.
+See :doc:`../training` for the ranking and tie rules.
 
 Algorithm fields
 ----------------
@@ -82,7 +88,8 @@ Their meanings are:
    Target-network cadence and interpolation coefficient. ``target_tau=1`` is
    a hard copy at the selected interval.
 ``epsilon_start`` / ``epsilon_end`` / ``epsilon_anneal_updates``
-   Training exploration schedule in learner-update units.
+   Linear exploration schedule in learner-update units. The two probabilities
+   can increase, decrease or stay equal.
 ``evaluation_epsilon``
    Epsilon used only when evaluation requests stochastic actions; deterministic
    evaluation remains greedy.
@@ -116,7 +123,9 @@ GradMAP
 
 Every GradMAP learner update differentiates one complete episode batch once,
 then performs ``proximal_updates`` policy updates using that cached action
-gradient. See :doc:`algorithms` for the surrogate and trust-region semantics.
+gradient. Set ``proximal_adjustment_factor=1.0`` to keep the proximal
+coefficient fixed. Larger factors allow it to adapt. See :doc:`algorithms`
+for the surrogate and trust-region semantics.
 
 Both learners accept ``episode_batch_size``: complete episodes consumed by one
 learner update. ``None`` uses ``num_parallel_envs``. An explicit value must be a
@@ -161,15 +170,11 @@ below; all common and learner-specific fields above still apply.
      - ``int = 10``
      - ``dict[str, float] = {}``
 
-``dual_learning_rates`` maps exact named constraints to projected dual-ascent
-learning rates. The algorithm fixes ``constraint_mode="hard"``; users do
-not author that field independently.
-
-``gradma`` and ``gradmap`` fix ``constraint_mode="soft"`` and use
-``constraint_penalties``. The ``prdl-`` variants fix
-``constraint_mode="hard"`` and use the named projected dual update. Solver
-convergence is not a named constraint: environments expose it separately as
-status, termination, telemetry, and evaluation solver KPIs.
+Standard algorithms use fixed ``constraint_penalties``. In the ``prdl-``
+variants, ``dual_learning_rates`` maps constraint names to projected
+dual-ascent learning rates. These training equations are independent of
+``selection_criterion``. Environments report solver convergence separately
+through status, termination, telemetry and evaluation solver KPIs.
 
 Structured fields
 -----------------

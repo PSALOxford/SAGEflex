@@ -31,7 +31,6 @@ from sageflex.evaluation.rollouts import scan_policy_episode
 
 
 EvaluationMode = Literal["independent", "chronological_carry"]
-ConstraintMode = Literal["soft", "hard"]
 EpisodeBatchSource = (
     Sequence[EpisodeBatchWithMetadata]
     | Callable[[], Iterable[EpisodeBatchWithMetadata]]
@@ -201,8 +200,8 @@ class EvaluationResult:
     ----------
     mode : {'independent', 'chronological_carry'}
         Physical reset/state-carry protocol used for each evaluation seed.
-    constraint_mode : {'soft', 'hard'}
-        Fixed-penalty or primal-dual objective associated with the saved policy.
+    primal_dual : bool
+        Primal-dual policies report cost and violations without a fixed-penalty return.
     deterministic : bool
         Whether policy inference used deterministic actions.
     information_set : str
@@ -221,7 +220,7 @@ class EvaluationResult:
     """
 
     mode: EvaluationMode
-    constraint_mode: ConstraintMode
+    primal_dual: bool
     deterministic: bool
     information_set: str
     kpi_denominator_policy: str
@@ -294,7 +293,7 @@ def _open_episode_batches(
 def _build_rollout(
     env: SAGEflexEnv,
     deterministic: bool,
-    constraint_mode: ConstraintMode,
+    primal_dual: bool,
     agent_constraint_penalties: tuple[float, ...],
     global_constraint_penalties: tuple[float, ...],
     violation_eps: float,
@@ -391,7 +390,7 @@ def _build_rollout(
                 normalized_constraint_violation = (
                     normalized_constraint_violation + value
                 )
-            if constraint_mode == "soft":
+            if not primal_dual:
                 base_rewards = (
                     base_rewards - (constraint_penalty + global_penalty) / 1000.0
                 )
@@ -511,7 +510,7 @@ def _build_episode_evaluation(
     metadata: EpisodeMetadata,
     valid: np.ndarray,
     records: _RolloutStep,
-    constraint_mode: ConstraintMode,
+    primal_dual: bool,
 ) -> EpisodeEvaluation:
     valid_steps = int(np.count_nonzero(valid))
     if valid_steps == 0:
@@ -541,7 +540,7 @@ def _build_episode_evaluation(
                     dtype=np.float64,
                 )
             )
-            if constraint_mode == "soft"
+            if not primal_dual
             else None
         ),
         economic_cost=float(
@@ -723,7 +722,7 @@ def evaluate_policy(
     information_set: str = "current_observation",
     initial_state_arrays: tuple[jax.Array, ...] | None = None,
     violation_eps: float = 1e-8,
-    constraint_mode: ConstraintMode = "soft",
+    primal_dual: bool = False,
     constraint_penalties: Mapping[str, float] | None = None,
     batch_size: int = 1,
 ) -> EvaluationResult:
@@ -758,7 +757,7 @@ def evaluate_policy(
     reset, rollout = _build_rollout(
         env,
         deterministic,
-        constraint_mode,
+        primal_dual,
         agent_penalties,
         global_penalties,
         violation_eps,
@@ -775,6 +774,7 @@ def evaluate_policy(
         action_key = jax.random.fold_in(base_key, 1)
         policy_state = policy.initial_state(())
         previous_state: Any | None = None
+        previous_metadata = None
         current_seed_evaluations: list[EpisodeEvaluation] = []
 
         with _open_episode_batches(episode_batches) as batch_stream:
@@ -796,6 +796,12 @@ def evaluate_policy(
                             "time. Use independent evaluation or resolve the "
                             "early termination before carrying state."
                         )
+
+                if mode == "chronological_carry":
+                    metadata = episodes[0][1].metadata
+                    if previous_metadata is not None:
+                        metadata.require_continuation_of(previous_metadata)
+                    previous_metadata = metadata
 
                 if episodes_per_call > 1:
                     profiles = jax.tree.map(
@@ -877,7 +883,7 @@ def evaluate_policy(
                         metadata=episode.metadata,
                         valid=np.asarray(valid[row], dtype=np.bool_),
                         records=jax.tree.map(lambda array: array[row], records),
-                        constraint_mode=constraint_mode,
+                        primal_dual=primal_dual,
                     )
                     current_seed_evaluations.append(episode_evaluation)
                     all_episode_evaluations.append(episode_evaluation)
@@ -894,7 +900,7 @@ def evaluate_policy(
 
     return EvaluationResult(
         mode=mode,
-        constraint_mode=constraint_mode,
+        primal_dual=primal_dual,
         deterministic=deterministic,
         information_set=information_set,
         kpi_denominator_policy=(

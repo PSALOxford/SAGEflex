@@ -44,6 +44,17 @@ class EpisodeMetadata:
     manifest_step: int
     independent_segment_id: int | None = None
 
+    def require_continuation_of(self, previous: EpisodeMetadata) -> None:
+        """Only adjacent rows in one source segment may share physical state."""
+        if self.independent_segment_id != previous.independent_segment_id:
+            raise ValueError("Selected window crosses independent source segments.")
+        if (
+            self.source_block_id != previous.source_block_id + 1
+            or self.manifest_step != previous.manifest_step
+            or self.timeline_start != previous.timeline_end + previous.manifest_step
+        ):
+            raise ValueError("Selected episodes are not contiguous on the manifest timeline.")
+
 
 @dataclass(frozen=True)
 class Episode:

@@ -14,14 +14,16 @@ Pass the run directory from [training](reference/train.rst) to
 `sageflex.evaluate(training.run_directory)`, or use the command line:
 
 ```bash
-sageflex evaluate runs/<run>
+sageflex evaluate results/runs/<run>
 ```
 
-SAGEflex opens and validates the run bundle. It loads the copied config using
-compatible source code, rebuilds the dataset with the recorded content identity,
-and loads the inference policy named by `selection.json`. Algorithm,
-environment, layout/shape, source, dataset, normalization, and config
-fingerprints are checked before policy parameters are decoded or applied.
+SAGEflex loads the recorded effective configuration, split and normalization
+identity. It checks the environment, shapes, algorithm and selected
+implementations before applying the policy named by `selection.json`.
+If only the package digest differs, evaluation warns and records the current
+source in `evaluation.json`. To require the training package contents, call
+`sageflex.evaluate(training.run_directory, strict_source=True)` or add
+`--strict-source` to the command. See [source compatibility](reference/compatibility.md).
 
 ## Independent held-out evaluation
 
@@ -29,7 +31,7 @@ The default protocol resets environment physical state for every held-out
 episode:
 
 ```bash
-sageflex evaluate runs/<run> --mode independent
+sageflex evaluate results/runs/<run> --mode independent
 ```
 
 Use this mode when each test episode starts from reset state. Split membership
@@ -61,7 +63,7 @@ Evaluate the same test episodes with several independent action/environment RNG
 streams:
 
 ```bash
-sageflex evaluate runs/<run> --seeds 101 202 303
+sageflex evaluate results/runs/<run> --seeds 101 202 303
 ```
 
 If `--seeds` is omitted, evaluation uses the `evaluation_seed` recorded in the
@@ -69,7 +71,7 @@ run config. Seeds must be unique non-negative integers. Deterministic policy
 actions are the default; opt into policy sampling explicitly:
 
 ```bash
-sageflex evaluate runs/<run> --seeds 101 202 303 --stochastic
+sageflex evaluate results/runs/<run> --seeds 101 202 303 --stochastic
 ```
 
 The `protocol_id` identifies the selected policy, mode, deterministic/stochastic
@@ -125,7 +127,7 @@ also records the cross-seed aggregate.
 For a quick smoke check, limit the number of test episodes per seed:
 
 ```bash
-sageflex evaluate runs/<run> --max-episodes 2
+sageflex evaluate results/runs/<run> --max-episodes 2
 ```
 
 In both modes this is an upper limit: a shorter test split is evaluated once,
@@ -140,7 +142,7 @@ The Python API is equivalent:
 import sageflex
 
 result = sageflex.evaluate(
-    "runs/<run>",
+    "results/runs/<run>",
     evaluation_seeds=(101, 202, 303),
     mode="independent",
     deterministic=True,
@@ -163,7 +165,7 @@ from sageflex.evaluation.rollouts import iter_policy_records
 def record_cost(previous, current, time_step, actions, telemetry):
     return {"cost": time_step.costs.raw_agent.sum() + time_step.costs.raw_global_extra}
 
-bundle = RunBundle.open("runs/<run>")
+bundle = RunBundle.open("results/runs/<run>")
 with open_evaluation_runtime(bundle) as runtime:
     env = runtime.environment
     policy = FixedPolicy(
@@ -235,7 +237,7 @@ API. GIF export uses the existing Pillow writer and needs no external encoder.
 import sageflex
 
 animation = sageflex.animate_run(
-    "runs/<run>",
+    "results/runs/<run>",
     save_path="dispatch.gif",
     evaluation_seed=1001,
     episode_index=0,
@@ -297,12 +299,12 @@ host-side visualization functions, not JAX-transformed runtime functions.
 
 ## Plot training and validation evidence
 
-Save a learning-curve figure to `runs/<run>/learning.png`:
+Save a learning-curve figure to `results/runs/<run>/learning.png`:
 
 ```python
 import sageflex
 
-sageflex.plot_run_costs("runs/<run>")
+sageflex.plot_run_costs("results/runs/<run>")
 ```
 
 This requires `selection_strategy="validation"`. For final-selection IPPO/MAPPO
@@ -320,12 +322,12 @@ First evaluate the selected policy, then choose one seed and test episode from
 that report:
 
 ```bash
-sageflex evaluate runs/<run> --seeds 1001 1002 1003
-sageflex plot-dispatch runs/<run> --seed 1001 --episode 0
+sageflex evaluate results/runs/<run> --seeds 1001 1002 1003
+sageflex plot-dispatch results/runs/<run> --seed 1001 --episode 0
 ```
 
 The command saves
-`runs/<run>/dispatch_test_seed1001_episode0.png`. Use `--output PATH` for a
+`results/runs/<run>/dispatch_test_seed1001_episode0.png`. Use `--output PATH` for a
 different PNG path. If `--seed` is omitted, the first seed in the latest
 evaluation report is used; `--episode` defaults to zero. The Python equivalent
 is:
@@ -334,7 +336,7 @@ is:
 import sageflex
 
 figure = sageflex.plot_dispatch(
-    "runs/<run>",
+    "results/runs/<run>",
     evaluation_seed=1001,
     episode_index=0,
 )
@@ -345,7 +347,7 @@ For several dispatches, build the network and load the policy once:
 
 ```python
 figures = sageflex.plot_dispatches(
-    "runs/<run>", evaluation_seed=1001, episode_indices=(0, 1, 2),
+    "results/runs/<run>", evaluation_seed=1001, episode_indices=(0, 1, 2),
 )
 ```
 
@@ -367,9 +369,9 @@ The compact figure uses these conventions:
 - the system panel includes every device type, including custom passive loads;
   PV/generator meter contributions are negative, so all components sum with
   the same consumption-positive sign convention;
-- any difference between the sum of agent meters and the substation appears
+- any difference between the sum of agent meters and slack power appears
   separately as network demand and losses;
-- agent meter and substation power are positive for import and negative for
+- agent meter and slack power are positive for import and negative for
   export;
 - battery state is shown as percent of configured capacity;
 - heat-pump electricity is in kW and indoor temperature is in degrees Celsius;
@@ -399,7 +401,7 @@ range of individual targets/comfort bounds, not a shared feasible band.
 Select a few agents to inspect their individual devices and limits:
 
 ```console
-sageflex plot-dispatch runs/<run> --agents home_0 home_1 --output selected.png
+sageflex plot-dispatch results/runs/<run> --agents home_0 home_1 --output selected.png
 ```
 
 The system panel always includes **all** agents, even when individual panels
@@ -424,7 +426,7 @@ Use chronological carry only when the dataset split is a real adjacent time
 sequence and the research question requires physical state continuity:
 
 ```bash
-sageflex evaluate runs/<run> --mode chronological_carry
+sageflex evaluate results/runs/<run> --mode chronological_carry
 ```
 
 Before carrying state, SAGEflex checks every adjacent pair for these conditions:
@@ -455,13 +457,14 @@ research question specifically requires physical state continuity.
 
 Training selects a policy from validation records only when the config declares
 `selection_strategy="validation"`, a positive `validation_fraction`, and non-empty
-`validation_seeds`. `selection.json` records the explicit soft/hard constraint
-mode and its evidence. Soft RL maximizes equal-seed-mean episode return. Hard
-RL first applies the declared feasibility tolerance to the worst seed, then
-minimizes mean cost; if infeasible, it minimizes violation first. The separate
-`selection_strategy="final"` mode requires no validation split or seeds and
-names the final training policy explicitly. Test data is opened only by
-evaluation, never as a fallback model-selection split.
+`validation_seeds`. The [validation criterion](training.md#select-a-policy-without-test-leakage)
+and its evidence are recorded in `selection.json`. Evaluation loads the selected
+policy directly. Standard algorithms report the fixed-penalty return even when
+validation ranked policies by constraint violation and cost. Primal-dual
+algorithms report cost and violations without a fixed-penalty return.
+
+The default `selection_strategy="final"` names the final training policy
+without validation or a feasibility tolerance. Only evaluation opens test data.
 
 Training runtimes may access train/validation; evaluation runtimes may access
 train/test. Normalization always comes from the recorded training episode IDs.
@@ -476,12 +479,13 @@ Copying only a `.msgpack` file is insufficient. Evaluation requires:
 3. the available dataset whose portable content identity matches
    `dataset.json`.
 
-The copied `config.py` is the authoritative experiment intent; evaluation does
-not reread a mutable original config. Evaluate from compatible recorded source,
-then relocate a missing machine-local dataset without changing its identity:
+Evaluation verifies and loads the run's `config.py`. It imports custom
+implementations from your project. Keep these modules available even if you
+move the original configuration or start a new notebook session.
+Use compatible package code and relocate a missing dataset with `--data-path`.
 
 ```bash
-sageflex evaluate runs/<run> --data-path /datasets/my_profiles
+sageflex evaluate results/runs/<run> --data-path /datasets/my_profiles
 ```
 
 The override changes only where the data is found. Its manifest and portable
@@ -489,7 +493,7 @@ content fingerprint must still match `dataset.json`. Run metadata records the
 exact training, split, and default evaluation seeds separately.
 
 The Python equivalent is
-`sageflex.evaluate("runs/<run>", data_path="/datasets/my_profiles")`.
+`sageflex.evaluate("results/runs/<run>", data_path="/datasets/my_profiles")`.
 
 ## Plotting function reference
 

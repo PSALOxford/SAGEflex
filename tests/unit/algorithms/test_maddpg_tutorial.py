@@ -2,6 +2,7 @@
 
 from dataclasses import asdict, replace
 import json
+import shutil
 from pathlib import Path
 
 import jax
@@ -29,12 +30,18 @@ class TerminalObservationHEMS(HEMS):
 
 
 @pytest.fixture
-def tutorial_learner(request):
+def tutorial_learner(request, tmp_path):
     agents = [{
         "agent_name": "home",
         "devices": [{"type": "battery", "device_name": "battery"}],
     }]
-    path = Path(__file__).resolve().parents[3] / "project_demo/hems_maddpg.py"
+    root = Path(__file__).resolve().parents[3]
+    (tmp_path / "pyproject.toml").write_text("[tool.sageflex]\n")
+    (tmp_path / "algorithms").mkdir()
+    (tmp_path / "algorithms/__init__.py").touch()
+    (tmp_path / "conf").mkdir()
+    shutil.copy(root / "demonstration_projects/ev_charging/algorithms/maddpg.py", tmp_path / "algorithms")
+    path = shutil.copy(root / "docs/tutorials/examples/hems_maddpg.py", tmp_path / "conf")
     config = replace(
         load_config(path), agent_configs=agents, num_parallel_envs=2,
         hours=4, dt=1, steps_per_environment_per_update=4, total_updates=2,

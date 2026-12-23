@@ -204,8 +204,8 @@ def create_experiment_tracker(
         raise FileNotFoundError(f"Run directory does not exist: {directory}")
     if mode not in {"disabled", "offline", "online"}:
         raise ValueError("mode must be disabled, offline, or online.")
-    if mode != "disabled" and entity is None:
-        raise ValueError("W&B offline/online tracking requires an entity.")
+    if mode == "online" and not entity:
+        raise ValueError("W&B online tracking requires an entity.")
     config = dict(resolved_config)
 
     state_path = directory / TRACKING_STATE_FILE

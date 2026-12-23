@@ -216,27 +216,34 @@ models/
 outputs/
 
 # Local benchmark records remain on disk, outside version control.
-/benchmarks/**/records/
+/demonstration_projects/*/records/
 
 # Local GPU exploration and old launches; current paper evidence is in CS4.
 /benchmarks/multi_gpu/
 
 # Retained, machine-readable numerical benchmark evidence.
-!benchmarks/numerics/spineax/results/
-!benchmarks/numerics/spineax/results/**/
-!benchmarks/numerics/spineax/results/**/*.json
+!tests/benchmarks/numerics/spineax/results/
+!tests/benchmarks/numerics/spineax/results/**/
+!tests/benchmarks/numerics/spineax/results/**/*.json
 
 # Published power-flow tables need their raw records and measured source.
-!benchmarks/numerics/power_flow/results/
-benchmarks/numerics/power_flow/results/**
-!benchmarks/numerics/power_flow/results/**/
-!benchmarks/numerics/power_flow/results/**/*.json
-!benchmarks/numerics/power_flow/results/**/*.zip
-!benchmarks/numerics/power_flow/results/**/README.md
-!benchmarks/numerics/power_flow/results/**/reproduce.sh
+!tests/benchmarks/numerics/power_flow/results/
+tests/benchmarks/numerics/power_flow/results/**
+!tests/benchmarks/numerics/power_flow/results/**/
+!tests/benchmarks/numerics/power_flow/results/**/*.json
+!tests/benchmarks/numerics/power_flow/results/**/*.zip
+!tests/benchmarks/numerics/power_flow/results/**/README.md
+!tests/benchmarks/numerics/power_flow/results/**/reproduce.sh
 
 # User profile-data packages created by sageflex init-data.
 /data/
+.sageflex/
+!/demonstration_projects/*/results/
+/demonstration_projects/*/results/*
+!/demonstration_projects/*/results/anchor/
+!/demonstration_projects/*/results/anchor/**
+/sageflex-*.zip
+/sageflex-*.zip.sha256
 
 # Researcher-owned algorithms, environments, and experiment configs.
 /projects/
@@ -260,10 +267,6 @@ docs/tutorials/outputs/
 benchmarks/epymarl/results/*
 !benchmarks/epymarl/results/*.png
 
-# Canonical science records are small, schema-validated source artifacts.
-!benchmarks/science/results/
-!benchmarks/science/results/*.json
-
 # Hydra
 multirun/
 
@@ -278,7 +281,7 @@ updates.md
 chat_files_tmp/
 
 # External EPyMARL checkout; pinned upstream plus wrappers.patch are documented.
-/benchmarks/epymarl/epymarl/
+/demonstration_projects/case_study_1/.cache/epymarl/
 
 # Retired experiment tools and local manuscript work; retain local outputs.
 /benchmarks/cloud/

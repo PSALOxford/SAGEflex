@@ -46,7 +46,7 @@ def test_pandapower_import_preserves_fused_buses_and_branch_extensions():
     np.testing.assert_allclose(solved.measurements.bus_angle_rad[0], np.deg2rad(4), atol=1e-7)
     def slack(scale):
         p, q = network.specified_power(jnp.full(network.fixed_demand_indices.shape, scale))
-        return network.solve_pf(p, q).substation_p_kW
+        return network.solve_pf(p, q).slack_p_kW
     gradient = jax.jit(jax.grad(slack))(jnp.float64(1))
     difference = (slack(1.001) - slack(0.999)) / 0.002
     np.testing.assert_allclose(gradient, difference, rtol=3e-3)

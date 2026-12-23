@@ -71,7 +71,6 @@ def export(run, destination):
     with sageflex.build_experiment(
         config,
         purpose="evaluation",
-        config_path=run / "config.py",
         data_path=dataset["local_path"],
         saved_split_episode_ids=splits,
     ) as runtime:

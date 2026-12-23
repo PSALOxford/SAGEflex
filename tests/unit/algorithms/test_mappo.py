@@ -72,7 +72,7 @@ def test_mappo_actor_uses_only_local_observation() -> None:
 
 def test_primal_dual_projection_runs_only_at_its_cadence() -> None:
     config = SimpleNamespace(
-        constraint_mode="hard",
+        primal_dual=True,
         dual_updates=2,
         policy_updates_per_dual_update=3,
         dual_learning_rates={"voltage": 2.0},

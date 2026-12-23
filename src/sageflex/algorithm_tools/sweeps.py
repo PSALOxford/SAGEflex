@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import ExitStack
 from copy import deepcopy
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
 import itertools
@@ -15,13 +15,17 @@ import multiprocessing
 import os
 from pathlib import Path
 from statistics import mean, median, pstdev
-import tempfile
 from typing import Any, Literal, TypeAlias, cast
 
 import numpy as np
 
 from sageflex.data.profile_manifest import resolve_config_data_path
-from sageflex.algorithm_tools.configuration import ProjectImports
+from sageflex.project import owning_project, project_root, source_root
+from sageflex.algorithm_tools.configuration import (
+    ProjectImports, config_source, load_config, snapshot_config,
+)
+from sageflex.algorithms.config import BaseTrainingConfig, SelectionCriterion
+from sageflex.evaluation.validation import validation_rank
 from .artifacts import (
     RunBundle,
     _identity_config_document,
@@ -30,12 +34,10 @@ from .artifacts import (
     fingerprint_json,
     write_json_document,
 )
-from .provenance import _capture_config_local_modules
 
-SWEEP_FORMAT_VERSION = "1.0.0"
+SWEEP_FORMAT_VERSION = "1.1.0"
 Execution = Literal["sequential", "one-process-per-gpu"]
 Aggregation = Literal["mean", "median"]
-ConstraintMode = Literal["soft", "hard"]
 FinalFitData = Literal["train_only", "train_plus_validation"]
 TieBreak = Literal["candidate_id"]
 JsonValue: TypeAlias = None | bool | int | float | str
@@ -121,9 +123,10 @@ ParameterDistribution: TypeAlias = Grid | RandomDistribution
 
 @dataclass(frozen=True, slots=True)
 class SweepSpec:
-    """Complete immutable intent for one local sweep."""
+    """Tune an editable configuration or a Python configuration file."""
 
-    base_config_path: str
+    base_config_path: str | None = field(default=None, kw_only=True)
+    base_config: BaseTrainingConfig | None = field(default=None, kw_only=True)
     parameters: Mapping[str, ParameterDistribution]
     train_seeds: tuple[int, ...]
     seed_aggregation: Aggregation
@@ -134,15 +137,9 @@ class SweepSpec:
     compilation_signature: str | None = None
     final_fit_data: FinalFitData = "train_only"
     tie_break: TieBreak = "candidate_id"
-    constraint_mode: ConstraintMode | None = None
-    feasibility_tolerance: float | None = None
     num_parallel_seeds: int = 1
 
     def __post_init__(self) -> None:
-        if self.constraint_mode == "hard":
-            object.__setattr__(
-                self, "feasibility_tolerance", float(self.feasibility_tolerance)
-            )
         ordered_parameters = {
             path: self.parameters[path] for path in sorted(self.parameters)
         }
@@ -157,14 +154,22 @@ class SweepSpec:
         )
 
     @property
+    def selection_criterion(self) -> SelectionCriterion | None:
+        return self.base_config.selection_criterion if self.base_config is not None else None
+
+    @property
+    def feasibility_tolerance(self) -> float | None:
+        return self.base_config.feasibility_tolerance if self.base_config is not None else None
+
+    @property
     def validation_objective(self) -> str:
-        if self.constraint_mode == "soft":
+        if self.selection_criterion == "reward":
             return "validation/episode_return_mean"
         return "validation/economic_cost_mean"
 
     @property
     def direction(self) -> Literal["minimize", "maximize"]:
-        return "maximize" if self.constraint_mode == "soft" else "minimize"
+        return "maximize" if self.selection_criterion == "reward" else "minimize"
 
     def to_document(self) -> dict[str, Any]:
         return {
@@ -175,7 +180,7 @@ class SweepSpec:
             },
             "train_seeds": list(self.train_seeds),
             "num_parallel_seeds": self.num_parallel_seeds,
-            "constraint_mode": self.constraint_mode,
+            "selection_criterion": self.selection_criterion,
             "feasibility_tolerance": self.feasibility_tolerance,
             "validation_objective": self.validation_objective,
             "seed_aggregation": self.seed_aggregation,
@@ -216,15 +221,15 @@ class SweepSelection:
         Recorded sweep and selected candidate identifiers.
     overrides : mapping of str to JSON scalar
         Hyperparameters applied to the base configuration.
-    constraint_mode : {'soft', 'hard'}
-        Selection convention derived from the base algorithm.
+    selection_criterion : {'reward', 'constraint'}
+        Validation ranking from the base configuration.
     aggregate_validation_value : float
-        Across-training-seed validation return for soft mode or cost for hard
-        mode, using the sweep's mean/median rule.
+        Validation return or economic cost aggregated across training seeds
+        using the sweep's mean or median rule.
     aggregate_normalized_constraint_violation : float
         Candidate's recorded normalized violation used in selection.
     feasible : bool or None
-        Hard-mode feasibility under the declared tolerance; ``None`` in soft mode.
+        Feasibility across training seeds, or ``None`` for reward selection.
     final_run_directory : str or None
         First completed final-fit run directory when final fitting was requested.
         Full per-seed results remain in the sweep files.
@@ -233,7 +238,7 @@ class SweepSelection:
     sweep_id: str
     candidate_id: str
     overrides: Mapping[str, JsonValue]
-    constraint_mode: ConstraintMode
+    selection_criterion: SelectionCriterion
     aggregate_validation_value: float
     aggregate_normalized_constraint_violation: float
     feasible: bool | None
@@ -362,12 +367,12 @@ def _candidate_summaries(
                 "aggregate_validation_value": float(aggregate(values)),
                 "aggregate_normalized_constraint_violation": (
                     float(max(violations))
-                    if spec.constraint_mode == "hard"
+                    if spec.selection_criterion == "constraint"
                     else float(aggregate(violations))
                 ),
                 "feasible": (
                     all(record["feasible"] for record in records)
-                    if spec.constraint_mode == "hard"
+                    if spec.selection_criterion == "constraint"
                     else None
                 ),
                 "compilation_signatures": signatures,
@@ -384,27 +389,14 @@ def _select_summary(
     summaries: Sequence[dict[str, Any]],
     spec: SweepSpec,
 ) -> dict[str, Any]:
-    if spec.constraint_mode == "soft":
-        key = lambda summary: (
-            -summary["aggregate_validation_value"],
-            summary["candidate_id"],
+    def key(summary):
+        rank = validation_rank(
+            spec.selection_criterion,
+            summary["aggregate_validation_value"],
+            summary["aggregate_normalized_constraint_violation"],
+            summary["feasible"],
         )
-    else:
-
-        def key(summary):
-            if summary["feasible"]:
-                return (
-                    0,
-                    summary["aggregate_validation_value"],
-                    summary["aggregate_normalized_constraint_violation"],
-                    summary["candidate_id"],
-                )
-            return (
-                1,
-                summary["aggregate_normalized_constraint_violation"],
-                summary["aggregate_validation_value"],
-                summary["candidate_id"],
-            )
+        return (*rank, summary["candidate_id"])
 
     return min(summaries, key=key)
 
@@ -414,7 +406,7 @@ def _selection_from_document(document: Mapping[str, Any]) -> SweepSelection:
         sweep_id=document["sweep_id"],
         candidate_id=document["candidate_id"],
         overrides=document["overrides"],
-        constraint_mode=document["constraint_mode"],
+        selection_criterion=document["selection_criterion"],
         aggregate_validation_value=float(document["aggregate_validation_value"]),
         aggregate_normalized_constraint_violation=float(
             document["aggregate_normalized_constraint_violation"]
@@ -425,29 +417,25 @@ def _selection_from_document(document: Mapping[str, Any]) -> SweepSelection:
 
 
 def load_sweep_spec(path: str | Path | SweepSpec) -> SweepSpec:
-    """Load a sweep and derive its selection protocol from the base algorithm."""
+    """Load a sweep and its base validation configuration."""
     if isinstance(path, SweepSpec):
         base_directory = Path.cwd()
         sweep = path
     else:
         source = Path(path).resolve()
         base_directory = source.parent
-        sweep = ProjectImports(base_directory).load_config(source).sweep
-    if sweep.constraint_mode is not None or sweep.feasibility_tolerance is not None:
-        raise ValueError(
-            "SweepSpec constraint_mode and feasibility_tolerance are derived "
-            "from its base config; remove them from the sweep specification."
-        )
-    base = Path(sweep.base_config_path)
-    base = (base_directory / base).resolve()
-    from sageflex.algorithm_tools.configuration import load_config
-
-    base_config = load_config(str(base))
+        sweep = ProjectImports(source_root(source)).load_config(source).sweep
+    if sweep.base_config is not None:
+        base_config = snapshot_config(sweep.base_config)
+    else:
+        base = (base_directory / sweep.base_config_path).resolve()
+        if not isinstance(path, SweepSpec) and owning_project(base_directory) != owning_project(base.parent):
+            raise ValueError("The sweep and its base configuration must belong to the same project.")
+        base_config = load_config(base)
     return replace(
         sweep,
-        base_config_path=str(base),
-        constraint_mode=base_config.constraint_mode,
-        feasibility_tolerance=base_config.feasibility_tolerance,
+        base_config=base_config,
+        base_config_path=base_config.config_source_path,
     )
 
 
@@ -459,28 +447,40 @@ def run_sweep_file(
     if output_directory is None:
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
         source = spec.base_config_path if isinstance(spec_path, SweepSpec) else spec_path
-        output_directory = Path("sweeps") / f"{timestamp}_{Path(source).stem}"
-    selection = run_sweep(output_directory, spec, final_evaluation=final_evaluation)
-    print(
-        f"Sweep completed | candidate={selection.candidate_id} | validation={selection.aggregate_validation_value:.6g}"
-    )
-    print(f"Sweep bundle: {output_directory}")
-    return selection
+        name = Path(source).stem if source else spec.base_config.algorithm_name
+        output_directory = project_root(source) / "results/runs" / f"{timestamp}_{name}_sweep"
+    return run_sweep(output_directory, spec, final_evaluation=final_evaluation)
 
 
 def run_sweep(
     output_directory: str | Path, spec: SweepSpec, *, final_evaluation: bool = True
 ) -> SweepSelection:
     """Train candidates, select on validation, then optionally fit and test."""
-    output = Path(output_directory).resolve()
+    if spec.selection_criterion is None:
+        spec = load_sweep_spec(spec)
+    if spec.base_config.selection_strategy != "validation":
+        raise ValueError("Sweeps require selection_strategy='validation' in the base config.")
+    for path in spec.parameters:
+        if _normalise_override_path(path)[0] in {
+            "selection_strategy", "selection_criterion", "feasibility_tolerance",
+        }:
+            raise ValueError("All sweep candidates must use the same validation ranking.")
+    project = owning_project(project_root(spec.base_config_path))
+    output = ((project or Path.cwd()) / output_directory).resolve()
+    if owning_project(output) != project:
+        raise ValueError("The base configuration and sweep output must belong to the same project.")
     output.mkdir(parents=True)
+    from .provenance import resolved_config_document
+
+    resolved = resolved_config_document(spec.base_config)
+    base_source = config_source(spec.base_config, resolved).encode("utf-8")
+    (output / "config.py").write_bytes(base_source)
+    write_json_document(output / "resolved_config.json", {"config": resolved})
     identity = {
         "format_version": SWEEP_FORMAT_VERSION,
-        "base_config_sha256": hashlib.sha256(
-            Path(spec.base_config_path).read_bytes()
-        ).hexdigest(),
+        "base_config_sha256": hashlib.sha256(base_source).hexdigest(),
         "spec": spec.to_document(),
-        "context_identity": _sweep_source_and_dataset(spec),
+        "context_identity": _sweep_source_and_dataset(spec, resolved),
     }
     sweep_id = fingerprint_json(identity)
     candidates, sampler = _generate_candidates(spec, sweep_id)
@@ -500,7 +500,7 @@ def run_sweep(
         **selected,
         "format_version": SWEEP_FORMAT_VERSION,
         "locked": True,
-        "constraint_mode": spec.constraint_mode,
+        "selection_criterion": spec.selection_criterion,
         "feasibility_tolerance": spec.feasibility_tolerance,
         "direction": spec.direction,
         "tie_break": spec.tie_break,
@@ -516,7 +516,13 @@ def run_sweep(
         selection["final_status"] = "completed"
         write_json_document(output / "selection.json", selection)
     _write_compilation_report(output)
-    return _selection_from_document(selection)
+    selected_candidate = _selection_from_document(selection)
+    print(
+        f"Sweep completed | candidate={selected_candidate.candidate_id} | "
+        f"validation={selected_candidate.aggregate_validation_value:.6g}"
+    )
+    print(f"Sweep bundle: {output}")
+    return selected_candidate
 
 
 def _train_candidates(output, spec, candidates, sweep_id):
@@ -540,6 +546,7 @@ def _train_candidates(output, spec, candidates, sweep_id):
                 spec.gpu_devices if spec.execution == "one-process-per-gpu" else ()
             )
         )
+        worker_spec = replace(spec, base_config=None)
         submitted = {}
         group_index = 0
         for key, candidate in unique_candidates.items():
@@ -553,7 +560,8 @@ def _train_candidates(output, spec, candidates, sweep_id):
                 args = (output, spec, candidate.overrides, seeds, device)
                 if executors:
                     future = executors[group_index % len(executors)].submit(
-                        _train_seed_group, *args
+                        _train_on_gpu, output, worker_spec, candidate.overrides,
+                        seeds, device,
                     )
                     submitted[future] = (key, seeds, device)
                 else:
@@ -577,7 +585,7 @@ def _train_candidates(output, spec, candidates, sweep_id):
                 "seed": seed,
                 "device": device,
                 "overrides": candidate.overrides,
-                "constraint_mode": spec.constraint_mode,
+                "selection_criterion": spec.selection_criterion,
                 "feasibility_tolerance": spec.feasibility_tolerance,
                 "status": "completed",
                 "validation_objective": spec.validation_objective,
@@ -588,22 +596,23 @@ def _train_candidates(output, spec, candidates, sweep_id):
     return records
 
 
-def _sweep_source_and_dataset(spec):
+def _sweep_source_and_dataset(spec, resolved):
     """Record reproducible sweep inputs without building a learner or controller."""
     from sageflex import build_episode_provider
-    from sageflex.algorithm_tools.configuration import load_config
-    from .provenance import (
-        capture_source_provenance,
-        dataset_provenance,
-        resolved_config_document,
-    )
+    from .provenance import capture_source_provenance, dataset_provenance, to_json_value
 
-    path = Path(spec.base_config_path).resolve()
-    config = load_config(path)
-    base_config = _identity_config_document(resolved_config_document(config))
-    base_config.pop("seed")
-    for parameter in spec.parameters:
-        _remove_sweep_path(base_config, _normalise_override_path(parameter))
+    path = spec.base_config_path
+    config = spec.base_config
+    base_config = _seedless_scientific_config(resolved)
+    paths = tuple(_normalise_override_path(parameter) for parameter in spec.parameters)
+    # Remove nested sweep dimensions before compressing a large device list.
+    nested = {keys[0] for keys in paths if len(keys) > 1}
+    for field in nested:
+        base_config[field] = to_json_value(getattr(config, field))
+    for keys in paths:
+        _remove_sweep_path(base_config, keys)
+    for field in nested:
+        base_config[field] = to_json_value(base_config[field], compact=True)
     provider = build_episode_provider(config, purpose="training", config_path=path)
     try:
         dataset = _portable_dataset_document(
@@ -611,7 +620,7 @@ def _sweep_source_and_dataset(spec):
         )
     finally:
         provider.close()
-    source, _, _ = capture_source_provenance(
+    source, _ = capture_source_provenance(
         Path(__file__).resolve().parents[3], {}, config_path=path
     )
     return {
@@ -629,37 +638,38 @@ def _set_visible_gpu(device: int) -> None:
     os.environ["CUDA_VISIBLE_DEVICES"] = str(device)
 
 
+def _train_on_gpu(output, spec, overrides, seeds, device):
+    """Read the same editable base configuration used by the parent."""
+    config = load_config(output / "config.py")
+    return _train_seed_group(output, replace(spec, base_config=config), overrides, seeds, device)
+
+
 def _train_seed_group(sweep_directory, spec, overrides, seeds, device):
-    from sageflex.algorithm_tools.configuration import load_config
     from sageflex.algorithm_tools.training import run_seed_training
 
-    planned = []
-    for seed in seeds:
-        path = _write_generated_config(
-            sweep_directory,
-            Path(spec.base_config_path),
-            overrides,
-            seed,
-            stage="selection",
-            candidate_id=None,
-        )
-        config = load_config(path)
-        planned.append((config, path, sweep_directory / "runs" / path.stem))
+    planned = [
+        _child_config(spec.base_config, sweep_directory, overrides, seed)
+        for seed in seeds
+    ]
+    sweep = _read_json(sweep_directory / "sweep.json")
+    config = planned[0][0]
     run_seed_training(
-        tuple(config for config, _, _ in planned),
-        output_directories=tuple(directory for _, _, directory in planned),
-        sweep_id=_read_json(sweep_directory / "sweep.json")["sweep_id"],
+        tuple(config for config, _ in planned),
+        output_directories=tuple(directory for _, directory in planned),
+        sweep_id=sweep["sweep_id"],
+        # Workers reload the sweep copy. Relative profiles belong to the original project.
         data_path=resolve_config_data_path(
-            planned[0][0].data_path, config_path=spec.base_config_path
-        ),
+            config.data_path, config_path=spec.base_config_path
+        ) if config.episode_provider_factory is None else None,
     )
-    bundles = tuple(RunBundle.open(directory) for _, _, directory in planned)
+    bundles = tuple(RunBundle.open(directory) for _, directory in planned)
     results = []
-    paths = tuple(_normalise_override_path(path) for path in spec.parameters)
-    for seed, (_, _, directory), bundle in zip(seeds, planned, bundles, strict=True):
+    base_fingerprint = sweep["context_identity"]["parent_lock"]["base_resolved_config_fingerprint"]
+    for seed, (_, directory), bundle in zip(seeds, planned, bundles, strict=True):
         selection = _read_json(directory / "selection.json")
-        candidate_fingerprint, base_fingerprint = _sweep_config_fingerprints(
-            directory, training_seed=seed, sweep_paths=paths
+        settings = _read_json(directory / "resolved_config.json")["config"]
+        candidate_fingerprint = fingerprint_json(
+            _seedless_scientific_config(settings, training_seed=seed)
         )
         results.append(
             ChildRunResult(
@@ -682,7 +692,6 @@ def _train_seed_group(sweep_directory, spec, overrides, seeds, device):
 
 
 def _fit_and_evaluate(output, spec, selection):
-    from sageflex.algorithm_tools.configuration import load_config
     from sageflex.algorithm_tools.training import run_seed_training
     from sageflex.evaluation.runs import run_evaluation
 
@@ -696,33 +705,30 @@ def _fit_and_evaluate(output, spec, selection):
             "validation": [],
             "test": splits["test"],
         }
-    planned = []
-    for seed in spec.train_seeds:
-        path = _write_generated_config(
-            output,
-            Path(spec.base_config_path),
-            selection["overrides"],
-            seed,
-            stage="final_fit",
-            candidate_id=selection["candidate_id"],
-            final_fit_data=spec.final_fit_data,
+    base = spec.base_config if spec.base_config is not None else load_config(spec.base_config_path)
+    planned = [
+        _child_config(
+            base, output, selection["overrides"], seed,
+            candidate_id=selection["candidate_id"], final_fit_data=spec.final_fit_data,
         )
-        planned.append((load_config(path), path, output / "final_runs" / path.stem))
+        for seed in spec.train_seeds
+    ]
     bundles = []
     for offset in range(0, len(planned), spec.num_parallel_seeds):
         group = planned[offset : offset + spec.num_parallel_seeds]
+        config = group[0][0]
         run_seed_training(
-            tuple(config for config, _, _ in group),
-            output_directories=tuple(directory for _, _, directory in group),
+            tuple(config for config, _ in group),
+            output_directories=tuple(directory for _, directory in group),
             sweep_id=selection["sweep_id"],
             saved_split_episode_ids=splits,
             data_path=resolve_config_data_path(
-                group[0][0].data_path, config_path=spec.base_config_path
-            ),
+                config.data_path, config_path=spec.base_config_path
+            ) if config.episode_provider_factory is None else None,
         )
-        bundles.extend(RunBundle.open(directory) for _, _, directory in group)
+        bundles.extend(RunBundle.open(directory) for _, directory in group)
     reports = []
-    for seed, (_, _, directory), bundle in zip(
+    for seed, (_, directory), bundle in zip(
         spec.train_seeds, planned, bundles, strict=True
     ):
         evaluation = run_evaluation(directory)
@@ -758,7 +764,7 @@ def _fit_and_evaluate(output, spec, selection):
             "runs": reports,
         },
     )
-    return planned[0][2]
+    return planned[0][1]
 
 
 def _write_jsonl(path, documents):
@@ -767,71 +773,41 @@ def _write_jsonl(path, documents):
     )
 
 
-def _write_generated_config(
-    sweep_directory: Path,
-    base_config_path: Path,
+def _child_config(
+    base: BaseTrainingConfig,
+    output: Path,
     overrides: Mapping[str, JsonValue],
     seed: int,
     *,
-    stage: str,
-    candidate_id: str | None,
+    candidate_id: str | None = None,
     final_fit_data: FinalFitData = "train_only",
-) -> Path:
-    """Copy source and append explicit selection or final-fit assignments."""
-    from sageflex.algorithm_tools.configuration import _load_config_source
+) -> tuple[BaseTrainingConfig, Path]:
+    """Apply candidate settings to a private copy of the same experiment."""
+    config = snapshot_config(base)
+    for path, value in sorted(overrides.items()):
+        field_name, *keys = _normalise_override_path(path)
+        target = getattr(config, field_name)
+        if not keys:
+            setattr(config, field_name, value)
+            continue
+        for key in keys[:-1]:
+            target = target[int(key) if isinstance(target, list) else key]
+        target[int(keys[-1]) if isinstance(target, list) else keys[-1]] = value
 
-    base_config_path = base_config_path.resolve()
-    # Load local imports so their source is included with the generated config.
-    _load_config_source(str(base_config_path))
-    assignments = [
-        (_normalise_override_path(path), value)
-        for path, value in sorted(overrides.items())
-    ]
-    child_key = fingerprint_json({"overrides": dict(overrides), "seed": seed})[:16]
-    if stage == "selection" and candidate_id is None:
-        config_directory = sweep_directory / "configs"
-        runs_directory = sweep_directory / "runs"
-        stem = f"child-{child_key}-seed-{seed}"
-    elif stage == "final_fit" and candidate_id is not None:
-        config_directory = sweep_directory / "final_configs"
-        runs_directory = sweep_directory / "final_runs"
-        stem = f"final-{candidate_id}-seed-{seed}"
+    if candidate_id is None:
+        child_key = fingerprint_json({"overrides": dict(overrides), "seed": seed})[:16]
+        runs = output / "runs"
+        name = f"child-{child_key}-seed-{seed}"
     else:
-        raise ValueError("Generated config stage and candidate_id disagree.")
-    config_path = config_directory / f"{stem}.py"
-    lines = [base_config_path.read_text(encoding="utf-8").rstrip(), ""]
-    lines.extend(_assignment_line(path, value) for path, value in assignments)
-    lines.extend(
-        (
-            f"config['seed'] = {seed!r}",
-            *(
-                (
-                    "config['validation_fraction'] = 0.0",
-                    "config['selection_strategy'] = 'final'",
-                    "config['validation_seeds'] = ()",
-                )
-                if (stage == "final_fit" and final_fit_data == "train_plus_validation")
-                else ()
-            ),
-            f"config['runs_directory'] = {str(runs_directory)!r}",
-            f"config['run_name'] = {stem!r}",
-            "",
-        )
-    )
-    config_text = "\n".join(lines)
-    config_directory.mkdir(parents=True, exist_ok=True)
-    local_sources = _capture_config_local_modules(
-        base_config_path,
-        source_root=base_config_path.parent,
-    )
-    for relative_path, source_bytes in sorted(local_sources.items()):
-        destination = config_directory / relative_path
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if not destination.exists():
-            # Concurrent seed workers can import the same local source file.
-            _atomic_write_bytes(destination, source_bytes)
-    _atomic_write_bytes(config_path, config_text.encode("utf-8"))
-    return config_path
+        runs = output / "final_runs"
+        name = f"final-{candidate_id}-seed-{seed}"
+        if final_fit_data == "train_plus_validation":
+            config.validation_fraction = 0.0
+            config.selection_strategy = "final"
+            config.validation_seeds = ()
+    config.seed = seed
+    config.run_name = name
+    return config, runs / name
 
 
 def _normalise_override_path(path: str) -> tuple[str, ...]:
@@ -839,11 +815,6 @@ def _normalise_override_path(path: str) -> tuple[str, ...]:
     if parts[0] == "algorithm":
         parts = parts[1:]
     return parts
-
-
-def _assignment_line(path: tuple[str, ...], value: JsonValue) -> str:
-    target = "config" + "".join(f"[{name!r}]" for name in path)
-    return f"{target} = {value!r}"
 
 
 def _compilation_signature(run_directory: Path) -> str:
@@ -875,6 +846,8 @@ def _compilation_signature(run_directory: Path) -> str:
         "tracking_entity",
         "tracking_project",
         "validation_interval_chunks",
+        "selection_criterion",
+        "feasibility_tolerance",
     }
     return fingerprint_json(
         {
@@ -898,24 +871,6 @@ def _compilation_signature(run_directory: Path) -> str:
             },
         }
     )
-
-
-def _sweep_config_fingerprints(
-    run_directory: Path,
-    *,
-    training_seed: int,
-    sweep_paths: Sequence[tuple[str, ...]],
-) -> tuple[str, str]:
-    """Fingerprint candidate intent and its common non-swept base intent."""
-    config = _read_json(run_directory / "resolved_config.json")["config"]
-    scientific_config = _seedless_scientific_config(
-        config,
-        training_seed=training_seed,
-    )
-    candidate_fingerprint = fingerprint_json(scientific_config)
-    for path in sweep_paths:
-        _remove_sweep_path(scientific_config, path)
-    return candidate_fingerprint, fingerprint_json(scientific_config)
 
 
 def _seedless_scientific_config(
@@ -1010,31 +965,18 @@ def _remove_sweep_path(
     path: tuple[str, ...],
 ) -> None:
     """Remove one validated sweep dimension from the common base intent."""
-    node: dict[str, Any] = scientific_config
+    node = scientific_config
     for name in path[:-1]:
-        child = node.get(name)
-        if not isinstance(child, dict):
+        child = node[int(name)] if isinstance(node, list) else node.get(name)
+        if not isinstance(child, (dict, list)):
             # The shared RunIdentity intentionally omits operational fields.
             return
         node = child
-    node.pop(path[-1], None)
+    if isinstance(node, list):
+        node[int(path[-1])] = None
+    else:
+        node.pop(path[-1], None)
 
 
 def _read_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _atomic_write_bytes(path: Path, payload: bytes) -> None:
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
-    )
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        if temporary.exists():
-            temporary.unlink()

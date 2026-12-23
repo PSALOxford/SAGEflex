@@ -25,7 +25,6 @@ from sageflex.algorithm_tools import training
 from sageflex.evaluation import validation
 from sageflex.algorithm_tools.artifacts import MetricRecord, read_metrics
 from sageflex.algorithm_tools.training import (
-    _verified_config_path,
     _compile_first_update,
     run_training,
 )
@@ -218,7 +217,7 @@ def _run_with_recording_shell(
         validation_interval_chunks=1,
         selection_strategy="final",
         validation_seeds=(),
-        constraint_mode="soft",
+        selection_criterion="reward",
         feasibility_tolerance=None,
         constraint_penalties={},
         log_each_update=False,
@@ -509,25 +508,7 @@ def test_training_interruption_propagates() -> None:
         _update_chunk((run,), 3, {})
 
 
-def test_training_rejects_a_config_source_with_different_resolved_values() -> None:
-    path = Path("conf/hems/ippo_smoke_2node.py").resolve()
-    config = load_config(str(path))
-
-    with pytest.raises(ValueError, match="does not reconstruct"):
-        _verified_config_path(
-            replace(config, learning_rate=config.learning_rate * 2.0),
-            path,
-        )
-
-
-def test_training_requires_reconstructable_config_source() -> None:
-    config = load_config("conf/hems/ippo_smoke_2node.py")
-
-    with pytest.raises(ValueError, match="requires a config loaded"):
-        _verified_config_path(replace(config, config_source_path=None), None)
-
-
-def test_soft_validation_selection_maximizes_episode_return() -> None:
+def test_reward_validation_selection_maximizes_episode_return() -> None:
     records = tuple(
         MetricRecord(
             kind="evaluation",
@@ -538,7 +519,7 @@ def test_soft_validation_selection_maximizes_episode_return() -> None:
             episode_ids=(step,),
             metrics={
                 "episode_return_mean": value,
-                "economic_cost_mean": 10.0,
+                "economic_cost_mean": 10.0 + step,
                 "normalized_constraint_violation_mean": 0.1,
             },
             wall_time_seconds=0.0,
@@ -546,10 +527,14 @@ def test_soft_validation_selection_maximizes_episode_return() -> None:
         for step, value in ((1, 2.0), (2, 4.0), (3, 4.0))
     )
 
-    selected = validation.select_best_validation(records, "soft", None, (0,))
+    selected = validation.select_best_validation(records, "reward", None, (0,))
     assert selected is not None
     assert selected.episode_return_mean == 4.0
     assert selected.step == 2
+
+    by_cost = validation.select_best_validation(records, "constraint", 0.1, (0,))
+    assert by_cost is not None and by_cost.feasible
+    assert by_cost.step == 1
 
 
 def test_training_tracking_keeps_headlines_and_ppo_diagnostics() -> None:
@@ -592,7 +577,7 @@ def test_training_tracking_keeps_headlines_and_ppo_diagnostics() -> None:
     }
 
 
-def test_hard_validation_selection_is_feasibility_first() -> None:
+def test_constraint_validation_selection_is_feasibility_first() -> None:
     records = tuple(
         MetricRecord(
             kind="evaluation",
@@ -610,13 +595,14 @@ def test_hard_validation_selection_is_feasibility_first() -> None:
         for step, seed, cost, violation in (
             (0, 3, 1.0, 0.01),
             (0, 7, 1.0, 0.02),
+            (5, 3, 2.0, 0.0001),
+            (5, 7, 2.0, 0.0015),  # Only the worst seed exceeds the tolerance.
             (10, 3, 9.0, 0.0005),
             (10, 7, 9.0, 0.0008),
         )
     )
 
-    selected = validation.select_best_validation(records, "hard", 1e-3, (3, 7))
-
+    selected = validation.select_best_validation(records, "constraint", 1e-3, (3, 7))
     assert selected is not None
     assert selected.feasible is True
     assert selected.step == 10
@@ -627,7 +613,7 @@ def test_publish_validation_records_each_seed_and_reports_selection(
 ) -> None:
     bundle = _RecordingBundle(tmp_path / "run")
     config = SimpleNamespace(
-        constraint_mode="soft",
+        selection_criterion="reward",
         feasibility_tolerance=None,
     )
     runtime = SimpleNamespace(
@@ -685,10 +671,19 @@ def test_publish_validation_records_each_seed_and_reports_selection(
     def save(path, *args, **kwargs):
         del args, kwargs
         path.write_bytes(b"policy")
+        return validation.file_sha256(path)
 
     monkeypatch.setattr(validation, "save_policy_artifact", save)
 
-    tracker = _RecordingTracker()
+    class ValidationTracker(_RecordingTracker):
+        def log_evaluation(self, step, *args, **kwargs):
+            selection = json.loads((bundle.path / "selection.json").read_text(encoding="utf-8"))
+            assert selection["step"] == step
+            policy = bundle.path / selection["policy"]
+            assert selection["policy_sha256"] == validation.file_sha256(policy)
+            super().log_evaluation(step, *args, **kwargs)
+
+    tracker = ValidationTracker()
     selected = validation.publish_validation(
         runtime,
         learner,
@@ -707,6 +702,7 @@ def test_publish_validation_records_each_seed_and_reports_selection(
         (record.seed, record.metrics["economic_cost_mean"]) for record in records
     ] == [(3, 4.0), (7, 2.0)]
     selection = json.loads((bundle.path / "selection.json").read_text(encoding="utf-8"))
+    assert selection["selection_criterion"] == "reward"
     assert selection["validation_seeds"] == [3, 7]
     assert selection["seed_aggregation"] == "mean"
     aggregate_event = next(

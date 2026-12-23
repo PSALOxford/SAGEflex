@@ -18,7 +18,7 @@ def test_sweep_parent_uses_the_effective_provider_mapping(tmp_path, monkeypatch)
                  parameters={"learning_rate": sweeps.Grid((0.001,))})
     config_path = Path(spec.base_config_path)
     config_path.write_text(
-        Path("conf/hems/ippo_smoke_2node.py").read_text()
+        config_path.read_text()
         + "\nfrom copy import deepcopy\nfrom dataclasses import replace\n"
         "from sageflex import build_episode_provider\n"
         "def scaled_profiles(config, **options):\n"
@@ -59,7 +59,11 @@ def test_sweep_parent_uses_the_effective_provider_mapping(tmp_path, monkeypatch)
 
 def _spec(tmp_path, **changes):
     path = tmp_path / "config.py"
-    path.write_text("config = {}\n")
+    path.write_text(
+        Path("tests/configs/hems/ippo_smoke_2node.py").read_text()
+        + "\nconfig.update(selection_strategy='validation', validation_seeds=(11,), "
+        "validation_fraction=0.25)\n"
+    )
     spec = sweeps.SweepSpec(
         base_config_path=str(path),
         parameters={"learning_rate": sweeps.Grid((0.001, 0.01))},
@@ -69,7 +73,6 @@ def _spec(tmp_path, **changes):
         candidate_count=2,
         sampler_seed=19,
         execution="sequential",
-        constraint_mode="soft",
         compilation_signature="fixed",
     )
     return replace(spec, **changes)
@@ -90,42 +93,50 @@ def _record(parameters, seed, score, violation, feasible):
     )
 
 
-@pytest.mark.parametrize("mode", ("soft", "hard"))
-def test_sweep_selection_and_seed_tail(tmp_path, monkeypatch, mode):
-    spec = _spec(
-        tmp_path,
-        constraint_mode=mode,
-        feasibility_tolerance=0.1 if mode == "hard" else None,
-    )
+@pytest.mark.parametrize("criterion", ("reward", "constraint"))
+def test_sweep_selection_and_seed_tail(tmp_path, monkeypatch, criterion):
+    spec = sweeps.load_sweep_spec(_spec(tmp_path))
+    if criterion == "constraint":
+        spec.base_config.selection_criterion = "constraint"
+        spec.base_config.feasibility_tolerance = 0.1
+    else:
+        spec.base_config.selection_criterion = None  # Restore the algorithm default.
     calls = []
 
     def train(directory, spec, parameters, seeds, device):
         calls.append((parameters, seeds))
         high_rate = parameters["learning_rate"] == 0.01
+        cost = 2.0 if high_rate else 1.0
         return tuple(
             _record(
                 parameters,
                 seed,
-                score=2.0 if high_rate else 1.0,
+                score=cost if criterion == "constraint" else -cost,
                 violation=0.0 if high_rate else 0.5,
-                feasible=high_rate if mode == "hard" else None,
+                feasible=high_rate if criterion == "constraint" else None,
             )
             for seed in seeds
         )
 
     monkeypatch.setattr(sweeps, "_train_seed_group", train)
     monkeypatch.setattr(sweeps, "_write_compilation_report", lambda _: None)
-    monkeypatch.setattr(sweeps, "_sweep_source_and_dataset", lambda _: {})
+    monkeypatch.setattr(sweeps, "_sweep_source_and_dataset", lambda spec, resolved: {})
     selection = sweeps.run_sweep(tmp_path / "sweep", spec, final_evaluation=False)
-    assert selection.overrides == {"learning_rate": 0.01}
+    assert selection.selection_criterion == criterion
+    if criterion == "constraint":
+        assert selection.overrides == {"learning_rate": 0.01}
+        assert selection.aggregate_validation_value == 2.0
+        assert selection.aggregate_normalized_constraint_violation == 0.0
+    else:
+        assert selection.overrides == {"learning_rate": 0.001}
+        assert selection.aggregate_validation_value == -1.0
+        assert selection.aggregate_normalized_constraint_violation == 0.5
     assert [seeds for _, seeds in calls] == [(3, 7), (11,), (3, 7), (11,)]
     rows = [
         json.loads(line)
         for line in (tmp_path / "sweep/child_runs.jsonl").read_text().splitlines()
     ]
     assert len(rows) == 6
-    assert selection.aggregate_validation_value == 2.0
-    assert selection.aggregate_normalized_constraint_violation == 0.0
 
 
 def test_random_candidates_are_reproducible_and_duplicates_train_once(
@@ -144,7 +155,7 @@ def test_random_candidates_are_reproducible_and_duplicates_train_once(
 
     monkeypatch.setattr(sweeps, "_train_seed_group", train)
     monkeypatch.setattr(sweeps, "_write_compilation_report", lambda _: None)
-    monkeypatch.setattr(sweeps, "_sweep_source_and_dataset", lambda _: {})
+    monkeypatch.setattr(sweeps, "_sweep_source_and_dataset", lambda spec, resolved: {})
     first = sweeps.run_sweep(tmp_path / "first", spec, final_evaluation=False)
     second = sweeps.run_sweep(tmp_path / "second", spec, final_evaluation=False)
     assert first == second

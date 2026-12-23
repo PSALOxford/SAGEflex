@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from copy import deepcopy
 from dataclasses import dataclass
 from types import TracebackType
 from os import PathLike
@@ -66,6 +65,7 @@ class ExperimentRuntime:
     environment: SAGEflexEnv
     environment_metadata: EnvironmentMetadata
     learner: Learner | None
+    evaluation_source: dict[str, Any] | None = None
 
     def __enter__(self) -> ExperimentRuntime:
         return self
@@ -137,7 +137,7 @@ def load_config(config_path: str | PathLike[str]) -> Any:
     Returns
     -------
     config : dataclass
-        Frozen configuration of the selected algorithm. It includes the
+        Editable configuration of the selected algorithm. It includes the
         resolved episode length and the configuration's source path.
 
     Notes
@@ -148,12 +148,12 @@ def load_config(config_path: str | PathLike[str]) -> Any:
 
     Examples
     --------
-    Run from the repository root:
+    From the project in :doc:`/how-to/configure-experiment`:
 
     >>> import sageflex
-    >>> config = sageflex.load_config('conf/hems/ippo_smoke_2node.py')
+    >>> config = sageflex.load_config('conf/ippo.py')
     >>> config.episode_length
-    4
+    96
     """
     from sageflex.algorithm_tools.configuration import load_config as _load_config
 
@@ -203,6 +203,12 @@ def build_environment(
     ...         episode_provider=runtime.episode_provider,
     ...     )
     """
+    if episode_provider.interval_seconds is not None:
+        from sageflex.data.profile_manifest import require_matching_profile_interval
+
+        require_matching_profile_interval(episode_provider.interval_seconds, config.dt)
+    if episode_provider.episode_length != config.episode_length:
+        raise ValueError("The episode provider and environment need the same episode length.")
     return config.environment(
         agent_configs=config.agent_configs,
         hours=config.hours,
@@ -265,7 +271,9 @@ def build_experiment(
     ...     action_specs = runtime.environment.action_spec()
     """
     from sageflex.algorithms.api import build_environment_metadata
+    from sageflex.algorithm_tools.configuration import snapshot_config
 
+    config = snapshot_config(config)
     if purpose == "training" and config.training_device_ids is not None:
         from sageflex.env_tools.parallel import initialize_environment_collective
         initialize_environment_collective(config.training_device_ids)
@@ -323,11 +331,10 @@ def build_episode_provider(
 
     from sageflex.data.providers import GrainEpisodeProvider
     from sageflex.data.profile_manifest import resolve_config_data_path
-    from sageflex.data.verification import require_verified_data
     from sageflex.data.assignments import build_profile_requirements
     from sageflex.networks.profiles import build_network_profile_requirements
 
-    profile_assignments = deepcopy(config.profile_assignments)
+    profile_assignments = config.profile_assignments.copy()
     configured_data_path = (
         Path(data_path).expanduser().resolve()
         if data_path is not None
@@ -350,12 +357,10 @@ def build_episode_provider(
         ),
         *build_network_profile_requirements(config, environment_class),
     )
-    require_verified_data(
-        configured_data_path,
-        profile_requirements,
-        config_path=resolved_config_path,
-    )
     return GrainEpisodeProvider(
+        verify=True,
+        config_path=resolved_config_path,
+        dt=config.dt,
         agent_configs=config.agent_configs,
         profile_requirements=profile_requirements,
         profile_assignments=profile_assignments,
@@ -373,7 +378,7 @@ def build_episode_provider(
 
 
 def train(
-    config: Any,
+    config: Any = None,
     *,
     config_path: str | None = None,
     resume_from: str | None = None,
@@ -383,14 +388,14 @@ def train(
 
     Parameters
     ----------
-    config : dataclass
-        Loaded algorithm configuration. Controls the environment, data,
-        training seed, parallel environments and update budget.
+    config : dataclass, optional
+        Editable experiment settings. Training takes an independent snapshot.
+        Omit this argument to resume from a saved run.
     config_path : str, optional
         Config source path. Defaults to the path retained by ``load_config``.
     resume_from : str, optional
         Existing run directory with a resumable checkpoint. A policy file is
-        insufficient. Source, data and scientific configuration must match.
+        insufficient. The saved configuration takes precedence over config.
     resume_options : mapping of str to object, optional
         Operational overrides when resuming, such as logging and tracking.
         Cannot change the algorithm, physical problem or training budget.
@@ -411,13 +416,19 @@ def train(
 
     Examples
     --------
-    After data setup, run the one-update CPU smoke configuration:
+    Run the short version of Tutorial 2.01 in an empty directory.
 
     >>> import sageflex
-    >>> config = sageflex.load_config('conf/hems/ippo_smoke_2node.py')
+    >>> from sageflex.algorithms.ippo import IPPO
+    >>> from sageflex.envs import HEMS
+    >>> from sageflex.examples import three_site_dispatch
+    >>> config = three_site_dispatch(HEMS, IPPO)
+    >>> config.learning_rate = 0.001
+    >>> config.training_updates = 2
+    >>> config.num_parallel_envs = 4
     >>> training = sageflex.train(config)
     >>> training.completed_updates
-    1
+    2
     """
     from sageflex.algorithm_tools.training import run_training
 
@@ -437,6 +448,7 @@ def evaluate(
     deterministic: bool = True,
     nominal_reset: bool = False,
     max_episodes: int | None = None,
+    strict_source: bool = False,
     data_path: str | PathLike[str] | None = None,
 ) -> EvaluationResult:
     """Evaluate a saved run's selected policy on its held-out test episodes.
@@ -457,6 +469,9 @@ def evaluate(
     nominal_reset : bool, default False
         Use the environment's nominal physical initial state without random
         perturbation. Saved reports retain this choice for dispatch replay.
+    strict_source : bool, default False
+        Require an exact package fingerprint. By default, changes outside the
+        selected implementations produce a warning and a source record.
     max_episodes : int, optional
         Positive limit on chronological test episodes per seed. ``None``
         traverses the complete test split.
@@ -496,6 +511,7 @@ def evaluate(
         deterministic=deterministic,
         nominal_reset=nominal_reset,
         max_episodes=max_episodes,
+        strict_source=strict_source,
         data_path=data_path,
     )
 
@@ -761,8 +777,9 @@ def sweep(
         and at the working directory for an in-memory specification.
         The base config sets the validation objective in both cases.
     output_directory : str or os.PathLike, optional
-        New output directory. ``None`` creates a timestamped directory under
-        ``sweeps/``. Existing sweep output is not resumed or overwritten.
+        New directory in the base config's project. Relative paths start at
+        the project root. Standalone notebooks use the working directory.
+        The default is a timestamped directory under ``results/runs/``.
     final_evaluation : bool, default True
         After validation selects a candidate, train fresh final fits and
         evaluate them on test data. ``False`` stops after validation selection
@@ -787,7 +804,7 @@ def sweep(
     The maintained tutorial spec requires its verified HEMS data package:
 
     >>> selection = sageflex.sweep(
-    ...     'conf/sweeps/hems/ippo_validation_tutorial.py',
+    ...     'docs/tutorials/examples/ippo_validation_sweep.py',
     ...     final_evaluation=False,
     ... )
     """

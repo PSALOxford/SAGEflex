@@ -99,7 +99,7 @@ Output:
 
 Notes:
 
-- The script starts from `conf/trans_distnet/prdl_mappo.py`, which selects
+- The script starts from `tests/configs/trans_distnet/prdl_mappo.py`, which selects
   `prdl-mappo` through its algorithm definition.
 - The `network_constraints_off` run only disables dual learning rates for
   `distribution_voltage`, `transmission_voltage`, and `transmission_lineflow`.

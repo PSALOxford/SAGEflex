@@ -10,6 +10,7 @@ HTML_OUTPUT="$REPO_ROOT/docs/_build/html"
 rm -rf -- "$HTML_OUTPUT"
 
 uv run --group docs sphinx-build -W --keep-going -E -a \
+    -d "$REPO_ROOT/docs/_build/doctrees" \
     "$REPO_ROOT/docs" \
     "$HTML_OUTPUT"
 uv run python "$REPO_ROOT/ci/check_docs_links.py" "$HTML_OUTPUT"

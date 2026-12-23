@@ -185,7 +185,7 @@ class DistNetEnv(GridEnv):
         dtype = jnp.float32
         next_state = state.replace(
             network_state=power_flow_output.solver_state,
-            substation_p_kW=power_flow_output.substation_p_kW,
+            slack_p_kW=power_flow_output.slack_p_kW,
             v_min_A=phase_a[0],
             v_max_A=phase_a[1],
             v_min_B=phase_b[0],

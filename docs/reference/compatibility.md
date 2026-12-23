@@ -2,12 +2,26 @@
 
 ## Execution source versus provenance
 
-New runs compare package contents and captured local code, not Git history or
-installation paths. Editing notes/docs outside the package does not invalidate
-them, and identical editable/wheel contents can evaluate the same policy.
-Complete Git commit/patch provenance remains in `source.json`/`source.patch`.
-Changed package or captured extension bytes still fail compatibility checks;
-this is not permission to evaluate a different scientific model silently.
+Training records a digest of the entire installed package and separate hashes
+for the selected algorithm, environment, network, devices and episode provider.
+Keep custom project modules under version control. When the project loader
+imports a module again, its contents must match the training record.
+The initial record lives in `source.json`. If validation first imports a
+policy dependency, the runner records its digest in
+`metadata.json` under `details.validation_project_files`. Both evaluation
+and checkpoint resume use these records.
+
+Ordinary evaluation checks the scientific configuration, data, normalization,
+environment, shapes, selected implementations and policy. A change confined to
+the package digest, such as editing a plotting function, emits a warning.
+The evaluation report records the executing source. Matching entry points
+alone cannot establish that all their dependencies are equivalent.
+
+Use `sageflex.evaluate(run, strict_source=True)` or
+`sageflex evaluate RUN_DIR --strict-source` to require the recorded package
+contents too. Checkpoint resume always uses this stricter comparison because
+the learner continues with saved optimizer and rollout state. An editable
+installation and a wheel can match when they contain the same package files.
 
 Runs whose source document lacks `package_tree_sha256` use the legacy exact-source
 identity and require their recorded software. Their missing content evidence
@@ -41,12 +55,11 @@ results rather than requiring bitwise equality with an older report.
 
 ## Current interfaces
 
-Config-local classes now use `<sageflex_config>:ClassName` rather than
-`cfg:ClassName` in captured identities; an imported sibling `cfg.py` keeps
-its normal module name. Existing exact-source run checks still apply: use
-the recorded SAGEflex revision for older runs, rather than rewriting their
-artifact identities. Operational resume overrides do not relax these checks;
-see {doc}`checkpoints`.
+The saved `config.py` imports classes and functions by module name, such as
+`envs.charging_env.ChargingEnv`. Keep the modules and dependencies available
+when you move a project. Use the recorded SAGEflex revision for older runs.
+Operational resume overrides keep the same source checks.
+See {doc}`checkpoints`.
 
 The CLI workflow, top-level Python
 functions, environment reset/step protocol, verified data contract, stable
@@ -134,7 +147,7 @@ implicit VJP; solver reports and convergence semantics are unchanged.
 | `primal_steps_per_dual` | `policy_updates_per_dual_update` |
 | `constraint_coeffs` | `constraint_penalties` |
 | `constraint_lrs` | `dual_learning_rates` |
-| `constraint_regime` | `constraint_mode` |
+| `constraint_regime` / `constraint_mode` | `AlgorithmDefinition.primal_dual` for training and `selection_criterion` for validation |
 | `transmission_num_iterations` | `transmission_max_iterations` |
 | `test_prop` / `validation_prop` | `test_fraction` / `validation_fraction` |
 | `split_seed` | `training_episode_order_seed` |
@@ -150,11 +163,17 @@ implicit VJP; solver reports and convergence semantics are unchanged.
 | `debug_per_update` | `log_each_update` |
 | `run_root` | `runs_directory` |
 | `capacity_scaler` | `capacity_scale` |
-| `substation_cap` / `substation_cap_reverse` | `substation_import_limit` / `substation_export_limit` |
+| `substation_p_kW` / `substation_q_kVAr` | `slack_p_kW` / `slack_q_kVAr` |
+| `substation_p_abs_kW` / `substation_q_abs_kVAr` | `slack_p_abs_kW` / `slack_q_abs_kVAr` |
+| `substation_power_kW` / `substation_reactive_power_kVAr` | `slack_power_kW` / `slack_reactive_power_kVAr` |
+| HEMS `substation` / `substation_kW` | `pcc` / `pcc_kW` |
+| `substation_import_limit` / `substation_export_limit` | `pcc_import_limit` / `pcc_export_limit` |
+| `substation_import_limit_kW` / `substation_export_limit_kW` | `pcc_import_limit_kW` / `pcc_export_limit_kW` |
+| `substation_cap` / `substation_cap_reverse` | `pcc_import_limit` / `pcc_export_limit` |
 | `nonlinear_eff_mode` | `use_nonlinear_efficiency` |
 | `DeviceSpec.block_cls` | `DeviceSpec.block_class` |
 | `ConstraintSpec.*_margin_result_field` | `ConstraintSpec.*_margin_field` |
-| `substation_reverse_cap_kW` | `substation_export_limit_kW` |
+| `substation_reverse_cap_kW` | `pcc_export_limit_kW` |
 | `ScenarioBatch` | `EpisodeBatchWithMetadata` |
 | `ScenarioSnapshot` / `ScenarioIterator` | `EpisodeScheduleSnapshot` / `EpisodeBatchIterator` |
 | `PolicyInfo.info_names` / `values` | `PolicyDiagnostics.diagnostic_names` / `agent_diagnostics` |

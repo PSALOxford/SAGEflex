@@ -3,25 +3,28 @@
 SAGEflex schedules sweep runs locally in a deterministic order. Each
 candidate/seed pair uses the same training workflow as `sageflex train` and
 produces an ordinary run bundle. You can resume or evaluate each run separately.
-The sweep directory records scheduling and selection. The local run directories
-remain the experiment records.
+The sweep directory stores the base `config.py`. Each candidate and final
+fit has its own `config.py` with the actual parameter values and training
+seed. Use the candidate file to repeat that experiment directly.
 
 ## A small validation-selected sweep
 
-In a notebook, pass a `SweepSpec` to `sageflex.sweep` and set `base_config_path`
-relative to your working directory. See the [MAPPO example](tutorials/3_tuning_distnet_mappo.ipynb).
+In a notebook, pass the edited object as `SweepSpec(base_config=config, ...)`
+to tune it directly. `sageflex.sweep` takes a snapshot when the sweep starts.
+Each candidate and final fit gets an independent copy. See the
+[MAPPO example](tutorials/3_tuning_distnet_mappo.ipynb).
 The runner reads the selection objective from the base config. Use the resolved
 objective in the sweep report, not the unbound specification in the cell.
 
-To save the search in a Python file, define one `SweepSpec` named `sweep`:
+For a file-based search, save the [HEMS example](how-to/configure-experiment.md)
+as `conf/ippo.py` and define a `SweepSpec` named `sweep` in `conf/sweeps/grid.py`.
 
 ```python
-# conf/sweeps/hems/my_ippo_sweep.py
 from sageflex.algorithm_tools.sweeps import Grid, SweepSpec
 
 
 sweep = SweepSpec(
-    base_config_path="../../hems/ippo_validation_tutorial.py",
+    base_config_path="../ippo.py",
     parameters={
         "algorithm.learning_rate": Grid((3e-4, 6e-4)),
     },
@@ -58,21 +61,25 @@ tokens to change that layout. Recreate solver state with `initial_state()`
 for a new layout, while preserving the physical state. Built-in learners
 reset network solver state at each rollout.
 
-Sweep files can import sibling Python modules, just like experiment configs.
-Local module names are isolated between projects; `base_config_path` is resolved
-relative to the sweep file, not the working directory.
-Selection runs and final refits retain the base config's resolved data directory,
-even when `--output` places the generated configs in a different checkout.
+Import local modules from the project root in both configs and sweep files.
+For example, use `from conf.settings import RATE` in `conf/train.py` and in
+`conf/sweeps/grid.py`. Keep the template's `__init__.py` files.
 
-The sweep selection rule and feasibility tolerance are derived from the base
-config's algorithm. Soft algorithms maximize validation return. Hard
-primal-dual algorithms use the base config's `feasibility_tolerance`, require
-all successful seed runs to be feasible, and then minimize cost; when none is
-feasible they minimize worst violation first.
+The file path `base_config_path` is relative to the sweep file. Keep the sweep,
+base config, data, child runs and final refits in the same SAGEflex project.
+Each nested project owns its own `data/`, `uv.lock` and `results/runs/`.
+
+Set `selection_criterion` on the base training config. All sweep candidates
+use the same [validation ranking](training.md#select-a-policy-without-test-leakage)
+and tolerance. Standard algorithms default to `"reward"`. To rank a standard
+algorithm by feasibility and cost, set `selection_criterion="constraint"`
+and `feasibility_tolerance` on that config. PRDL uses this criterion by default
+and requires it for validation.
 
 Parameter names are exact dotted config paths. The loader removes the optional
 `algorithm.` prefix before applying an override. Nested config dictionaries use
-paths such as `constraint_penalties.soc_step`. Unknown paths cause an error.
+paths such as `constraint_penalties.soc_step`. Use a zero-based index for
+each list in a path, for example `agent_configs.0.devices.0.capacity`.
 Do not declare both `learning_rate` and `algorithm.learning_rate`: they name the
 same field. The sweep also rejects overrides of runner-owned fields, including
 training/evaluation/data-order seeds,
@@ -105,18 +112,22 @@ The compilation report counts each distinct run only once.
 The separate HEMS example below tunes IPPO. Its full GPU mode compares three
 learning rates across three training seeds, with 1000 updates per run. It then
 refits the selected configuration. `SAGEFLEX_TUTORIAL_MODE=ci` reduces this to
-two candidates and one update to check execution only. Run it with:
+two candidates and one update to check execution only. Run these commands
+from the repository root. The first command prepares and verifies eight days
+of default profiles in `data/hems`. The notebook at
+`docs/how-to/ippo-validation-sweep.ipynb` uses the same profiles.
 
 ```bash
-sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py
+uv run python ci/prepare_verified_data.py docs/tutorials/examples/ippo_validation_tutorial.py
+uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py
 ```
 
-The final line prints the sweep directory. Supply an explicit path when the
-directory needs a stable name:
+The final line prints the sweep directory. To choose a name under
+`results/runs/`, run
 
 ```bash
-sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
-  --output sweeps/ippo-validation-tutorial
+uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py \
+  --name ippo-validation-tutorial
 ```
 
 Use a new output directory for each sweep. A sweep does not repair or resume
@@ -127,13 +138,16 @@ available for evaluation or explicit checkpoint resume with `sageflex train`.
 
 Sweep child configs must declare `selection_strategy="validation"`, a positive
 `validation_fraction`, and non-empty `validation_seeds`. Each validation boundary
-records one metric row per validation seed in `metrics.jsonl`; `selection.json`
-names that complete seed set and the mode-specific evidence. Every validation
-seed reuses the same chronological validation timeline and changes only the
-environment RNG. Soft selection averages returns; hard selection averages cost
-but uses the worst seed violation for feasibility. Across training seeds,
-SAGEflex applies the sweep's declared mean or median to return/cost, preserves
-worst-seed hard feasibility, and breaks exact score ties by stable candidate ID.
+records one metric row per validation seed in `metrics.jsonl`. Every seed uses
+the same chronological timeline and changes only the environment RNG.
+For each training seed, validation averages returns or costs over validation
+seeds and uses the largest seed-mean violation for feasibility.
+
+Across training seeds, the sweep applies the declared mean or median to
+return or cost. Reward selection maximizes this aggregate return. Constraint
+selection requires every training seed to pass the tolerance for a candidate
+to count as feasible. It ranks feasible candidates by cost then worst violation,
+and infeasible ones by worst violation then cost. Exact ties use candidate ID.
 All declared training seeds must finish. There is no pruning callback or failed
 seed recovery. The runner propagates errors instead of changing the experiment.
 
@@ -164,8 +178,8 @@ are never reported as the final test result. To stop after locking validation
 selection, without final fitting or test access, use:
 
 ```bash
-sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
-  --output sweeps/ippo-validation-selection-only \
+sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py \
+  --name ippo-validation-selection-only \
   --no-final-evaluation
 ```
 
@@ -174,16 +188,14 @@ sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
 One sweep directory contains:
 
 ```text
-sweeps/<sweep>/
+results/runs/<sweep>/
   sweep.json                 exact spec, base-config hash, source and sampler state
   candidates.jsonl          cross-seed summaries and selected flag
   child_runs.jsonl          completed children and GPU assignment
   selection.json            locked validation choice and final status
   final_evaluations.json    final-fit test reports and aggregate, when requested
   compilation_groups.json  compile and steady timings grouped by JAX structure
-  configs/                   deterministic validation-stage config sources
   runs/                      validation-stage ordinary run bundles
-  final_configs/             selected final-fit config sources
   final_runs/                fresh final-fit ordinary run bundles
 ```
 
@@ -259,12 +271,11 @@ The modes have exact meanings:
 - `online` requires the W&B dependency and `WANDB_API_KEY` or an existing
   `wandb login` session.
 
-Both enabled modes require an explicit `tracking_entity` user or organization.
-Together, `tracking_entity`, `tracking_project`, and the per-run stable local
-tracking ID define the remote identity. SAGEflex allocates that opaque ID once,
-records it in the run directory, and supplies it to each W&B session
-instead of depending on a machine's current default account. Offline capture
-still needs no credentials.
+Online tracking requires an explicit `tracking_entity` user or organization.
+Together, `tracking_entity`, `tracking_project` and the stable local tracking
+ID identify the remote run. SAGEflex allocates this ID once and records it in
+the run directory. Offline capture can leave `tracking_entity=None` and needs
+no credentials.
 
 Install the optional dependency only when needed:
 
@@ -311,14 +322,13 @@ bundle fingerprints; it is not used as the remote W&B run ID.
 
 W&B is a view and transport for small summaries. It is never the source of
 truth for candidate generation, validation selection, checkpoints, or
-reconstruction. Formal soft-RL runs use complete episodes and send one
-`episode_return_mean` scalar at each logged training boundary with no return
-standard deviation; enable smoothing on that line in the W&B UI to display a
-rolling-window mean.
+reconstruction. Fixed-penalty runs send `episode_return_mean` at logged
+training boundaries. Enable smoothing on that line in the W&B UI to display
+a rolling-window mean.
 
-Each validation boundary mirrors one three-scalar aggregate only. Soft RL sends
-return, cost, and mean normalized violation; hard RL sends cost, worst-seed
-normalized violation, and feasibility. Complete per-seed constraint and solver
+Each validation boundary sends three summary metrics. Reward selection sends
+return, cost and mean normalized violation. Constraint selection sends cost,
+worst-seed normalized violation and feasibility. Complete per-seed constraint and solver
 diagnostics remain in the local `metrics.jsonl`.
 
 Built-in RL training mirrors keep the outcome curves small while retaining the

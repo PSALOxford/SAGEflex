@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from benchmarks.case_study_4.learning_curves import naive_batch
+from demonstration_projects.case_study_4.scripts.learning_curves import naive_batch
 from sageflex.algorithm_tools.rollout import episode_gradient_keys
 
 

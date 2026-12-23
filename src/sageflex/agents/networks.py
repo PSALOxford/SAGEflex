@@ -4,6 +4,7 @@ from flax import linen as nn
 from flax.linen.initializers import constant, orthogonal
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 
 def get_activation(name: str):
@@ -13,6 +14,13 @@ def get_activation(name: str):
     if name == "relu":
         return nn.relu
     raise ValueError("activation must be exactly 'tanh' or 'relu'.")
+
+
+def policy_initial_log_std(value: float) -> float:
+    """The Gaussian initializer uses one finite float32 value for all actions."""
+    if np.iscomplexobj(value) or np.ndim(value) or not np.isfinite(np.float32(value)):
+        raise ValueError("initial_log_std must be a finite real scalar in float32.")
+    return float(np.float32(value))
 
 
 class IndependentGaussianPolicy(nn.Module):

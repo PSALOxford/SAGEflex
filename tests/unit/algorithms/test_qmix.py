@@ -29,8 +29,9 @@ def test_factored_action_round_trips_without_padding() -> None:
     np.testing.assert_array_equal(encoded, jnp.asarray([0, 29, 16]))
 
 
-def test_mixer_is_monotonic_in_each_agent_q_value() -> None:
-    mixer = QMixer(num_agents=3, embedding_dim=8, hypernet_hidden_dim=16)
+@pytest.mark.parametrize("width", (8, np.int8(64)))
+def test_mixer_is_monotonic_in_each_agent_q_value(width) -> None:
+    mixer = QMixer(num_agents=3, embedding_dim=width, hypernet_hidden_dim=16)
     agent_q = jnp.asarray([0.2, -0.4, 1.1], dtype=jnp.float32)
     state = jnp.linspace(-1.0, 1.0, 7, dtype=jnp.float32)
     params = mixer.init(jax.random.PRNGKey(7), agent_q, state)
@@ -61,6 +62,7 @@ def test_qmix_replay_respects_the_last_available_transition(rollout_steps) -> No
         hidden_dims=(4, 4), mixer_embedding_dim=4, mixer_hypernet_hidden_dim=4,
         replay_capacity=128, replay_batch_size=4, learning_starts=100,
         gradient_steps_per_update=1, gamma=0.9,
+        epsilon_start=0.1, epsilon_end=0.9, epsilon_anneal_updates=np.int64(4),
     )
     episode_batch = next(provider)
     replay_snapshots = []
@@ -69,6 +71,11 @@ def test_qmix_replay_respects_the_last_available_transition(rollout_steps) -> No
         initial_state = learner.initialize(jax.random.key(7))
         updated_state, metrics = learner.update(initial_state, episode_batch)
         assert np.all(np.isfinite(metrics.metric_values))
+        epsilon = learner.metric_names.index("epsilon")
+        assert metrics.metric_values[epsilon] == pytest.approx(0.1)
+        if n_step == 1:
+            _, halfway = learner.update(initial_state.replace(update_count=jnp.int32(2)), episode_batch)
+            assert halfway.metric_values[epsilon] == pytest.approx(0.5)
         replay_snapshots.append(updated_state.replay)
     one_step, three_step = replay_snapshots
 

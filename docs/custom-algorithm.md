@@ -9,8 +9,8 @@ loop in one module. Select it with an explicit `AlgorithmDefinition`; there
 is no registry or algorithm-name dispatch.
 
 For a complete implementation, download
-{download}`maddpg.py <../project_demo/maddpg.py>` and
-{download}`hems_maddpg.py <../project_demo/hems_maddpg.py>`.
+{download}`maddpg.py <../demonstration_projects/ev_charging/algorithms/maddpg.py>` and
+{download}`hems_maddpg.py <../docs/tutorials/examples/hems_maddpg.py>`.
 {doc}`how-to/maddpg` gives the equations and the commands to
 initialize data, verify it, train, evaluate and plot dispatch. Do not replace
 the example's objective with a toy loss just to exercise the interface.
@@ -133,15 +133,16 @@ keys. Another RNG layout needs an explicit serializer.
 
 ## Select a local module
 
-The supplied experiment file imports `MADDPG` from its sibling `maddpg.py`
-and assigns that object to `config["algorithm"]`. The config loader reads
-its `config_class`; training calls `build_learner` then `learn`;
-saved-run evaluation calls `load_policy`.
+Save the learner in `algorithms/maddpg.py` and the experiment in
+`conf/hems_maddpg.py`. The experiment imports the learner from the project root.
 
-Keep project files outside the installed package, for example in the ignored
-`projects/maddpg/` directory used by the tutorial. Runs capture imported local
-source under `local_source/`. Use ordinary static imports for portable
-artifacts.
+```python
+from algorithms.maddpg import MADDPG
+```
+
+The config assigns `MADDPG` to `config["algorithm"]`. The loader reads its
+`config_class`. Training calls `build_learner` and then `learn`. Evaluation
+imports `MADDPG` from your project and calls its `load_policy`.
 
 ## Small shared components
 

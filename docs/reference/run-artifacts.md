@@ -5,16 +5,15 @@ is optional and never replaces it. Current bundles and evaluation reports use
 version `1.1.0`; metric, checkpoint and policy formats use `1.0.0`.
 
 :::{warning}
-Evaluate or resume only a trusted run directory. Its copied `config.py` and
-captured project-local source are executable Python, not inert metadata.
-Inspect their origin before running a SAGEflex command against the bundle.
+Evaluate or resume only runs you trust. Loading `config.py` executes Python code. File hashes detect changes to a recorded run but
+do not establish who created it.
 :::
 
 ## Layout
 
 ```text
-runs/<timestamp>_<name>/
-├── config.py
+results/runs/<timestamp>_<name>/
+├── config.py                    # final training inputs
 ├── resolved_config.json
 ├── metadata.json
 ├── dataset.json
@@ -51,15 +50,25 @@ checkpoint still supports resume; policy artifacts alone do not.
 ## Meaning
 
 `config.py`
-: Exact authored config copied into the run.
+: The Python configuration used for this run, including defaults, notebook
+  edits, sweep overrides and the training seed. Evaluation and resume check
+  its hash against `metadata.json` before loading it. To run a variant, load
+  the file with `sageflex.load_config`, edit the returned object and call
+  `sageflex.train`. Keep the project modules that the configuration imports.
+  When training starts from a file, `metadata.json` also records the original
+  text under `details.source_config_text` for provenance.
 
 `resolved_config.json`
-: Validated algorithm-specific values, including derived fields.
+: The machine-readable configuration, including derived values such as
+  `episode_length`. SAGEflex uses it to compare runs and calculate the
+  scientific fingerprint. Output paths and other operational settings are
+  excluded from that fingerprint.
   Configured NumPy/JAX array parameters use an `array` record with `dtype`,
   `shape`, and `values` (separate `real`/`imag` values for complex arrays).
   JAX weakly typed arrays also record `weak_type: true`. Values must be finite;
   array shape, dtype, and contents contribute to configuration identity.
-  Reconstruction still executes the saved Python source, not this JSON.
+  This readable record supports comparisons and fingerprinting. For example,
+  it records an algorithm by name and represents tuples as JSON lists.
 
 Large built-in numeric arrays (at least 2,048 elements) use an
 `__sageflex_artifact__` descriptor: relative `path`, `encoding`, `dtype`, `shape`
@@ -105,20 +114,17 @@ configuration and verified provider.
 
 `source.json` and `source.patch`
 : Git/source provenance and the local difference needed to explain the run.
-  Without Git or a tracked checkout, `source.json` records installed-package
-  provenance instead: package version, package digest, and callable source
-  hashes; no Git commit or patch is recorded. New runs also record
-  `source.package_tree_sha256`, a portable digest
-  of package files (excluding Python bytecode). Execution compatibility binds
-  this content, callable identities/source hashes, and captured local files;
-  it does not bind the Git commit, unrelated checkout edits, or install path.
-  Identical editable and wheel package contents are compatible. Legacy records
-  lacking this digest retain their original strict-source identity; they are
-  not automatically upgraded.
-  Untracked package files do not block an experiment. They contribute to the
-  package digest, but the Git patch does not contain them. Such a run records
-  `source.reconstructable=false` and the reason. Config-local modules are still
-  copied into `local_source/`.
+  The source record identifies the package, algorithm, environment and
+  device implementations by name and hash. A checkout also records its Git
+  revision and tracked changes to the library and dependency files. Installed
+  packages use the package version and content digest. SAGEflex compares
+  execution content independently of installation paths. The project loader
+  records imported modules by relative path and hash. The original config
+  file may include setup code that the saved effective config no longer needs.
+  See [source compatibility](compatibility.md) for evaluation and resume.
+  Keep a matching copy of your project. SAGEflex records references to
+  custom code and marks external source requirements in
+  `source.non_reconstructable_reasons`.
 
 `metrics.jsonl`
 : Complete metric records. Each row states its step, split/event,
@@ -129,8 +135,14 @@ configuration and verified provider.
 
 `selection.json`
 : The validation or final-selection rule, score, update, and exact policy
-  artifact. A lower economic cost is better; selection is never made from test
-  results.
+  artifact. Validation records `selection_criterion` and the evidence used to
+  rank policies. Final selection records a null criterion and score because
+  it makes no comparison. New runs bind the selected policy to the run
+  identity and its SHA-256 digest. Validation keeps the hashes of earlier best policies so
+  that resume from an earlier checkpoint can verify the weights it selects.
+  Evaluation checks the weight file against its digest. A cost plot can
+  match recorded results to the selection without reopening the weights.
+  Test scores never determine policy selection.
 
 `tracking.json`
 : Local execution identity and optional W&B mirror state, including offline
@@ -140,7 +152,7 @@ configuration and verified provider.
 : Pointer/summary for the latest evaluation. The immutable report under
   `evaluations/` binds run identity, policy hash, protocol, seeds, episode
   membership, per-seed results, aggregate KPIs, and elapsed time. Its `runtime`
-  describes this evaluation, not the original training process. `protocol_id`
+  includes the source record for this evaluation. `protocol_id`
   hashes the scientific protocol; `evaluation_id` hashes the complete report
   except its own ID and recursive `wall_time_seconds` fields. Different backend
   results coexist without overwriting evidence; exact numerical repetitions on
@@ -171,9 +183,9 @@ Evaluation and plotting are separate operations, not part of training time.
 Use ordinary text tools for JSON/JSONL and keep comparisons protocol-aligned:
 
 ```shell
-jq . runs/<run>/metadata.json
-jq . runs/<run>/selection.json
-head -n 2 runs/<run>/metrics.jsonl
+jq . results/runs/<run>/metadata.json
+jq . results/runs/<run>/selection.json
+head -n 2 results/runs/<run>/metrics.jsonl
 ```
 
 For scientific comparisons, match source identity, dataset identity, split,

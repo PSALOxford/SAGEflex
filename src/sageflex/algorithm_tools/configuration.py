@@ -6,6 +6,7 @@ import builtins
 from collections.abc import Iterator, Sequence
 from copy import deepcopy
 from os import PathLike
+from operator import index
 from contextlib import contextmanager
 import hashlib
 from importlib.abc import MetaPathFinder
@@ -17,6 +18,7 @@ from threading import RLock
 from types import CodeType, ModuleType
 from typing import TYPE_CHECKING, Any
 
+from sageflex.project import source_root
 
 if TYPE_CHECKING:
     from sageflex.algorithms.config import BaseTrainingConfig
@@ -38,9 +40,12 @@ class _ProjectSourceLoader(SourceFileLoader):
         # because an equal-length edit shares its whole-second timestamp.
         source_path = self.get_filename(fullname)
         source = self.get_data(source_path)
-        self.project.loaded_source_hashes[source_path] = hashlib.sha256(
-            source
-        ).hexdigest()
+        digest = hashlib.sha256(source).hexdigest()
+        relative = Path(source_path).relative_to(self.project.root).as_posix()
+        expected = self.project.recorded_files.get(relative)
+        if expected is not None and digest != expected:
+            raise ValueError(f"Run source_fingerprint mismatch in project module {relative}.")
+        self.project.loaded_source_hashes[source_path] = digest
         return self.source_to_code(source, source_path)
 
     def exec_module(self, module: ModuleType) -> None:
@@ -61,18 +66,18 @@ class ProjectImports(MetaPathFinder):
     the lifetime of an environment, learner or compiled numerical step.
     """
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, recorded_files: dict[str, str] | None = None) -> None:
         self.root = root
+        self.recorded_files = recorded_files or {}
         self.modules: dict[str, ModuleType] = {}
         self.loaded_source_hashes: dict[str, str] = {}
-        self.module_names = {CONFIG_MODULE_NAME}
-        for path in root.rglob("*.py"):
-            parts = path.relative_to(root).parts[:-1]
-            if path.name != "__init__.py":
-                parts = (*parts, path.stem)
-            for length in range(1, len(parts) + 1):
-                self.module_names.add(".".join(parts[:length]))
-        self.top_level_names = {name.split(".", 1)[0] for name in self.module_names}
+        # Inspect only importable names. A project can contain a large .venv and runs.
+        self.top_level_names = {CONFIG_MODULE_NAME}
+        self.top_level_names.update(path.stem for path in root.glob("*.py"))
+        self.top_level_names.update(
+            path.name for path in root.iterdir()
+            if path.name.isidentifier() and (path / "__init__.py").is_file()
+        )
 
     def find_spec(
         self,
@@ -80,7 +85,7 @@ class ProjectImports(MetaPathFinder):
         path: Sequence[str] | None = None,
         target: ModuleType | None = None,
     ) -> ModuleSpec | None:
-        if fullname not in self.module_names:
+        if fullname.partition(".")[0] not in self.top_level_names:
             return None
         spec = PathFinder.find_spec(fullname, path, target)
         if (
@@ -94,13 +99,17 @@ class ProjectImports(MetaPathFinder):
         return None
 
     def load_config(self, path: Path) -> ModuleType:
+        # The saved run can import classes defined in an importable config file.
+        parts = path.relative_to(self.root).with_suffix("").parts
+        name = ".".join(parts) if all(part.isidentifier() for part in parts) else CONFIG_MODULE_NAME
+        self.top_level_names.add(name.partition(".")[0])
         with self.activate():
-            loader = _ProjectSourceLoader(CONFIG_MODULE_NAME, str(path), self)
-            spec = spec_from_file_location(CONFIG_MODULE_NAME, path, loader=loader)
+            loader = _ProjectSourceLoader(name, str(path), self)
+            spec = spec_from_file_location(name, path, loader=loader)
             if spec is None:
                 raise ImportError(f"Could not load config module from {str(path)!r}.")
             module = module_from_spec(spec)
-            sys.modules[CONFIG_MODULE_NAME] = module
+            sys.modules[name] = module
             loader.exec_module(module)
             return module
 
@@ -189,12 +198,10 @@ class ProjectImports(MetaPathFinder):
 
 
 def _load_config_source(
-    config_path: str,
+    config_path: str, recorded_files: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     path = Path(config_path).resolve()
-    local_source = path.parent / "local_source"
-    import_root = local_source if local_source.is_dir() else path.parent
-    project = ProjectImports(import_root)
+    project = ProjectImports(source_root(path), recorded_files)
     config_module = project.load_config(path)
     return dict(config_module.config), project.loaded_source_hashes
 
@@ -221,15 +228,139 @@ def _build_config(
         ),
     )
 
-    require_data_subpath(config.data_path)
+    if config.episode_provider_factory is None:
+        require_data_subpath(config.data_path)
     return config
 
 
-def load_config(config_path: str | PathLike[str]) -> Any:
+def load_config(
+    config_path: str | PathLike[str], *, recorded_files: dict[str, str] | None = None,
+) -> Any:
     config_source_path = str(Path(config_path).resolve())
-    raw_config, loaded_source_hashes = _load_config_source(config_source_path)
+    raw_config, loaded_source_hashes = _load_config_source(config_source_path, recorded_files)
     return _build_config(
         raw_config,
         config_source_path=config_source_path,
         loaded_source_hashes=loaded_source_hashes,
     )
+
+
+def snapshot_config(config: BaseTrainingConfig) -> BaseTrainingConfig:
+    """Isolate settings from later edits while retaining the algorithm definition."""
+    # Deferred project imports continue to update the loader's provenance record.
+    hashes = config._loaded_source_hashes
+    snapshot = deepcopy(config, {id(config.algorithm): config.algorithm, id(hashes): hashes})
+    # Host batch sizes and chunk counters can exceed the range of a NumPy scalar.
+    snapshot.num_parallel_envs = index(config.num_parallel_envs)
+    for name in (
+        "steps_per_environment_per_update",
+        "episode_batch_size",
+        "num_minibatches",
+        "updates_per_chunk",
+        "checkpoint_interval_chunks",
+        "validation_interval_chunks",
+    ):
+        count = getattr(config, name, None)
+        if count is not None:
+            setattr(snapshot, name, index(count))
+    snapshot.hours = float(config.hours)
+    snapshot.dt = float(config.dt)
+    snapshot.resolve_selection()
+    return snapshot
+
+
+def config_source(config: BaseTrainingConfig, resolved: dict[str, Any]) -> str:
+    """Write the final inputs as a regular, editable Python configuration."""
+    from dataclasses import fields, is_dataclass
+    from textwrap import indent
+
+    import jax
+    import numpy as np
+
+    from .artifacts import ArtifactReference
+
+    imports: set[str] = set()
+
+    def reference(module, name):
+        imports.add(f"import {module}")
+        return f"{module}.{name}"
+
+    def group(start, parts, end):
+        line = ", ".join(parts)
+        if len(line) <= 72 and "\n" not in line:
+            return start + line + end
+        return start + "\n" + indent(",\n".join(parts) + ",", "    ") + "\n" + end
+
+    def expression(setting, record=None):
+        if setting is config.algorithm:
+            # AlgorithmDefinition is a module constant, not a class.
+            namespace = setting.build_learner.__globals__
+            for name, definition in namespace.items():
+                if definition is setting:
+                    return reference(namespace["__name__"], name)
+            record = None
+        if isinstance(setting, type) or callable(setting):
+            if setting.__module__ == CONFIG_MODULE_NAME or "<" in setting.__qualname__:
+                raise TypeError("Define custom classes and functions in an importable project module.")
+            return reference(setting.__module__, setting.__qualname__)
+        if is_dataclass(setting):
+            arguments = [
+                f"{field.name}=" + expression(getattr(setting, field.name), (record or {}).get(field.name))
+                for field in fields(setting) if field.init
+            ]
+            return group(expression(type(setting)) + "(", arguments, ")")
+        if isinstance(setting, dict):
+            return group("{", [
+                f"{expression(key)}: " + expression(entry, (record or {}).get(key))
+                for key, entry in setting.items()
+            ], "}")
+        if isinstance(record, ArtifactReference):
+            # The run already stores large arrays and fleets in lossless files.
+            path = record["__sageflex_artifact__"]["path"]
+            imports.add("from pathlib import Path")
+            file = f"Path(__file__).parent / {path!r}"
+            if isinstance(setting, (tuple, list)):
+                imports.update(("import gzip", "import json"))
+                rows = f"[json.loads(line) for line in gzip.open({file}, 'rt', encoding='utf-8')]"
+                return f"tuple({rows})" if isinstance(setting, tuple) else rows
+        if isinstance(setting, (np.ndarray, jax.Array)):
+            if isinstance(record, ArtifactReference):
+                imports.add("import numpy")
+                array = f"numpy.load({file}, allow_pickle=False)"
+            else:
+                array = f"{reference('numpy', 'array')}({setting.tolist()!r}, dtype={str(setting.dtype)!r})"
+                if not setting.size:
+                    array += f".reshape({setting.shape!r})"
+            if isinstance(setting, np.ndarray):
+                return array
+            if setting.weak_type:
+                # Python scalars create weak arrays. A list or NumPy input
+                # alone would change JAX type promotion after reload.
+                zero = setting.dtype.type(0).item()
+                return f"{reference('jax.lax', 'full')}({setting.shape!r}, {zero!r}).at[...].set({array})"
+            return f"{reference('jax.numpy', 'asarray')}({array})"
+        if isinstance(setting, (tuple, list)):
+            elements = [
+                expression(entry, record[i] if record is not None else None)
+                for i, entry in enumerate(setting)
+            ]
+            if isinstance(setting, list):
+                return group("[", elements, "]")
+            if len(elements) == 1:
+                return f"({elements[0]},)"
+            return group("(", elements, ")")
+        if isinstance(setting, np.generic):
+            return f"{reference('numpy', type(setting).__name__)}({setting.item()!r})"
+        if isinstance(setting, np.dtype):
+            return f"{reference('numpy', 'dtype')}({setting.str!r})"
+        if isinstance(setting, Path):
+            return f"{reference('pathlib', 'Path')}({setting.as_posix()!r})"
+        return repr(setting)
+
+    arguments = [
+        f"{field.name}=" + expression(getattr(config, field.name), resolved.get(field.name))
+        for field in fields(config)
+        if field.init and (field.name == "algorithm" or field.metadata.get("artifact", True))
+    ]
+    body = group("dict(", arguments, ")")
+    return "\n".join(sorted(imports)) + "\n\nconfig = " + body + "\n"

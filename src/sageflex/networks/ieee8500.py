@@ -179,7 +179,7 @@ class IEEE8500PowerFlow:
         network_name='ieee8500',
     ):
         require_power_flow_x64()
-        directory = files('sageflex.data').joinpath('networks/ieee8500')
+        directory = files('sageflex.networks').joinpath('cases/ieee8500')
         with np.load(str(directory.joinpath('network.npz'))) as archive:
             self.case = dict(archive)
         admittance = sparse.csr_matrix(sparse.load_npz(str(directory.joinpath('y_normalized.npz'))))
