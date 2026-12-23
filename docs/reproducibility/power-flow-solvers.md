@@ -117,10 +117,14 @@ diagnostics and compare sensitivities independently.
 The [CS2 accuracy command](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/case_study_2#check-complex-voltages-and-gradients)
 compares complex phasors, wrapped angles and magnitudes with independent
 references. The magnitude acceptance threshold is `2e-5` p.u.
-In {download}`100 scenarios per network <../../demonstration_projects/case_study_2/results/anchor/59fb7be/phasors.csv>`, the maximum
-absolute complex voltage differences were 6.80 × 10⁻¹² p.u. against
-pandapower (case14, case118 and GBnetwork) and 5.89 × 10⁻⁹ p.u. against
-OpenDSS (IEEE13, IEEE123 and IEEE8500).
+
+The {download}`GPU voltage checks <../../demonstration_projects/case_study_2/results/anchor/59fb7be/phasors.csv>`
+cover 100 scenarios on each of 27 transmission and 48 distribution
+networks. Both solvers converged on the same 7,418 of 7,500 scenarios.
+We also solved the first scenario separately at batch size 1.
+Across converged pairs, the largest absolute complex voltage differences
+were 8.26 × 10⁻¹² p.u. against pandapower and 2.63 × 10⁻⁸ p.u. against
+OpenDSS.
 
 ## Indirect solvers: prototype limitations
 
