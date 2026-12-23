@@ -137,7 +137,13 @@ def _extract_release(name: str, root: Path, directory: Path | None) -> None:
 
 
 def download_dataset(dataset: str) -> Path:
-    """Install a versioned profile archive in the project without replacing local data."""
+    """Install an optional dataset and return its directory.
+
+    Run this from the target project or one of its subdirectories.
+    The dataset name selects a versioned archive, for example ``"clnr-data"``.
+    SAGEflex checks the archive checksum before extraction and leaves an
+    existing ``data/<dataset>/`` directory unchanged.
+    """
     destination = project_root() / "data" / dataset
     if destination.exists():
         print(f"Keeping existing {destination}")
@@ -161,7 +167,12 @@ def download_dataset(dataset: str) -> Path:
 
 
 def init_project(directory: str | Path, *, demo: str | None = None, demos: bool = False) -> Path:
-    """Create a blank project, one demonstration, or a collection of independent projects."""
+    """Create a project in a new or empty directory and return its absolute path.
+
+    By default the project is blank. Set ``demo`` to a project name such as
+    ``"ev_charging"`` or use ``demos=True`` to create all demonstrations in
+    separate subdirectories. The working directory stays unchanged.
+    """
     root = Path(directory).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     if any(root.iterdir()):

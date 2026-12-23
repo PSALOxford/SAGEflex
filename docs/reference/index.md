@@ -9,6 +9,8 @@ No environment or dataset is required for a network solve.
 
 | Task | Functions |
 | --- | --- |
+| Create a blank project or start from a demo | {py:func}`sageflex.init_project` |
+| Download an optional dataset | {py:func}`sageflex.download_dataset` |
 | Prepare and check profiles | {py:func}`sageflex.init_data`, {py:func}`sageflex.verify_data` |
 | Read a Python config | {py:func}`sageflex.load_config` |
 | Build an environment or a provider | {py:func}`sageflex.build_environment`, {py:func}`sageflex.build_episode_provider` |

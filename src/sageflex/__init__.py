@@ -16,6 +16,7 @@ from sageflex.api import (
     train,
     verify_data,
 )
+from sageflex.project import download_dataset, init_project
 
 
 __all__ = (
@@ -23,8 +24,10 @@ __all__ = (
     "build_environment",
     "build_episode_provider",
     "build_experiment",
+    "download_dataset",
     "evaluate",
     "init_data",
+    "init_project",
     "load_config",
     "plot_dispatch",
     "plot_dispatches",

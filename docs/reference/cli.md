@@ -5,6 +5,8 @@ Run `uv run sageflex COMMAND --help` for the parser's current syntax.
 
 ## Research projects
 
+In Python, use {py:func}`sageflex.init_project`.
+
 ```shell
 sageflex init my-project
 sageflex init --list-demos
@@ -43,7 +45,10 @@ or sweep. Each run saves a `config.py` that imports from this same project.
 New training and sweep records go to `results/runs/`. Use `results/figures/`
 and `results/tables/` for exports and `results/anchor/` for reference results.
 
+(cli-datasets)=
 ## Data
+
+In Python, use {py:func}`sageflex.download_dataset` to install an optional dataset.
 
 ```text
 sageflex download clnr-data

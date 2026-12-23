@@ -1,6 +1,8 @@
 from pathlib import Path
 from zipfile import ZipFile
 
+import pytest
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_ROOT = PROJECT_ROOT / "src" / "sageflex"
@@ -61,16 +63,21 @@ def test_demo_archive_excludes_uncertified_paper_inputs(tmp_path):
     assert "Unexpected paper input" in rejected.stderr
 
 
-def test_download_paper_profiles_from_inside_a_project(tmp_path, monkeypatch):
+@pytest.mark.parametrize("interface", ["python", "cli"])
+def test_download_paper_profiles_from_inside_a_project(tmp_path, monkeypatch, interface):
     from hashlib import sha256
     import json
     import subprocess
     import sys
 
+    import sageflex
     from sageflex import cli
 
     project = tmp_path / "study"
-    cli.main(["init", str(project)])
+    if interface == "python":
+        assert sageflex.init_project(project) == project
+    else:
+        cli.main(["init", str(project)])
     profiles = tmp_path / "policy_gallery"
     profiles.mkdir()
     demand = b"time_idx,demand_id,demand\n0,0,0.25\n"
@@ -83,8 +90,11 @@ def test_download_paper_profiles_from_inside_a_project(tmp_path, monkeypatch):
     )
     monkeypatch.setenv("SAGEFLEX_RESOURCES", str(tmp_path))
     monkeypatch.chdir(project / "scripts")
-    cli.main(["download", "policy_gallery"])
     installed = project / "data/policy_gallery"
+    if interface == "python":
+        assert sageflex.download_dataset("policy_gallery") == installed
+    else:
+        cli.main(["download", "policy_gallery"])
     assert (installed / "demand.csv").read_bytes() == demand
     assert json.loads((installed / "verification.json").read_text()) == record
 

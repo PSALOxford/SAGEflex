@@ -1,9 +1,42 @@
 Python functions
 ================
 
-Start with :func:`sageflex.load_config`. A configuration is enough to
+Use :func:`sageflex.load_config` to read a configuration file. A configuration is enough to
 plot a network. To train a policy, first prepare and verify the profiles.
 Use the run directory returned by :doc:`train` to evaluate or replay it.
+
+Projects and datasets
+---------------------
+
+.. autofunction:: sageflex.init_project
+
+   .. code-block:: python
+
+      import sageflex
+
+      project = sageflex.init_project("my-project")
+      ev_project = sageflex.init_project("my-ev-study", demo="ev_charging")
+
+   See the :doc:`EV charging guide <../tutorials/4_customisation>` for the
+   training and evaluation steps.
+
+.. autofunction:: sageflex.download_dataset
+
+   Use the project directory returned above to select the destination.
+
+   .. code-block:: python
+
+      from contextlib import chdir
+
+      with chdir(project):
+          profiles = sageflex.download_dataset("clnr-data")
+
+   See the :ref:`available datasets <cli-datasets>` and the
+   :doc:`data guide <data>` for a 24-household training example.
+
+An installed wheel uses resources from the matching release. For offline
+use, set ``SAGEFLEX_RESOURCES`` to the directory containing the archives
+and their ``.sha256`` files.
 
 Prepare data
 ------------
