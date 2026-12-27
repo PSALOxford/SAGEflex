@@ -12,7 +12,7 @@ from sageflex.algorithm_tools.sweeps import Grid, SweepSpec, load_sweep_spec
 ROOT = Path(__file__).resolve().parents[3]
 BASE_CONFIG = ROOT / "docs/tutorials/examples/ippo_validation_tutorial.py"
 SWEEP_CONFIG = ROOT / "docs/tutorials/examples/ippo_validation_sweep.py"
-NOTEBOOK = ROOT / "docs" / "how-to" / "ippo-validation-sweep.ipynb"
+NOTEBOOK = ROOT / "docs/tutorials/3_tuning_distnet_mappo.ipynb"
 
 
 def test_full_tutorial_config_uses_real_episodes_and_local_tracking(monkeypatch):
@@ -30,7 +30,6 @@ def test_full_tutorial_config_uses_real_episodes_and_local_tracking(monkeypatch)
     assert config.updates_per_chunk == 10
     assert config.num_parallel_envs == 500
     assert config.validation_fraction == 0.25
-    assert config.test_fraction == 0.25
     assert config.tracking_mode == "disabled"
     assert config.tracking_entity is None
 
@@ -49,7 +48,6 @@ def test_ci_tutorial_config_reduces_only_the_training_workload(monkeypatch):
     assert config.training_updates == 1
     assert config.ppo_epochs == 1
     assert config.validation_fraction == 0.25
-    assert config.test_fraction == 0.25
     assert config.data_path == "hems"
     assert set(config.profile_assignments) == {"assignment", "assignment_seed"}
 
@@ -129,30 +127,15 @@ def test_nested_sweep_configs_are_not_ignored():
     assert "sweeps/" not in ignore_lines
 
 
-def test_sweep_notebook_exercises_selection_final_fit_and_local_tracking():
+def test_tuning_notebook_uses_one_sweep_for_selection_and_test():
     notebook = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
     code = "\n".join(
         "".join(cell["source"])
         for cell in notebook["cells"]
         if cell["cell_type"] == "code"
     )
-    prose = "\n".join(
-        "".join(cell["source"])
-        for cell in notebook["cells"]
-        if cell["cell_type"] == "markdown"
-    )
-
     compile(code, str(NOTEBOOK), "exec")
-    assert "sageflex.sweep(" in code
-    assert "subprocess" not in code
+    assert code.count("sageflex.sweep(") == 1
     assert "candidates.jsonl" in code
-    assert "selection.json" in code
     assert "final_evaluations.json" in code
-    assert "tracking.json" in code
-    assert "SAGEFLEX_TUTORIAL_MODE" in code
-    assert "SAGEFLEX_TUTORIAL_TRACKING" in code
-    assert "SAGEFLEX_TUTORIAL_OUTPUT_ROOT" in code
-    assert "sageflex sync" not in code
-    assert "do not contact external services" in prose
-    assert "explicit operator action" in prose
-    assert "internal-development" not in prose
+    assert "sageflex.evaluate(" not in code

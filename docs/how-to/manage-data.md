@@ -1,44 +1,57 @@
-# Initialise and reuse profile data
+# Prepare training and evaluation data
 
-Every experiment must use an initialized and verified package below project
-`data/`. Training does not create or select a default package automatically.
-
-## Create the package
-
-Use the [HEMS project example](configure-experiment.md) in `conf/ippo.py`.
-In Python, pass your experiment configuration to both calls. If you choose
-custom profiles, fill the CSV templates before you run the last line.
+Use pandas to split the [bundled profiles](../reference/data.md) by day.
+Keep the same time range for every household, tariff and weather series.
+Here the first 300 days go into `data/train`. We reserve the remaining
+65 days for two separate evaluations.
 
 ```python
+from pathlib import Path
+
+import pandas as pd
 import sageflex
+from sageflex.examples import datasets
 
-config = sageflex.load_config("conf/ippo.py")
-profiles = sageflex.init_data(config=config)
-report = sageflex.verify_data(profiles, config=config)
+splits = {"train": (0, 300), "test_a": (300, 330), "test_b": (330, 365)}
+for path in datasets.realistic_default().glob("*.csv"):
+    frame = pd.read_csv(path)
+    day = frame.time_idx // 96
+    for name, (start, stop) in splits.items():
+        folder = Path("data") / name
+        folder.mkdir(parents=True, exist_ok=True)
+        frame.loc[(day >= start) & (day < stop)].to_csv(folder / path.name, index=False)
+
+for name in splits:
+    sageflex.verify_data(
+        Path("data") / name, interval_seconds=900, independent_segment_seconds=86400
+    )
 ```
 
-From the terminal, use the same configuration:
+Each row covers 15 minutes. The bundled days are independent, so an
+episode must stay within one day. For continuous measurements, omit
+`independent_segment_seconds`. See [CSV format](dataset-authoring.md)
+for custom signals and [Tutorial 1](../tutorials/1_dataset.ipynb) for network demand.
+
+You can also verify the folders from the terminal.
 
 ```shell
-uv run sageflex init-data --config conf/ippo.py
+sageflex verify-data data/train data/test_a data/test_b --interval-seconds 900 --independent-segment-seconds 86400
 ```
 
-When asked whether to provide custom data, answer `no` to use compatible
-bundled profiles. Answer `yes` to select custom groups and source counts.
-Specify the time resolution in either case.
-The command creates templates and a `data-plan.json`. You must supply the
-measurements for any groups that you selected as custom data.
+Set `config.data_path = "train"` and `config.dt = 0.25`. The last
+`config.validation_fraction` of complete training episodes is reserved
+for validation. For a final fit on the whole training folder, use
+`selection_strategy="final"` and `validation_fraction=0`.
 
-## Verify the package from the terminal
-
-```shell
-uv run sageflex verify-data data/hems --config conf/ippo.py
+```python
+training = sageflex.train(config)
+for name in ("test_a", "test_b"):
+    report = sageflex.evaluate(training.run_directory, data_path=name)
+    print(name, report.aggregate)
 ```
 
-Verification checks the manifest, CSV schema, values, timeline, plan, and
-requirements from the config. It then writes a certificate tied to the file contents.
-Training and sweeps reject missing or stale certificates before JAX
-compilation.
+Evaluation always takes an explicit `data_path`. You can also pass
+`"train"` to evaluate all episodes in the training folder.
 
 ## Reuse it safely
 

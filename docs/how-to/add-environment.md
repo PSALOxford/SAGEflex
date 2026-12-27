@@ -35,35 +35,19 @@ float32 `(num_agents,)`. Declare each agent's observation width in
 format these arrays as agent dictionaries. See the
 {ref}`numerical training interface <numerical-training-interface>`.
 
-## Select it in the config
+## EV charging example
 
-```python
-from envs.research_hems import ResearchHEMS
+In {doc}`../tutorials/4_customisation`, two charging sites share an import
+limit. The project extends `DistNetEnv` in
+{download}`envs/charging_env.py <../../demonstration_projects/ev_charging/envs/charging_env.py>`.
+`ChargingEnv.build_network` adds the shared limit to the network constraints.
+`ChargingEnv.constraints` measures excess import at each step.
 
-config = dict(
-    environment=ResearchHEMS,
-    # the remaining ordinary experiment fields
-)
+```{literalinclude} ../../demonstration_projects/ev_charging/envs/charging_env.py
+:language: python
+:pyobject: ChargingEnv.build_network
 ```
 
-The class must be defined at module scope so the run bundle can record its
-module-qualified identity and reconstruct its source.
-
-## Complete example and invocation
-
-Create a project with `sageflex init my-project`. Save
-{download}`research_hems.py <../tutorials/examples/research_hems.py>` in
-`my-project/envs/` and
-{download}`research_hems_experiment.py <../tutorials/examples/research_hems_experiment.py>`
-in `my-project/conf/`. This experiment selects `StartupLockoutHEMS`, a
-subclass of `ResearchHEMS`.
-
-```shell
-cd my-project
-uv run sageflex init-data --config conf/research_hems_experiment.py
-uv run sageflex verify-data data/tutorial_custom_env --config conf/research_hems_experiment.py
-uv run sageflex train conf/research_hems_experiment.py
-```
-
-Detailed method contracts are in
-{doc}`../custom-environment` and {doc}`../reference/environment-contract`.
+The project sets `environment=ChargingEnv` in `conf/mappo.py`. The MADDPG
+configuration imports the same settings. See {doc}`../reference/environment-contract`
+for the input and output shapes.

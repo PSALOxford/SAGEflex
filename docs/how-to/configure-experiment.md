@@ -20,7 +20,7 @@ config.num_parallel_envs = 128
 config.agent_configs[0]["devices"][0]["capacity"] = 2000.0
 
 training = sageflex.train(config)
-evaluation = sageflex.evaluate(training.run_directory)
+evaluation = sageflex.evaluate(training.run_directory, data_path="three_sites/test")
 ```
 
 The first device at site A now has a capacity of 2,000 kWh. Its power rating
@@ -123,8 +123,8 @@ uv run python -c \
   "import sageflex; print(sageflex.load_config('conf/ippo.py'))"
 ```
 
-If a layout or profile requirement changed, rerun `init-data` into a new data
-subdirectory or verify that the existing package supports the new config.
+If the profile requirements change, update the CSV files and manifest, then
+run `sageflex verify-data` with the new configuration.
 
 ## Parameter sharing
 

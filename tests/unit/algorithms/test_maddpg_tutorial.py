@@ -41,7 +41,7 @@ def tutorial_learner(request, tmp_path):
     (tmp_path / "algorithms/__init__.py").touch()
     (tmp_path / "conf").mkdir()
     shutil.copy(root / "demonstration_projects/ev_charging/algorithms/maddpg.py", tmp_path / "algorithms")
-    path = shutil.copy(root / "docs/tutorials/examples/hems_maddpg.py", tmp_path / "conf")
+    path = shutil.copy(root / "tests/configs/hems/maddpg.py", tmp_path / "conf")
     config = replace(
         load_config(path), agent_configs=agents, num_parallel_envs=2,
         hours=4, dt=1, steps_per_environment_per_update=4, total_updates=2,

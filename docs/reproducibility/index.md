@@ -7,9 +7,7 @@ on all 24 transmission and 48 distribution networks with fully converged
 results. Geometric mean speedups are **1.55×** and **1.26×**, respectively,
 on an NVIDIA RTX PRO 5000 Blackwell.
 
-[Compare the solvers](power-flow-solvers.md) ·
-[Power flow and gradient timings on three GPUs](sparse-solver-timings.md) ·
-[Check network coverage](network-coverage.md)
+[Compare the solvers](power-flow-solvers.md)
 
 ## Training throughput
 
@@ -59,12 +57,7 @@ lists the inputs and commands for each case study. Use each project’s
 :maxdepth: 1
 
 power-flow-solvers
-sparse-solver-timings
-network-coverage
 policy-gallery
 methodology
 hardware-variation
-joint-constraints
-coupled-gradmap
-multiple-feeders
 ```

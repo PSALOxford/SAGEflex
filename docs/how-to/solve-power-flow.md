@@ -190,8 +190,7 @@ SAGEflex does not vendor those binaries or change their licenses.
 
 Set `SPARSAX_NUM_THREADS` before starting Python to control sparsax's CPU batch
 worker count. Run artifacts capture this setting. More threads are not always
-faster: measure the complete workload at your batch size. CPU measurements
-and memory boundaries are in {doc}`../reproducibility/network-coverage`.
+faster. Measure the complete workload at your batch size.
 
 ## Inspect or reuse a solution
 

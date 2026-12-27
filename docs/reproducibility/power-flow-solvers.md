@@ -120,5 +120,4 @@ If all rows in a training chunk are rejected, the learner has no usable
 environment gradient for that chunk. Training continues with a warning.
 Check the saved metrics before interpreting the learning curves.
 
-See the [solver options](../reference/networks.md) or download the
-{download}`GradMAP example with cuDSS <gradmap_cudss.py>` for a coupled network.
+See the [solver options](../reference/networks.md).
