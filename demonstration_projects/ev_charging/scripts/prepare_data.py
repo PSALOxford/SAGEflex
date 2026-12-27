@@ -9,6 +9,6 @@ import sageflex
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1]
     config = sageflex.load_config(root / "conf/maddpg.py")
+    config.data_path = root / config.data_path
     source = runpy.run_path(str(root / "data/charging_inputs/dataset.py"))
-    profiles = source["prepare_profiles"](config, print_fn=lambda _: None)
-    sageflex.verify_data(profiles, config=config, print_fn=lambda _: None)
+    source["prepare_profiles"](config, print_fn=lambda _: None)

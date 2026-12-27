@@ -404,7 +404,7 @@ def repeated_profile_plan(config, base_plan, feeders):
 class IndependentFeederProfiles(BaseEpisodeProvider):
     """Reuse compact source rows while fitting each independently scaled target."""
 
-    def __init__(self, config, base_provider):
+    def __init__(self, config, base_provider, normalization_stats=None):
         super().__init__(allowed_splits=tuple(base_provider.allowed_splits))
         self.base_provider = base_provider
         self.split = base_provider.split
@@ -445,7 +445,7 @@ class IndependentFeederProfiles(BaseEpisodeProvider):
         self.tariff_max_abs_by_agent = np.tile(
             np.asarray(base_provider.tariff_max_abs_by_agent), self.feeders
         )
-        self.training_statistics = {
+        self.training_statistics = normalization_stats if normalization_stats is not None else {
             name: np.tile(np.asarray(entries), self.feeders)
             for name, entries in base_provider.get_normalization_stats("train").items()
             if name not in ("net_demand_min", "net_demand_max")
@@ -468,9 +468,8 @@ class IndependentFeederProfiles(BaseEpisodeProvider):
             passive_bound = np.maximum(
                 passive_bound, np.maximum(np.abs(minimum), np.abs(maximum))
             )
-        self.training_statistics.update(
-            net_demand_min=train_min, net_demand_max=train_max
-        )
+        if normalization_stats is None:
+            self.training_statistics.update(net_demand_min=train_min, net_demand_max=train_max)
         self.passive_net_max_abs_by_agent = passive_bound
         effective = profile_plan_manifest(self.profile_plan)
         self.cache_key = (
@@ -589,7 +588,7 @@ def independent_provider(config, **options):
         episode_provider_factory=None,
     )
     reader = build_episode_provider(base, **options)
-    return IndependentFeederProfiles(config, reader)
+    return IndependentFeederProfiles(config, reader, options.get("normalization_stats"))
 
 
 def experiment(
@@ -601,7 +600,7 @@ def experiment(
     episode_batch_size=16,
     training_device_ids=(0, 1),
     solver="spineax_cudss",
-    data_path="cs4_ieee8500_single_device_20261116",
+    data_path="cs4_ieee8500_single_device_20261116/train",
     runs_directory="results/runs",
     seed=42,
     dual_updates=10,
@@ -717,7 +716,6 @@ def experiment(
         },
         validation_fraction=0.0,
         validation_seeds=(),
-        test_fraction=31 / 396,
         selection_strategy="final",
         updates_per_chunk=1,
         checkpoint_interval_chunks=10,
@@ -728,5 +726,3 @@ def experiment(
         runs_directory=str(runs_directory),
         run_name=f"cs4_independent_f{feeders}_n{len(fleet)}_fleet{fleet_seed}",
     )
-
-

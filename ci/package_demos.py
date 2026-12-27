@@ -25,7 +25,8 @@ def package_demo(name: str, destination: Path, *, include_inputs: bool) -> None:
             inputs = checkout / f"sageflex-inputs-{version('sageflex')}.zip"
             copy_paper_inputs(inputs, name, project)
             folder = project / "data" / dataset
-            allowed = set(verified_profile_files(folder))
+            packages = (folder,) if name == "case_study_1" else (folder / "train", folder / "test")
+            allowed = {path for package in packages for path in verified_profile_files(package)}
             for path in folder.rglob("*"):
                 if path.is_file() and path not in allowed:
                     raise ValueError(f"Unexpected paper input in {name}: {path.relative_to(folder)}")

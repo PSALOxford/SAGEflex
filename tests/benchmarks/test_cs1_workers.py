@@ -44,7 +44,7 @@ def test_gradmap_collects_transmission_adjoint_status(tmp_path):
         training_episode_order_seed=1241, evaluation_seed=12345,
         hours=24., dt=.25, num_parallel_envs=1, steps_per_environment_per_update=96,
         training_updates=1, agent_configs=fleet, hidden_dims=(32,32), activation='tanh',
-        tracking_mode='disabled', selection_strategy='final', test_fraction=.1,
+        tracking_mode='disabled', selection_strategy='final',
         validation_fraction=0., validation_seeds=(), evaluation_batch_size=1,
         profile_assignments={'assignment': {'agents':'shared', 'devices':{
             'demand':'sample_with_replacement','solar':'shared'}}, 'assignment_seed':42},

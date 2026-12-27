@@ -68,7 +68,7 @@ def evaluate_run(run, output, days=(8, 17, 25)):
     output.mkdir(parents=True, exist_ok=True)
     bundle = RunBundle.open(run)
     scores, failures, arrays = {}, {}, {}
-    with open_evaluation_runtime(bundle) as runtime:
+    with open_evaluation_runtime(bundle, data_path="cs4_ieee8500_single_device_20261116/test") as runtime:
         config, env = runtime.config, runtime.environment
         solver = config.environment_options["environment_parameters"].distribution_linear_solver
         policy, policy_path, policy_sha = load_selected_policy(bundle, runtime)

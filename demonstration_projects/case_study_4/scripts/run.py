@@ -94,10 +94,6 @@ if __name__ == "__main__":
 
             evaluate_run(args.run, args.output / "evaluation")
         else:
-            from sageflex.algorithm_tools.artifacts import RunBundle
-            from sageflex.evaluation.runs import open_evaluation_runtime
             from scripts.learning_curves import measure_paired_training
 
-            bundle = RunBundle.open(args.run)
-            with open_evaluation_runtime(bundle) as runtime:
-                measure_paired_training(runtime, bundle, args.output / "baseline")
+            measure_paired_training(args.run, args.output / "baseline")

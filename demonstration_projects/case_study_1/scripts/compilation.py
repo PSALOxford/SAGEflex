@@ -795,9 +795,8 @@ def training_config(job):
         anneal_learning_rate=False,
         tracking_mode="disabled",
         selection_strategy="final",
-        validation_fraction=0.0,
+        validation_fraction=0.25,
         validation_seeds=(),
-        test_fraction=0.25,
         profile_assignments={
             "assignment": {
                 "agents": "shared",
@@ -1276,10 +1275,7 @@ def prepare_coupled_profiles(dataset):
     manifest["groups"]["transmission_demand"] = dict(
         distribution, file="transmission_demand.csv"
     )
-    plan = json.loads((dataset / "data-plan.json").read_text())
-    plan["groups"]["transmission_demand"] = plan["groups"]["distribution_demand"]
-    for name, document in (("manifest", manifest), ("data-plan", plan)):
-        (dataset / f"{name}.json").write_text(json.dumps(document, indent=2) + "\n")
+    (dataset / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     verify_data_package(dataset, print_fn=lambda message: None)
 
 

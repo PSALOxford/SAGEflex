@@ -1,5 +1,6 @@
 """Paired training cost and constraint curves from the recorded episode batches."""
 
+from contextlib import closing
 from functools import partial
 import jax
 import jax.numpy as jnp
@@ -101,10 +102,29 @@ def naive_batch(profiles, reset_keys, step_keys, *, env, parallel_envs):
 
 
 def measure_paired_training(
-    runtime, bundle, output, *, parallel_envs=1, update_indices=None
+    run, output, *, parallel_envs=1, update_indices=None
 ):
-    """Read recorded IDs and keys, never infer training order from a seed."""
-    provider = runtime.episode_provider
+    """Replay training episodes with their recorded IDs and keys on a single worker."""
+    from sageflex import build_environment, build_episode_provider
+    from sageflex.algorithm_tools.artifacts import RunBundle, _portable_dataset_document, fingerprint_json
+    from sageflex.algorithm_tools.configuration import load_config
+    from sageflex.algorithm_tools.provenance import dataset_provenance
+
+    bundle = RunBundle.open(run)
+    config = load_config(bundle.path / "config.py", recorded_files=bundle.project_files)
+    dataset = json.loads((bundle.path / "dataset.json").read_text())["dataset"]
+    with closing(build_episode_provider(
+        config, purpose="training", data_path=dataset["local_path"],
+        saved_split_episode_ids=dataset["split_episode_ids"],
+    )) as provider:
+        actual = dataset_provenance(provider).to_document()
+        if fingerprint_json(_portable_dataset_document(actual)) != bundle.identity.dataset_fingerprint:
+            raise ValueError("Paired replay requires the recorded training dataset.")
+        env = build_environment(config, data_split="train", episode_provider=provider)
+        _measure_batches(env, provider, bundle, output, parallel_envs, update_indices)
+
+
+def _measure_batches(env, provider, bundle, output, parallel_envs, update_indices):
     positions = {
         source: index
         for index, source in enumerate(provider.get_split_episode_ids("train"))
@@ -121,7 +141,7 @@ def measure_paired_training(
     output.mkdir(parents=True, exist_ok=True)
 
     replay = jax.jit(
-        partial(naive_batch, env=runtime.environment, parallel_envs=parallel_envs)
+        partial(naive_batch, env=env, parallel_envs=parallel_envs)
     )
 
     paths = sorted((bundle.path / "episode_batches").glob("*.json"))

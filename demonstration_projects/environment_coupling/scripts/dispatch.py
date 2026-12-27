@@ -102,7 +102,7 @@ def evaluate(run_directory, output, split="test"):
     output.mkdir(parents=True, exist_ok=True)
     if split == "test":
         evaluation = sageflex.evaluate(
-            run_directory, evaluation_seeds=(1001,), nominal_reset=True
+            run_directory, data_path="coupling_illustration/test", evaluation_seeds=(1001,), nominal_reset=True
         )
         (output / "evaluation.json").write_text(
             json.dumps(asdict(evaluation), indent=2) + "\n"

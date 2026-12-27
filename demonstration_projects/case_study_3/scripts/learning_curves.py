@@ -144,7 +144,8 @@ def main():
     parser.add_argument("--learning-rate", type=float, required=True)
     parser.add_argument("--solver", default=None)
     parser.add_argument("--capacity-scale", type=float, default=1.0)
-    parser.add_argument("--data-path", default="policy_gallery")
+    parser.add_argument("--data-path", default="policy_gallery/train")
+    parser.add_argument("--test-data-path", default="policy_gallery/test")
     parser.add_argument(
         "--training-only",
         action="store_true",
@@ -199,7 +200,7 @@ def main():
     if not args.training_only:
         # Evaluation reconstructs the environment and reloads the saved policy.
         sageflex.evaluate(
-            training.run_directory,
+            training.run_directory, data_path=args.test_data_path,
             evaluation_seeds=(config.evaluation_seed,),
             mode="independent",
             max_episodes=None,
