@@ -104,7 +104,7 @@ sageflex download clnr-data
 sageflex download distnet
 sageflex download policy_gallery
 sageflex download cs4_ieee8500_single_device_20261116
-sageflex verify-data PATH [PATH ...] [--config CONFIG] [--interval-seconds N] [--independent-segment-seconds N]
+sageflex verify-data [ROOT] [--config CONFIG] [--dt HOURS] [--independent-segment-hours HOURS]
 ```
 
 Run `sageflex download DATASET` from within the project that will use it.
@@ -118,17 +118,17 @@ The command verifies the download and installs the profiles in
 | `policy_gallery` | CS3 training and evaluation |
 | `cs4_ieee8500_single_device_20261116` | CS4 training and evaluation with the resampled population |
 
-For CSVs without a manifest, specify the interval between rows in seconds.
-For independent blocks such as separate days, specify the block duration too.
+`verify-data` checks `train/` and all sibling evaluation folders under
+`ROOT` (default `data/`). Only `train/` is required. For 15-minute samples
+in independent daily blocks, run
 
 ```shell
-sageflex verify-data data/train data/test --interval-seconds 900 --independent-segment-seconds 86400
+sageflex verify-data data --dt 0.25 --independent-segment-hours 24
 ```
 
-The command writes `manifest.json` for standard CSV names and a
-`verification.json` certificate in each directory. For subsequent checks,
-the manifest supplies the interval and the file mapping. Add `--config`
-for custom components. See [Prepare datasets](../how-to/manage-data.md).
+Pass `--config conf/maddpg.py` to use the configuration's `dt` and custom
+schemas. Existing manifests record the time step. Each folder gets its own
+`verification.json`. See [Prepare datasets](../how-to/manage-data.md).
 
 ## Train and resume
 

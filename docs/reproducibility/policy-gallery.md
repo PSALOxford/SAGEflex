@@ -143,7 +143,8 @@ for name, start, stop in (("train", 0, 292), ("test", 292, 365)):
             network = rows.rename(columns={"device_id": "network_profile_id"})
             for level in ("distribution", "transmission"):
                 network.to_csv(folder / f"{level}_demand.csv", index=False)
-    sageflex.verify_data(folder, interval_seconds=900, independent_segment_seconds=86400)
+
+sageflex.verify_data("data/gallery", dt=0.25, independent_segment_hours=24)
 ```
 
 ```bash

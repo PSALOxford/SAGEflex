@@ -138,6 +138,18 @@ training = sageflex.train(config)
 sageflex.evaluate(training.run_directory, data_path="three_sites/test")
 ```
 
+### Verify your own data
+
+Put training and validation profiles in `data/train/`. Put each evaluation
+dataset in a sibling folder such as `data/winter/`. Verify all folders
+with one command. The time step `dt` is in hours.
+
+```shell
+sageflex verify-data data --dt 0.25
+```
+
+[Prepare the CSV files](docs/how-to/manage-data.md) · [Data format](docs/reference/data.md)
+
 ### Start a research project
 
 One command creates a blank project in `my-project/`.

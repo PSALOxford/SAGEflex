@@ -1,14 +1,18 @@
 # Data and manifest format
 
-Prepare one CSV folder per dataset. For standard [CSV names](../how-to/dataset-authoring.md),
-`sageflex verify-data data/train --interval-seconds 900` infers the file
-mapping for 15-minute data. You can also supply your own manifest.
+Place training and validation profiles in `data/train/`. Use sibling
+folders such as `data/winter/` and `data/summer/` for evaluation.
+`sageflex verify-data data --dt 0.25` checks them all. The training folder
+is required. Each non-hidden directory alongside `train/` is an evaluation
+dataset. For a separate dataset collection, pass its own root, for example
+`sageflex verify-data data/charging --config conf/maddpg.py`.
 
-`verify-data --config` reads component schemas from the config. Its certificate
-records that the package passed the content and schema checks. It does not
-guarantee compatibility with every experiment. Training also checks `dt`,
-horizon boundaries, and assignment capacity. For example, a valid 15-minute package is not compatible
-with `dt=0.5`, and one tariff trajectory cannot serve two `unique` agents.
+`dt` is the time step in hours, as in a training configuration. Use
+`--config` to read it from the configuration and include custom schemas.
+If `train/manifest.json` already records the interval, you can omit `dt`.
+All folders must have the same interval. Their lengths and numbers of
+sources may differ. Training also checks episode boundaries and assignment
+capacity.
 
 The closest project containing the config owns its `data/` directory.
 Both `data_path="train"` and `data_path="data/train"` refer to
@@ -39,21 +43,25 @@ The second part of Tutorial 1 shows how to
 ## Package layout
 
 ```text
-data/<package>/
-├── manifest.json
-├── verification.json
-├── agent.csv
-└── <one CSV for each selected device or network group>
+data/
+├── train/
+│   ├── manifest.json
+│   ├── verification.json
+│   ├── agent.csv
+│   └── demand.csv
+├── winter/
+└── summer/
 ```
 
+Each folder has its own manifest and certificate. For standard [CSV names](../how-to/dataset-authoring.md), verification infers the mapping.
 Use forward slashes for nested profile paths in the manifest, such as
 `profiles/demand.csv`. The certificate uses the same path on every platform.
 Keep CSV paths inside the dataset and omit parent components (`..`).
 For a symbolic link within the dataset, the certificate records the name
 in the manifest and hashes the target contents. Verify again after
 changing a link.
-If an older Windows certificate contains backslashes, run `sageflex verify-data`
-again before sharing the dataset. Let the command generate the certificate.
+The Python and CLI interfaces take hours. The manifest stores the same
+durations in seconds, so `dt=0.25` is recorded as `interval_seconds: 900`.
 
 ## Manifest schema 0.3.0
 
@@ -241,7 +249,7 @@ Compact source arrays are `float32 (P_group, T_total)`. Provider batches are
 rows without copying a universally padded physical state.
 
 Choose the training and evaluation packages separately. Each directory has
-its own manifest, profiles and verification record. Names are up to you.
+its own manifest, profiles and verification record. Choose any name for each evaluation folder.
 
 ```python
 config.data_path = "train"

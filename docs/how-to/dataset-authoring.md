@@ -1,6 +1,6 @@
 # Prepare your own CSV files
 
-Use one directory per dataset. Each CSV represents one profile group.
+Put training data in `train/` and each evaluation dataset in a sibling directory. Each CSV represents one profile group.
 The default names follow the component's `ProfileSchema`.
 
 | Component | Example file | Source ID column | Example signal |
@@ -47,12 +47,12 @@ aliases, units, missing values, or bounds.
 For 15-minute data, run the following command once the folders are ready.
 
 ```shell
-sageflex verify-data data/train data/test --interval-seconds 900
+sageflex verify-data data --dt 0.25
 ```
 
 The first check writes `manifest.json` with the file names, signals and
 time resolution. For independent daily profiles, add
-`--independent-segment-seconds 86400`. When a manifest already exists it
+`--independent-segment-hours 24`. When a manifest already exists it
 defines the mapping. Update it if you add groups or change the time axis.
 
 Pass `--config conf/maddpg.py` for custom schemas. The EV project verifies
@@ -62,8 +62,7 @@ hourly profiles directly in Python.
 import sageflex
 
 config = sageflex.load_config("conf/maddpg.py")
-for folder in ("data/charging/train", "data/charging/test"):
-    sageflex.verify_data(folder, config=config, interval_seconds=3600)
+reports = sageflex.verify_data("data/charging", config=config)
 ```
 
 Each successful check writes `verification.json`. Verify again after
@@ -74,7 +73,7 @@ changing a CSV or a component's signal definition.
 The data package does not decide agent count. The experiment does:
 
 ```python
-data_path = "oxford-homes"  # project data/oxford-homes
+data_path = "train"  # project data/train
 profile_assignments = {
     "assignment": {
         "agents": "sample_with_replacement",

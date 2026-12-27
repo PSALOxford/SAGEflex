@@ -16,9 +16,9 @@ uv sync --locked
 ```
 
 The project's `data/charging_inputs/dataset.py` writes nine days of hourly
-profiles to `data/charging/train` and three to `data/charging/test`. It calls
-`sageflex.verify_data` with the charging configuration so the check includes
-the custom charger signals.
+profiles to `data/charging/train` and three to `data/charging/test`. One call to
+`sageflex.verify_data("data/charging", config=config)` checks both folders
+using the hourly time step and charger signals in the configuration.
 Keep the local `.sageflex/` dependency with the project until the first PyPI
 release. To change the inputs, edit `data/charging_inputs/ev_scenarios.csv`.
 Each row records the visit times, arrival charge and minimum departure charge.

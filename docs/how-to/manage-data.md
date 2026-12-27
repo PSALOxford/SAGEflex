@@ -21,21 +21,19 @@ for path in datasets.realistic_default().glob("*.csv"):
         folder.mkdir(parents=True, exist_ok=True)
         frame.loc[(day >= start) & (day < stop)].to_csv(folder / path.name, index=False)
 
-for name in splits:
-    sageflex.verify_data(
-        Path("data") / name, interval_seconds=900, independent_segment_seconds=86400
-    )
+reports = sageflex.verify_data("data", dt=0.25, independent_segment_hours=24)
 ```
 
 Each row covers 15 minutes. The bundled days are independent, so an
 episode must stay within one day. For continuous measurements, omit
-`independent_segment_seconds`. See [CSV format](dataset-authoring.md)
+`independent_segment_hours`. See [CSV format](dataset-authoring.md)
 for custom signals and [Tutorial 1](../tutorials/1_dataset.ipynb) for network demand.
 
-You can also verify the folders from the terminal.
+The command checks `train/` first, then each sibling evaluation folder.
+Only `train/` is required. Pass the parent directory once.
 
 ```shell
-sageflex verify-data data/train data/test_a data/test_b --interval-seconds 900 --independent-segment-seconds 86400
+sageflex verify-data data --dt 0.25 --independent-segment-hours 24
 ```
 
 Set `config.data_path = "train"` and `config.dt = 0.25`. The last
