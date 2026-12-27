@@ -29,6 +29,8 @@ from sageflex.networks import DistributionNetwork
 from sageflex.networks.ieee8500 import feeder_node_maps
 from sageflex.networks.profiles import build_network_profile_requirements
 
+PAPER_PROFILES = "cs4_ieee8500_single_device_20261116"
+
 CLOCK = ProfileRequirement(
     schema=ProfileSchema(
         "profile_clock",
@@ -600,7 +602,7 @@ def experiment(
     episode_batch_size=16,
     training_device_ids=(0, 1),
     solver="spineax_cudss",
-    data_path="cs4_ieee8500_single_device_20261116/train",
+    data_path=f"{PAPER_PROFILES}/train",
     runs_directory="results/runs",
     seed=42,
     dual_updates=10,

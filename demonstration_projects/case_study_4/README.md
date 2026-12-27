@@ -1,6 +1,14 @@
 # Million-agent coordination
 
-New training uses the verified `data/cs4_ieee8500_single_device_20261116/` profiles.
+The paper uses 365 training days and 31 test days at `dt = 0.25` hours.
+The training job reads only `train/`. The naive baseline replays its recorded
+training batches. Both policies use `test/` for the held-out comparison.
+
+```text
+data/cs4_ieee8500_single_device_20261116/
+├── train/
+└── test/
+```
 
 Run from this directory. Each project owns its configuration, lockfile,
 inputs, scripts and plotting code. When copying it, include `.sageflex/`
@@ -20,7 +28,7 @@ and tables to `results/tables/`.
 To plot your own run, set `USE_ANCHOR = False` and select the run under
 `results/runs/`.
 
-## CS4 local and remote
+## Run on Isambard
 
 The training and evaluation jobs use the same `scripts/run.py` and `conf/config.py` locally and remotely. The paper
 configuration uses 120 distribution networks, 1,020,000 agents, 400 updates, 16 concurrent
@@ -36,29 +44,52 @@ For the Isambard run, prepare a separate Linux ARM environment in the project
 root. Use the verified CS4 dataset and the locked CUDA 12 packages. The
 training node used NVIDIA driver 580.196.07 and the JAX 0.11.1 CUDA 12 plugin.
 
-Use `data/cs4_ieee8500_single_device_20261116/` from the verified profile archive.
-Install the JAX CUDA 12 environment on the cluster before submission.
+Start in a fresh CS4 project with its `.sageflex/` directory. If the two
+folders above are already present, skip the download. For offline use,
+set `SAGEFLEX_RESOURCES` to the directory containing the profile ZIP and
+its `.sha256` file before downloading.
 
 ```bash
 uv sync --locked --extra cuda12
+uv run --no-sync sageflex download cs4_ieee8500_single_device_20261116
 ```
+
+To prepare the split archive from the original profiles, follow the
+[paper guide](https://github.com/PSALOxford/SAGEflex/blob/main/demonstration_projects/PAPER.md#prepare-offline-archives).
 
 The training script uses the CUDA asynchronous allocator with preallocation
 off. With JAX 0.11.1, `JAX_USE_SIMPLIFIED_JAXPR_CONSTANTS=true` passes large
 constants as arguments to the compiled update. This allows the full batch of
 16 environments to fit on four GH200 GPUs.
-The second job replays the recorded batches on four separate GPUs. The first
-worker also evaluates the final policy and naive controls on each test day.
+The second job replays the recorded batches on four GPUs. Its first worker
+also evaluates both policies on each test day. Plotting requires Times New
+Roman on the compute nodes. Check the font before submitting.
 
 ```bash
+uv run --no-sync python -c "import visualisation.paper_style"
 export SBATCH_ACCOUNT=your_slurm_account
 cs4=scripts
 job=$(sbatch --parsable "$cs4/run_isambard_gh200x4.sh")
+job=${job%%;*}
 sbatch --dependency="afterok:$job" "$cs4/evaluate_isambard_gh200x4.sh" "$job"
 ```
 
-Use the two job scripts above to reproduce the paper. For a smaller local
-experiment, pass its configuration to `scripts/run.py` and choose a stage with
+Use `results/runs/isambard-gh200x4/job-<training-job-id>/` for `RECORDS` in
+the plotting notebook. For `--run` or `--resume`, use the `run_directory`
+in that folder's `run.json`. It points to the saved policy and checkpoints.
+The evaluation job defaults to `cs4_ieee8500_single_device_20261116/test`.
+To use another 31-day dataset, append `--test-data-path <folder>` after
+`"$job"`. The path is relative to the project's `data/` directory.
+Keep `source_global_step__index` in `profile_clock.csv` on its original
+timeline (35,040–38,015 for the paper test days). Restarting at zero
+repeats the training period's solar perturbations.
+
+Replaying the same job replaces its evaluation files. To keep an earlier
+evaluation, use `--stage evaluate` with a new `--output` directory.
+
+## Run locally
+
+For a smaller local experiment, pass its configuration to `scripts/run.py` and choose a stage with
 `--stage train`, `--stage baseline`, `--stage evaluate` or `--stage plot`.
 Pass the run directory to the last three stages with `--run`.
 

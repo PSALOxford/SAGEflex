@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 
-def replay(output, run):
+def replay(output, run, test_data_path):
     from scripts.learning_curves import measure_paired_training
 
     rank = int(os.environ["SLURM_PROCID"])
@@ -27,6 +27,7 @@ def replay(output, run):
                 "scripts.replay",
                 str(output),
                 "evaluate",
+                "--test-data-path", test_data_path,
             ],
         )
 
@@ -53,16 +54,20 @@ def merge(output, run):
 
 
 if __name__ == "__main__":
+    from conf.config import PAPER_PROFILES
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("stage", choices=("shard", "evaluate", "merge"))
+    parser.add_argument("--test-data-path", default=f"{PAPER_PROFILES}/test")
     args = parser.parse_args()
     run = Path(json.loads((args.output / "run.json").read_text())["run_directory"])
     if args.stage == "shard":
-        replay(args.output, run)
+        replay(args.output, run, args.test_data_path)
     elif args.stage == "evaluate":
         from scripts.held_out_metrics import evaluate_run
 
-        evaluate_run(run, args.output / "evaluation", days=tuple(range(31)))
+        evaluate_run(run, args.output / "evaluation", data_path=args.test_data_path,
+                     days=tuple(range(31)))
     else:
         merge(args.output, run)
