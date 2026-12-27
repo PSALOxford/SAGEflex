@@ -85,8 +85,7 @@ pandapower's bus ordering or OpenDSS conductors mapped to energised phases.
 Both sides use the same slack reference. Angles wrap to the principal
 interval in radians. Complex voltages are compared in pu before the
 public float32 magnitude conversion. A separate field gives the error
-after conversion. The `2e-5` pu acceptance tolerance in the paper applies
-to magnitudes only.
+after conversion. The `2e-5` pu acceptance tolerance applies to magnitudes only.
 
 The first scenario runs both alone and in the full batch. The scalar
 derivative scales all active P and Q loads together. Compare it with a

@@ -260,21 +260,8 @@ stays within its configured bounds. The cached derivative is an explicit
 approximation; a new environment gradient is computed on the next learner
 update.
 
-The paper uses primal-dual learning. SAGEflex also exposes fixed-penalty
-`gradma` and `gradmap` variants. The maintained IEEE-13 configs adapt the paper's
-experimental structure to the current SAGEflex data, artifact, and evaluation
-contracts. They do not by themselves reproduce the paper's dataset or
-published numbers.
-
-For the original implementation's continuous Gaussian/action-noise mode with
-quadratic output proximity, the GradMAP learning core is equivalent: one
-action-gradient evaluation, cached mean/noise gradients, repeated proximal
-updates and adaptive proximity weight. Subtracting the cached outputs in the
-surrogate changes its value by a constant, not its parameter gradient.
-Use `PRDL_GRADMAP` for the original primal-dual formulation; plain `GRADMAP`
-uses fixed penalties. Data, PRNG ordering, invalid-gradient filtering and loss
-logging differ. Optional branches in the original scripts are not all exposed
-here, and default configs are not an exact paper reproduction.
+The [GradMAP paper](#gradmap-paper) uses primal-dual learning.
+Use `PRDL_GRADMAP` for this formulation. `GRADMAP` uses fixed penalties.
 
 ### Episode batches and gradient accumulation
 

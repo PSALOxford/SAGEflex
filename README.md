@@ -23,67 +23,70 @@
   <a href="demonstration_projects/PAPER.md">Paper experiments</a>
 </p>
 
-SAGEflex combines multi-agent learning with **differentiable sparse AC power
-flow in native JAX**. Train multi-agent controllers for grid-edge flexible devices,
-or [use GPU-based power flow solver only](#quickstart).
+SAGEflex is an accelerator-agnostic platform built on open-source JAX for
+coordinating flexible grid-edge devices. It combines multi-agent learning
+with differentiable AC power flow.
 
 ## Key features
 
-### Grid control at three scales
+### Three scales of grid-edge coordination
 
-Three batteries see the same electricity price. Should they charge at the same time?
+SAGEflex provides a common interface for local sites, individual distribution
+networks and coupled transmission and distribution networks.
 
 <p align="center">
-  <img src="docs/_static/paper/grid-scales.svg" width="540" alt="From bottom to top: devices share a site connection, sites share a feeder, and feeders share a transmission grid. Red circles mark voltage limits and red lines mark flow limits.">
+  <img src="docs/_static/paper/grid-scales.svg" width="540" alt="Devices share a site connection. Sites share a distribution network. Distribution networks share a transmission network.">
 </p>
 
-| Environment | What behaviour changes are caused by the shared network constraints? |
+| Environment | What couples the agents? |
 | --- | --- |
-| `HEMS` | Increasing charging by the same amount can keep solar exports below a shared connection limit. |
-| `DistNetEnv` | Charging near the end of a radial distribution network can affect voltage more than charging upstream. |
-| `TransDistNetEnv` | Charging on one distribution network and discharging on another can relieve the same congested transmission line. |
+| `HEMS` | Import and export limits at a shared point of common coupling (PCC). |
+| `DistNetEnv` | Node voltage limits in a distribution network. |
+| `TransDistNetEnv` | Distribution network constraints and shared transmission line flow and voltage limits. |
 
-[Compare the three batteries with and without grid penalties](docs/concepts/representative-environments.md#battery-dispatch).
+[Compare battery dispatch with and without the grid penalty](docs/concepts/representative-environments.md#battery-dispatch).
 
-### End-to-end JIT compilation
+### End-to-end GPU JIT
 
-JAX [compiles the rollout and learner update](docs/concepts/jax-execution.md).
-No data transfer to the host is needed at each simulation step, and JAX can automatically identify possible kernel fusion for more efficient execution.
+Jointly compiling simulation and learning increases GPU throughput by up to
+**14×**. With 3,000 agents, SAGEflex achieves **625.9–817.5×** the throughput
+of EPyMARL with 100 persistent CPU workers.
+[Training throughput](docs/reproducibility/index.md#training-throughput)
 
-### JAX-native differentiable sparse AC power flow
+### JAX-native sparse AC power flow
 
-The default sparse direct solver computes power flows and implicit
-gradients for balanced transmission grids and unbalanced three-phase feeders.
+On one NVIDIA RTX PRO 5000 Blackwell GPU at batch size 1, SAGEflex is
+**116×** faster than Numba-accelerated pandapower on a 70,000-bus transmission
+network and **142×** faster than OpenDSS on an 853,503-node distribution network.
+At batch size 100, geometric mean speedups over NVIDIA cuDSS are **1.55×**
+and **1.26×** for transmission and distribution, respectively.
 
-The solver has no CUDA or cuDSS dependency. It supports multiple backends including CPUs, NVIDIA and AMD
-GPUs, and TPUs through [JAX backends](docs/installation.md#choose-a-backend).
-[Double precision](docs/concepts/sparse-power-flow.md#hardware-and-precision) is required.
+### Sparse implicit differentiation
 
-At batch size 100, **native JAX was faster than cuDSS on all 72 matched
-networks** on an RTX PRO 5000 Blackwell. The [geometric mean speedups](docs/reproducibility/power-flow-solvers.md)
-were **1.55× for transmission** and **1.26× for distribution**. On the
-largest networks, the same solver was 13.57× faster than pandapower and
-9.76× faster than OpenDSS, each using 100 persistent CPU workers.
+At batch size 100, backpropagation adds **15.6%** and **48.9%** to the
+forward solve times on the 70,000-bus and 853,503-node networks, respectively.
+[Power flow and gradient measurements](docs/reproducibility/power-flow-solvers.md)
 
 ## Training a million agents on a million-node network
 
-GradMAP trained **1,020,000 agents** without parameter sharing on a
-**1,024,206-node network**. Four NVIDIA GH200 GPUs completed **400 updates**
-(614,400 environment steps across 16 parallel environments) in **1.82 hours**.
+Using four GH200 GPUs, SAGEflex trained **1,020,000 agents** without parameter
+sharing on a **1,024,206-node network** in **1.82 hours** (400 updates,
+614,400 environment steps).
 
 <p align="center">
-  <img src="docs/_static/gallery/million_agents_topology.png" width="610" alt="120 IEEE8500 feeders connected to one high-voltage bus, with one feeder enlarged below.">
+  <img src="docs/_static/gallery/million_agents_topology.png" width="610" alt="120 IEEE8500 distribution networks with one network enlarged in the inset.">
 </p>
 
-*All 120 IEEE8500 distribution networks share one high-voltage bus that connects to the slack bus through a line with impedance, which creates electrical coupling acros all these 120 networks.*
+*The 120 IEEE8500 distribution networks share a high voltage bus connected
+to the slack bus through a common source impedance, which electrically
+couples all 120 networks.*
 
-Across 31 held-out days, GradMAP reduced mean daily cost by **12.57%** and
-the sum of normalised constraint violations by **88.34%** relative to a
-naive controller. 
+Across 31 test days, mean daily cost fell by **12.57%** and aggregate
+normalised constraint violation fell by **88.34%** relative to the naive baseline.
 
 [Experiment setup](demonstration_projects/case_study_4/README.md#cs4-local-and-remote) ·
 [Training curves](docs/_static/gallery/million_agents_training.png) ·
-[Measurements and figure sources](docs/_static/gallery/million_agents.json)
+[Measurements](docs/_static/gallery/million_agents.json)
 
 ## Quickstart
 
@@ -152,9 +155,9 @@ input data and hardware.
 
 ## Policy visualisation
 
-The following GIF shows how a trained controller dispatch ten battery sites on the IEEE 13-bus distribution network.
-Node colours show the worst phase voltage. Line width shows loading relative
-to the current rating. 
+GradMAP dispatches batteries at ten sites on the IEEE 13-bus distribution
+network. Node colours show the worst phase voltage. Line width shows
+loading relative to the current rating.
 
 ![IEEE13 battery dispatch, node voltage range, peak line loading, tariff and mean battery SOC](docs/_static/gallery/ieee13.gif)
 
