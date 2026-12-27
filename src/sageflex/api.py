@@ -84,31 +84,63 @@ class ExperimentRuntime:
 
 
 def verify_data(
-    dataset_path: str | Path,
+    dataset_path: str | Path = "data",
     *,
     config: Any | None = None,
-    interval_seconds: int | None = None,
-    independent_segment_seconds: int | None = None,
+    dt: float | None = None,
+    independent_segment_hours: float | None = None,
     write_certificate: bool = True,
     print_fn: Callable[[str], None] = print,
-) -> dict[str, Any]:
-    """Check a profile package and return its verification report.
+) -> dict[str, dict[str, Any]]:
+    """Verify ``train/`` and each sibling evaluation folder under ``dataset_path``.
 
-    For CSVs without a manifest, supply ``interval_seconds`` per row. Set
-    ``independent_segment_seconds`` for independent blocks such as separate days.
-    Verification writes the inferred mapping to ``manifest.json`` on success.
-    Pass the loaded ``config`` for custom profile schemas. The verifier checks
-    the CSV columns, time indices, bounds and source counts. On success it
-    writes ``verification.json`` in ``dataset_path`` unless ``write_certificate``
-    is false. Verify the package again after changing a file.
+    Each non-hidden sibling directory is an evaluation dataset.
+    Supply ``dt`` in hours, e.g. 0.25 for 15 minutes. A training configuration
+    supplies ``dt`` and custom schemas. An existing training manifest also
+    records the interval. Set ``independent_segment_hours=24`` for independent
+    days.
+
+    Return reports keyed by folder name. Each folder gets its own manifest
+    and verification certificate unless ``write_certificate`` is false.
     """
+    from sageflex.data.profile_manifest import require_matching_profile_interval
+    from sageflex.data.terminal import DataTerminalUI
     from sageflex.data.verification import verify_data_package
 
-    return verify_data_package(
-        dataset_path, config=config, interval_seconds=interval_seconds,
-        independent_segment_seconds=independent_segment_seconds,
-        write_certificate=write_certificate, print_fn=print_fn,
+    root = Path(dataset_path).expanduser().resolve()
+    train = root / "train"
+    if not train.is_dir():
+        raise FileNotFoundError(f"Missing required training folder: {train}")
+    if dt is None and config is not None:
+        dt = config.dt
+    interval = None
+    if dt is not None:
+        interval = round(float(dt) * 3600)
+        require_matching_profile_interval(interval, dt)
+        if config is not None and dt != config.dt:
+            require_matching_profile_interval(interval, config.dt)
+    segment = (
+        None if independent_segment_hours is None
+        else round(float(independent_segment_hours) * 3600)
     )
+    terminal_ui = DataTerminalUI.for_current_terminal() if print_fn is print else None
+    reports = {}
+    evaluation_folders = sorted(
+        path for path in root.iterdir()
+        if path != train and path.is_dir() and not path.name.startswith(".")
+    )
+    for number, folder in enumerate((train, *evaluation_folders), start=1):
+        if terminal_ui is not None:
+            terminal_ui.show_header("Verify profile data")
+            terminal_ui.section(number, folder.name)
+        report = verify_data_package(
+            folder, config=config, interval_seconds=interval,
+            independent_segment_seconds=segment, write_certificate=write_certificate,
+            print_fn=print_fn, terminal_ui=terminal_ui,
+        )
+        reports[folder.name] = report
+        interval = report["time_axis"]["interval_seconds"]
+    return reports
 
 
 def load_config(config_path: str | PathLike[str]) -> Any:

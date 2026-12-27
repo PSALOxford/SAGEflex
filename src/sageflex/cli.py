@@ -51,24 +51,19 @@ def build_parser() -> argparse.ArgumentParser:
     download_parser.add_argument("dataset", choices=["clnr-data", *PAPER_DATASETS.values()])
 
     verify_data_parser = commands.add_parser(
-        "verify-data",
-        help="Validate a profile-data package and write its certificate.",
+        "verify-data", help="Verify train/ and all sibling evaluation datasets.",
     )
     verify_data_parser.add_argument(
-        "paths", nargs="+",
-        help="Directories containing profile CSVs.",
+        "path", nargs="?", default="data", help="Directory containing train/ (default: data).",
     )
     verify_data_parser.add_argument(
-        "--config",
-        default=None,
-        help="Config defining custom agent, device, or network profile schemas.",
-    )
-
-    verify_data_parser.add_argument(
-        "--interval-seconds", type=int, help="Seconds per row for CSVs without a manifest.",
+        "--config", help="Training configuration defining dt and custom profile schemas.",
     )
     verify_data_parser.add_argument(
-        "--independent-segment-seconds", type=int, help="Duration of independent source blocks.",
+        "--dt", type=float, help="Time step in hours, e.g. 0.25 for 15 minutes.",
+    )
+    verify_data_parser.add_argument(
+        "--independent-segment-hours", type=float, help="Duration of independent source blocks in hours.",
     )
 
     train_parser = commands.add_parser(
@@ -209,27 +204,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         return
 
     if args.command == "verify-data":
-        from sageflex.data.terminal import DataTerminalUI
-
-        terminal_ui = DataTerminalUI.for_current_terminal()
-        if terminal_ui is not None:
-            terminal_ui.show_header("Verify Profile Data")
-        from sageflex.data.verification import verify_data_package
-        from sageflex.algorithm_tools.configuration import load_config
+        from sageflex.api import load_config, verify_data
 
         try:
             config = None if args.config is None else load_config(args.config)
-            for path in args.paths:
-                verify_data_package(
-                    path, config=config, interval_seconds=args.interval_seconds,
-                    independent_segment_seconds=args.independent_segment_seconds,
-                    terminal_ui=terminal_ui,
-                )
+            verify_data(
+                args.path, config=config, dt=args.dt,
+                independent_segment_hours=args.independent_segment_hours,
+            )
         except (FileNotFoundError, TypeError, ValueError) as exc:
-            if terminal_ui is None:
-                print(f"✗ VERIFICATION FAILED: {exc}", file=sys.stderr)
-            else:
-                terminal_ui.verification_failed(str(exc))
+            print(f"VERIFICATION FAILED: {exc}", file=sys.stderr)
             raise SystemExit(2) from None
         return
 

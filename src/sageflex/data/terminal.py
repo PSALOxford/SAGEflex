@@ -51,6 +51,7 @@ class DataTerminalUI:
                 padding=(0, 2),
             )
         )
+
     def section(self, number: int, title: str, description: str = "") -> None:
         self.console.print()
         self.console.print(
@@ -65,23 +66,6 @@ class DataTerminalUI:
 
     def print(self, message: str) -> None:
         self.console.print(message, markup=False)
-
-    def verification_failed(self, message: str) -> None:
-        self.console.print(
-            Panel(
-                Group(
-                    Text(
-                        "✗  VERIFICATION FAILED",
-                        style="bold red",
-                        justify="center",
-                    ),
-                    Text(""),
-                    Text(message),
-                ),
-                border_style="red",
-                padding=(1, 2),
-            )
-        )
 
     def verification_summary(
         self,

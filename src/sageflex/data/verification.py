@@ -160,17 +160,7 @@ def verify_data_package(
     terminal_ui: DataTerminalUI | None = None,
 ) -> dict[str, Any]:
     """Validate all package groups and optionally write a passed certificate."""
-    if terminal_ui is None and print_fn is print:
-        from sageflex.data.terminal import DataTerminalUI
-
-        terminal_ui = DataTerminalUI.for_current_terminal()
     if terminal_ui is not None:
-        terminal_ui.show_header("Verify Profile Data")
-        terminal_ui.section(
-            1,
-            "Inspect package",
-            "Checking schemas, timelines, numerical bounds, and source capacity.",
-        )
         print_fn = terminal_ui.print
     dataset_root = Path(dataset_path).expanduser().resolve()
     manifest_path = dataset_root / MANIFEST_FILENAME
@@ -184,7 +174,7 @@ def verify_data_package(
         manifest_bytes = manifest_path.read_bytes()
     else:
         if interval_seconds is None:
-            raise ValueError("Specify interval_seconds (--interval-seconds) for CSVs without manifest.json.")
+            raise ValueError("Specify dt in hours (--dt) or supply a config for CSVs without manifest.json.")
         unknown_csvs = {path.name for path in dataset_root.glob("*.csv")} - {
             group.filename for group in data_groups.values()
         }
@@ -216,12 +206,15 @@ def verify_data_package(
         manifest_bytes = (json.dumps(document, indent=2) + "\n").encode()
     manifest = load_profile_manifest(dataset_root, content=manifest_bytes)
     if interval_seconds is not None and interval_seconds != manifest["interval_seconds"]:
-        raise ValueError("interval_seconds differs from manifest.json.")
+        raise ValueError(
+            f"{dataset_root}: dt={interval_seconds / 3600:g} h differs from "
+            f"manifest dt={manifest['interval_seconds'] / 3600:g} h."
+        )
     if (
         independent_segment_seconds is not None
         and independent_segment_seconds != manifest["independent_segment_seconds"]
     ):
-        raise ValueError("independent_segment_seconds differs from manifest.json.")
+        raise ValueError(f"{dataset_root}: independent_segment_hours differs from manifest.json.")
     unknown = sorted(set(manifest["groups"]) - set(data_groups))
     if unknown:
         raise ValueError(
@@ -298,7 +291,7 @@ def verify_data_package(
     if terminal_ui is not None and write_certificate:
         terminal_ui.verification_summary(dataset_root, certificate)
     else:
-        print_fn(f"✓ VERIFICATION PASSED: {dataset_root}")
+        print_fn(f"VERIFICATION PASSED: {dataset_root}")
         print_fn(
             f"Timeline: {shared_timeline.size} steps at "
             f"{manifest['interval_seconds'] / 60:g} minutes"
@@ -345,7 +338,7 @@ def require_verified_data(
         "<config.py>" if config_path is None else str(Path(config_path).resolve())
     )
     verify_command = _shell_command([
-        "sageflex", "verify-data", str(dataset_root), "--config", config_option,
+        "sageflex", "verify-data", str(dataset_root.parent), "--config", config_option,
     ])
     certificate_path = dataset_root / CERTIFICATE_FILENAME
     if not certificate_path.is_file():

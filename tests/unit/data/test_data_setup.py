@@ -38,21 +38,39 @@ class NonpositiveTariffHEMS(HEMS):
 def test_verify_csv_without_a_manifest(tmp_path):
     import pandas as pd
 
-    folder = tmp_path / "winter"
-    folder.mkdir()
-    pd.DataFrame({
-        "time_idx": range(48), "device_id": "house",
-        "demand__unitless": [0.3] * 48,
-    }).to_csv(folder / "demand.csv", index=False)
-    report = verify_data(folder, interval_seconds=1800, write_certificate=False)
-    assert report["time_axis"]["num_steps"] == 48
-    assert not (folder / "manifest.json").exists()
-    assert not (folder / CERTIFICATE_FILENAME).exists()
-    saved = verify_data(folder, interval_seconds=1800)
-    assert saved["content_sha256"] == report["content_sha256"]
-    assert verify_data(folder)["content_sha256"] == saved["content_sha256"]
-    with pytest.raises(ValueError, match="interval_seconds"):
-        verify_data(folder, interval_seconds=900)
+    for name, length in (("winter", 48), ("summer", 24), ("train", 96)):
+        folder = tmp_path / name
+        folder.mkdir()
+        pd.DataFrame({
+            "time_idx": range(length), "device_id": "house",
+            "demand__unitless": [0.3] * length,
+        }).to_csv(folder / "demand.csv", index=False)
+    reports = verify_data(tmp_path, dt=0.5, write_certificate=False)
+    assert {name: r["time_axis"]["num_steps"] for name, r in reports.items()} == {
+        "train": 96, "winter": 48, "summer": 24,
+    }
+    assert not list(tmp_path.glob("*/manifest.json"))
+    assert not list(tmp_path.glob("*/verification.json"))
+    saved = verify_data(tmp_path, dt=0.5)
+    checked = verify_data(tmp_path)
+    for name, report in reports.items():
+        assert saved[name]["content_sha256"] == report["content_sha256"]
+        assert checked[name]["content_sha256"] == report["content_sha256"]
+        assert (tmp_path / name / CERTIFICATE_FILENAME).is_file()
+    with pytest.raises(ValueError, match="dt"):
+        verify_data(tmp_path, dt=0.25)
+    manifest = tmp_path / "winter/manifest.json"
+    document = json.loads(manifest.read_text())
+    document["time_axis"]["interval_seconds"] = 900
+    manifest.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="winter.*dt"):
+        verify_data(tmp_path)
+
+
+def test_verification_requires_train_before_certifying_evaluation_folders(tmp_path):
+    (tmp_path / "test").mkdir()
+    with pytest.raises(FileNotFoundError, match="train"):
+        verify_data(tmp_path, dt=1.0)
 
 
 def test_reverified_network_profiles_follow_their_manifest_names(tmp_path, monkeypatch):
@@ -230,7 +248,7 @@ def test_verify_rejects_manifest_schema_mismatch(
 
 
 def test_verify_preserves_literal_ids_without_accepting_missing_signals(tmp_path):
-    destination = tmp_path / "profiles"
+    destination = tmp_path / "train"
     destination.mkdir()
     csv_path = destination / "agent.csv"
     header = "time_idx,agent_id,import_price__GBP_per_kWh,export_price__GBP_per_kWh\n"
@@ -239,7 +257,7 @@ def test_verify_preserves_literal_ids_without_accepting_missing_signals(tmp_path
         for source_id in ("NA", "NULL", "001") for step in range(4)
     )
     csv_path.write_text(source)
-    certificate = verify_data(destination, interval_seconds=900)
+    certificate = verify_data(tmp_path, dt=0.25)["train"]
     assert certificate["groups"]["agent"]["source_count"] == 3
 
     csv_path.write_text(source.replace(",0.1,", ",NaN,", 1))
