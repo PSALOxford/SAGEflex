@@ -328,7 +328,7 @@ def test_accumulated_episode_batch_trains_evaluates_and_resumes(
         "    updates_per_chunk=1, checkpoint_interval_chunks=1, tracking_mode='disabled',\n"
         "    record_episode_batches=True,\n"
         "    profile_assignments={'assignment': {'agents': 'shared', 'devices': {}, 'network': {}}, 'assignment_seed': 0},\n"
-        "    selection_strategy='final', validation_fraction=0., test_fraction=0.25,\n"
+        "    selection_strategy='final', validation_fraction=0.,\n"
         f"    runs_directory={str(tmp_path / 'runs')!r},\n"
         "    agent_configs=[dict(agent_name='battery', devices=[dict(type='battery', device_name='battery')])])\n"
         + ("config['proximal_updates'] = 2\n" if algorithm_name == "GRADMAP" else ""),
@@ -382,7 +382,7 @@ def test_accumulated_episode_batch_trains_evaluates_and_resumes(
     assert all(len(record.episode_ids) == 2 for record in records)
     metadata = json.loads((checkpoint_run / "metadata.json").read_text())
     assert metadata["shapes"]["episode_batch"]["agent"]["import_price"]["shape"][0] == 2
-    evaluation = sageflex.evaluate(checkpoint_run, evaluation_seeds=(1001,), max_episodes=1)
+    evaluation = sageflex.evaluate(checkpoint_run, data_path=tmp_path / "data/profiles", evaluation_seeds=(1001,), max_episodes=1)
     assert evaluation.aggregate.episode_count == 1
 
 
@@ -606,6 +606,9 @@ def test_constraint_validation_selection_is_feasibility_first() -> None:
     assert selected is not None
     assert selected.feasible is True
     assert selected.step == 10
+    assert selected.episode_return_mean is None
+    assert selected.normalized_constraint_violation_mean == pytest.approx(0.00065)
+    assert selected.normalized_constraint_violation_worst_seed == 0.0008
 
 
 def test_publish_validation_records_each_seed_and_reports_selection(
@@ -613,6 +616,7 @@ def test_publish_validation_records_each_seed_and_reports_selection(
 ) -> None:
     bundle = _RecordingBundle(tmp_path / "run")
     config = SimpleNamespace(
+        selection_strategy="validation",
         selection_criterion="reward",
         feasibility_tolerance=None,
     )
@@ -770,10 +774,16 @@ def test_training_output_supports_redirected_windows_console(
         final_policy_error=False,
     )
 
-    run_training(config)
+    trained = run_training(config)
 
     output = capsys.readouterr().out
     assert "Full data assignments:" in output
+    assert trained.selected_step == trained.completed_updates == 1
+    assert trained.aggregate is None
+    assert trained.validation_score is None
+    assert trained.constraint_violation is None
+    assert "Selected policy: update 1 (final)" in output
+    assert "Validation |" not in output
     # Redirected Windows stdout can use cp1252 instead of pytest's Unicode capture.
     output.encode("cp1252")
 

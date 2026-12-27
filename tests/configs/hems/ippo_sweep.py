@@ -39,7 +39,6 @@ config = dict(
     updates_per_chunk=10,
     validation_interval_chunks=5,
     validation_fraction=2 / 8,
-    test_fraction=2 / 8,
     constraint_penalties={
         # The soft penalty is large enough for validation to distinguish
         # economically cheap policies that repeatedly request infeasible SOC.

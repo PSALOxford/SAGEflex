@@ -21,12 +21,15 @@ from sageflex.evaluation.policy import (
     EvaluationResult,
     aggregate_metrics,
     evaluate_policy,
+    format_policy_metrics,
 )
 from sageflex.evaluation.rollouts import iter_policy_rollouts
 from sageflex.algorithm_tools.artifacts import (
     MetricRecord,
     RunBundle,
-    build_run_identity,
+    _identity_config_document,
+    _portable_dataset_document,
+    array_document,
     environment_metadata_document,
     evaluation_report_fingerprint,
     execution_source_fingerprint,
@@ -41,6 +44,7 @@ from sageflex.algorithm_tools.artifacts import (
 )
 from sageflex.algorithm_tools.provenance import (
     capture_runtime_provenance,
+    dataset_provenance,
     project_source_hashes,
     resolved_config_document,
     to_json_value,
@@ -57,24 +61,37 @@ if TYPE_CHECKING:
 @contextmanager
 def open_evaluation_runtime(
     bundle: RunBundle, *, data_path: str | PathLike[str] | None = None,
-    strict_source: bool = False,
+    strict_source: bool = False, expected_dataset: str | None = None,
 ) -> Iterator[ExperimentRuntime]:
-    """Open a saved run for custom policy evaluation or paired replay.
-
-    Load the captured configuration and the recorded dataset split, build
-    the evaluation environment, and check the run identity. ``data_path``
-    may relocate the same dataset; it does not bypass compatibility checks.
-    The context closes the profile provider on exit. It does not load a
-    policy, select days, reset physical state, or write evaluation results.
-    This is a host-side context, not a JAX-transformed function.
-    """
-    dataset = json.loads((bundle.path / "dataset.json").read_text(encoding="utf-8"))["dataset"]
+    """Use the training transforms on new profiles or replay the last evaluation."""
+    if data_path is None:
+        report = read_latest_evaluation(bundle.path)
+        data_path = report["dataset"]["local_path"]
+        expected_dataset = report["protocol"]["dataset_fingerprint"]
+    metadata = json.loads((bundle.path / "metadata.json").read_text(encoding="utf-8"))
+    normalization = metadata["normalization"]
+    statistics = {}
+    for name, vector in normalization["parameters"].items():
+        if isinstance(vector, dict):
+            path = resolve_run_artifact(bundle.path, vector["__sageflex_artifact__"]["path"])
+            statistics[name] = np.load(path, allow_pickle=False, mmap_mode="r")
+        else:
+            statistics[name] = np.asarray(vector, dtype=np.float32)
     config = load_config(bundle.path / "config.py", recorded_files=bundle.project_files)
     with build_experiment(
         config, purpose="evaluation",
-        data_path=data_path or dataset["local_path"],
-        saved_split_episode_ids=dataset["split_episode_ids"],
+        data_path=data_path,
+        normalization_stats=statistics,
     ) as runtime:
+        if expected_dataset is not None:
+            dataset = dataset_provenance(runtime.episode_provider).to_document()
+            if fingerprint_json(_portable_dataset_document(dataset)) != expected_dataset:
+                raise ValueError("Replay dataset does not match the recorded evaluation.")
+        actual = runtime.episode_provider.get_normalization_stats("train")
+        if fingerprint_json({key: array_document(v) for key, v in actual.items()}) != fingerprint_json(
+            normalization["parameters"]
+        ):
+            raise ValueError("Evaluation must use the saved training normalization.")
         runtime.evaluation_source = verify_run_compatibility(bundle, runtime, strict_source=strict_source)
         yield runtime
 
@@ -88,7 +105,7 @@ def run_evaluation(
     nominal_reset: bool = False,
     max_episodes: int | None = None,
     strict_source: bool = False,
-    data_path: str | PathLike[str] | None = None,
+    data_path: str | PathLike[str],
 ) -> EvaluationResult:
     """Load, verify, and evaluate only the policy stored in ``run_directory``."""
     bundle = RunBundle.open(run_directory)
@@ -97,7 +114,7 @@ def run_evaluation(
         if max_episodes <= 0:
             raise ValueError("max_episodes must be positive.")
 
-    with open_evaluation_runtime(bundle, data_path=data_path, strict_source=strict_source) as runtime:
+    with open_evaluation_runtime(bundle, data_path=Path(data_path), strict_source=strict_source) as runtime:
         config = runtime.config
         seeds = (config.evaluation_seed,) if evaluation_seeds is None else tuple(evaluation_seeds)
 
@@ -127,6 +144,7 @@ def run_evaluation(
                 if nominal_reset else None
             ),
         )
+        dataset = dataset_provenance(runtime.episode_provider).to_document()
         evaluation_runtime = capture_runtime_provenance()
         evaluation_runtime["source"] = runtime.evaluation_source
         if config._loaded_source_hashes:
@@ -144,6 +162,8 @@ def run_evaluation(
         selected_policy_sha256=selected_policy_sha256,
     )
     report = to_json_value(evaluation, path="evaluation")
+    report["dataset"] = dataset
+    protocol["dataset_fingerprint"] = fingerprint_json(_portable_dataset_document(dataset))
     protocol["nominal_reset"] = nominal_reset
     report["schema_version"] = "1.1.0"
     report["protocol"] = protocol
@@ -246,10 +266,14 @@ def run_evaluation(
     finally:
         tracker.finish()
     print(
-        f"Evaluation | mode={evaluation.mode} | seeds={len(evaluation.per_seed)} | "
-        f"episodes={evaluation.aggregate.episode_count} | "
-        f"economic_cost_mean={evaluation.aggregate.economic_cost_mean:.4f}"
+        f"Evaluation completed: {evaluation.aggregate.episode_count} episodes in "
+        f"{evaluation.wall_time_seconds:.2f}s"
     )
+    print(
+        f"Test | seeds={len(evaluation.per_seed)} | mode={evaluation.mode} | "
+        f"deterministic={evaluation.deterministic}"
+    )
+    print(format_policy_metrics(evaluation.aggregate))
     print(f"Report: {bundle.path / report_relative_path}")
     return evaluation
 
@@ -357,11 +381,7 @@ def verify_run_compatibility(
     from sageflex.algorithm_tools.provenance import (
         capture_source_provenance,
         collect_runtime_callables,
-        dataset_provenance,
         environment_document,
-        normalization_provenance,
-        resolved_config_document,
-        shape_document,
     )
 
     repository = Path(__file__).resolve().parents[3]
@@ -371,38 +391,20 @@ def verify_run_compatibility(
         config_path=runtime.config_path,
         loaded_source_hashes=runtime.config._loaded_source_hashes,
     )
-    current = build_run_identity(
-        runtime.algorithm_definition.name,
-        environment_document(
-            runtime.environment_metadata,
-            runtime.environment,
+    # The learner batch layout and training dataset belong to resume, not evaluation.
+    current = {
+        "algorithm": runtime.algorithm_definition.name,
+        "environment_fingerprint": fingerprint_json(
+            environment_document(runtime.environment_metadata, runtime.environment)
         ),
-        shape_document(
-            runtime.environment_metadata,
-            runtime.environment,
-            runtime.episode_provider,
-            getattr(runtime.config, "episode_batch_size", None)
-            or runtime.config.num_parallel_envs,
+        "config_fingerprint": fingerprint_json(
+            _identity_config_document(resolved_config_document(runtime.config))
         ),
-        normalization_provenance(runtime.episode_provider),
-        resolved_config_document(runtime.config),
-        dataset_provenance(runtime.episode_provider),
-        source,
-    )
-    fields = (
-        "algorithm",
-        "environment_fingerprint",
-        "shape_fingerprint",
-        "dataset_fingerprint",
-        "normalization_fingerprint",
-        "config_fingerprint",
-    )
+    }
     mismatches = [
-        field
-        for field in fields
-        if getattr(current, field) != getattr(bundle.identity, field)
+        field for field, actual in current.items() if actual != getattr(bundle.identity, field)
     ]
-    if current.source_fingerprint != bundle.identity.source_fingerprint:
+    if execution_source_fingerprint(source.to_document()) != bundle.identity.source_fingerprint:
         recorded = json.loads((bundle.path / "source.json").read_text(encoding="utf-8"))["source"]
         if strict_source or execution_source_fingerprint(
             recorded, strict=False
@@ -461,7 +463,7 @@ def read_latest_evaluation(run_path: Path) -> dict[str, Any]:
     if not latest_path.is_file():
         raise FileNotFoundError(
             f"No test evaluation is available at {latest_path}. Run "
-            f"'sageflex evaluate {run_path}' before plotting saved-run results."
+            f"'sageflex evaluate {run_path} --data-path DATASET' before plotting saved-run results."
         )
     latest = json.loads(latest_path.read_text(encoding="utf-8"))
     evaluation_id = latest.get("evaluation_id")
@@ -540,7 +542,7 @@ def plot_dispatches(
     if report["protocol"].get("mode") != "independent":
         raise ValueError(
             "plot-dispatch currently requires an independent evaluation; run "
-            "'sageflex evaluate RUN --mode independent' first."
+            "'sageflex evaluate RUN --data-path DATASET --mode independent' first."
         )
     selected_seed = (
         report["per_seed"][0]["seed"] if evaluation_seed is None else evaluation_seed
@@ -567,7 +569,10 @@ def plot_dispatches(
         raise ValueError("Dispatch replay requires episodes evaluated with the requested seed.")
     deterministic = protocol["deterministic"]
 
-    with open_evaluation_runtime(bundle, data_path=data_path) as runtime:
+    with open_evaluation_runtime(
+        bundle, data_path=data_path or report["dataset"]["local_path"],
+        expected_dataset=protocol["dataset_fingerprint"],
+    ) as runtime:
         policy, _, policy_digest = load_selected_policy(bundle, runtime)
         if (
             report["run_identity"] != bundle.identity.to_document()

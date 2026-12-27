@@ -72,8 +72,8 @@ def test_provider_does_not_reinterpret_data_or_restore_another_split():
         with pytest.raises(ValueError, match="dataset split"):
             training.restore_batches(replace(snapshot, order=(len(snapshot.order),)))
         with pytest.raises(ValueError, match="chronological"):
-            build_episode_provider(config, purpose="evaluation", saved_split_episode_ids={
-                "train": [0], "validation": [], "test": [0],
+            build_episode_provider(config, purpose="training", saved_split_episode_ids={
+                "train": [0], "validation": [0],
             })
     config.dt = 0.5
     with pytest.raises(ValueError, match="interval_seconds=900"):
@@ -127,11 +127,13 @@ def test_training_runtime_owns_provider_env_and_learner() -> None:
 
 def test_evaluation_runtime_does_not_build_a_learner() -> None:
     config = load_config(CONFIG_PATH)
+    with pytest.raises(ValueError, match="data_path"):
+        build_episode_provider(config, purpose="evaluation")
 
-    with build_experiment(config, purpose="evaluation") as runtime:
+    with build_experiment(config, purpose="evaluation", data_path=config.data_path) as runtime:
         assert runtime.learner is None
         assert runtime.environment.episode_provider is runtime.episode_provider
-        assert runtime.episode_provider.allowed_splits == frozenset({"train", "test"})
+        assert runtime.episode_provider.allowed_splits == frozenset({"test"})
 
 
 def test_runtime_resolves_profiles_and_constructs_the_selected_project_class():
@@ -140,7 +142,7 @@ def test_runtime_resolves_profiles_and_constructs_the_selected_project_class():
         environment=_ProjectHEMS,
     )
 
-    with build_experiment(config, purpose="evaluation") as runtime:
+    with build_experiment(config, purpose="evaluation", data_path=config.data_path) as runtime:
         assert type(runtime.environment) is _ProjectHEMS
         assert runtime.episode_provider.profile_shapes.keys() == {
             "agent",
@@ -167,7 +169,7 @@ def test_training_shape_identity_is_stable_for_evaluation_batches() -> None:
         for group in training_shapes["episode_batch"].values():
             for signal in group.values():
                 assert signal["shape"][0] == config.num_parallel_envs
-    with build_experiment(config, purpose="evaluation") as evaluation_runtime:
+    with build_experiment(config, purpose="evaluation", data_path=config.data_path) as evaluation_runtime:
         evaluation_shapes = shape_document(
             evaluation_runtime.environment_metadata,
             evaluation_runtime.environment,
@@ -222,7 +224,6 @@ def test_runtime_builds_compact_grain_profiles(
         dt=0.25,
         steps_per_environment_per_update=4,
         num_parallel_envs=1,
-        test_fraction=0.0,
         validation_fraction=0.0,
         seed=7,
         selection_strategy="final",

@@ -242,7 +242,7 @@ class BaseEpisodeProvider:
         allowed_splits: tuple[str, ...] = SPLIT_NAMES,
     ) -> None:
         self.allowed_splits = frozenset(allowed_splits)
-        self.split = "train"
+        self.split = allowed_splits[0]
 
     def __iter__(self):
         self.begin_epoch()
@@ -273,28 +273,15 @@ class BaseEpisodeProvider:
     def build_split_epoch_blocks(
         *,
         num_episode_blocks: int,
-        test_fraction: float,
         validation_fraction: float,
     ) -> dict[str, np.ndarray]:
-        """Split complete episode blocks into chronological train/validation/test."""
-        num_test = int(np.floor(num_episode_blocks * test_fraction))
-        num_validation = int(np.floor(num_episode_blocks * validation_fraction))
-        num_train = num_episode_blocks - num_test - num_validation
-        if min(num_train, num_validation, num_test) < 0:
-            raise ValueError("The chronological split would overlap or leave the dataset.")
-
+        """Reserve the last complete episodes for validation."""
+        boundary = num_episode_blocks - int(np.floor(num_episode_blocks * validation_fraction))
+        if not 0 <= boundary <= num_episode_blocks:
+            raise ValueError("The chronological split would leave the dataset.")
         return {
-            "train": np.arange(0, num_train, dtype=np.int32),
-            "validation": np.arange(
-                num_train,
-                num_train + num_validation,
-                dtype=np.int32,
-            ),
-            "test": np.arange(
-                num_train + num_validation,
-                num_episode_blocks,
-                dtype=np.int32,
-            ),
+            "train": np.arange(boundary, dtype=np.int32),
+            "validation": np.arange(boundary, num_episode_blocks, dtype=np.int32),
         }
 
     def begin_epoch(self) -> None:
@@ -352,21 +339,20 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         profile_assignments: dict[str, Any],
         episode_length: int,
         num_parallel_envs: int,
-        test_fraction: float = 0.2,
         validation_fraction: float = 0.0,
         seed: int = 42,
         data_storage: str = "auto",
         dt: float | None = None,
         verify: bool = False,
         config_path: Path | None = None,
-        allowed_splits: tuple[str, ...] = SPLIT_NAMES,
+        allowed_splits: tuple[str, ...] = ("train", "validation"),
+        normalization_stats: Mapping[str, Any] | None = None,
         saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
     ) -> None:
         super().__init__(allowed_splits=allowed_splits)
 
         self.episode_length = operator.index(episode_length)
         self.num_parallel_envs = operator.index(num_parallel_envs)
-        self.test_fraction = float(test_fraction)
         self.validation_fraction = float(validation_fraction)
         self.seed = operator.index(seed)
         self.requested_data_storage = data_storage
@@ -477,16 +463,17 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                     values.setflags(write=False)
 
         self.rng = np.random.default_rng(self.seed)
-        if saved_split_episode_ids is None:
+        if self.allowed_splits == {"test"}:
+            self._split_epoch_blocks = {"test": np.arange(self.num_episode_blocks, dtype=np.int32)}
+        elif saved_split_episode_ids is None:
             self._split_epoch_blocks = self.build_split_epoch_blocks(
                 num_episode_blocks=self.num_episode_blocks,
-                test_fraction=self.test_fraction,
                 validation_fraction=self.validation_fraction,
             )
         else:
             self._split_epoch_blocks = {
                 split: np.array(saved_split_episode_ids[split], dtype=np.int32)
-                for split in SPLIT_NAMES
+                for split in ("train", "validation")
             }
             # Gaps are allowed, but a saved split must not reuse a training day.
             ids = np.concatenate(tuple(self._split_epoch_blocks.values()))
@@ -502,7 +489,10 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             )
             for split, block_ids in self._split_epoch_blocks.items()
         }
-        self._normalization_stats = self._build_normalization_stats()
+        if normalization_stats is not None:
+            self._normalization_stats = {"train": dict(normalization_stats)}
+        else:
+            self._normalization_stats = self._build_normalization_stats()
 
     @staticmethod
     def _resolve_data_storage(requested_storage: str, compact_bytes: int) -> str:
@@ -864,8 +854,9 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         self,
         split: str | None = None,
     ) -> dict[str, chex.Array]:
-        split_name = self._validate_split(self.split if split is None else split)
+        split_name = self.split if split is None else split
         if split_name != "train":
+            self._validate_split(split_name)
             raise DatasetSplitAccessError(
                 "Normalization statistics are fitted on the training split only."
             )

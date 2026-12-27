@@ -50,31 +50,25 @@ def build_parser() -> argparse.ArgumentParser:
     download_parser = commands.add_parser("download", help="Download an optional dataset.")
     download_parser.add_argument("dataset", choices=["clnr-data", *PAPER_DATASETS.values()])
 
-    init_data_parser = commands.add_parser(
-        "init-data",
-        help="Interactively create a reusable profile-data package.",
-    )
-    init_data_parser.add_argument(
-        "--config",
-        default=None,
-        help=(
-            "Optional experiment config whose agent/device/network profile "
-            "schemas define the menus and templates."
-        ),
-    )
-
     verify_data_parser = commands.add_parser(
         "verify-data",
         help="Validate a profile-data package and write its certificate.",
     )
     verify_data_parser.add_argument(
-        "path",
-        help="Profile-data package directory created by init-data.",
+        "paths", nargs="+",
+        help="Directories containing profile CSVs.",
     )
     verify_data_parser.add_argument(
         "--config",
         default=None,
         help="Config defining custom agent, device, or network profile schemas.",
+    )
+
+    verify_data_parser.add_argument(
+        "--interval-seconds", type=int, help="Seconds per row for CSVs without a manifest.",
+    )
+    verify_data_parser.add_argument(
+        "--independent-segment-seconds", type=int, help="Duration of independent source blocks.",
     )
 
     train_parser = commands.add_parser(
@@ -123,11 +117,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evaluate_parser.add_argument(
         "--data-path",
-        default=None,
-        help=(
-            "Dataset directory when the run's recorded machine-local path is "
-            "unavailable; content identity is still verified."
-        ),
+        required=True,
+        help="Verified dataset to evaluate, relative to data/ or absolute.",
     )
     evaluate_parser.add_argument(
         "--stochastic",
@@ -185,6 +176,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Save this sweep in results/runs/NAME within the project.",
     )
     sweep_parser.add_argument(
+        "--data-path", help="Evaluation dataset, required unless --no-final-evaluation is set."
+    )
+    sweep_parser.add_argument(
         "--no-final-evaluation",
         action="store_true",
         help="Lock validation selection without opening selected test splits.",
@@ -214,49 +208,23 @@ def main(argv: Sequence[str] | None = None) -> None:
         download_dataset(args.dataset)
         return
 
-    if args.command == "init-data":
-        from sageflex.data.terminal import DataTerminalUI
-
-        terminal_ui = DataTerminalUI.for_current_terminal()
-        if terminal_ui is not None:
-            terminal_ui.show_header("Reusable Data Setup", cancellable=True)
-        from sageflex.data.setup import DataSetupCancelled, initialise_data_package
-        from sageflex.algorithm_tools.configuration import load_config
-
-        try:
-            config = None if args.config is None else load_config(args.config)
-            initialise_data_package(
-                config=config,
-                terminal_ui=terminal_ui,
-            )
-        except DataSetupCancelled as exc:
-            if terminal_ui is None:
-                print(str(exc))
-            else:
-                terminal_ui.print(str(exc))
-        except (FileNotFoundError, FileExistsError, TypeError, ValueError) as exc:
-            if terminal_ui is None:
-                raise
-            terminal_ui.error(str(exc))
-            raise SystemExit(2) from None
-        return
-
     if args.command == "verify-data":
         from sageflex.data.terminal import DataTerminalUI
 
         terminal_ui = DataTerminalUI.for_current_terminal()
         if terminal_ui is not None:
-            terminal_ui.show_header("Verify Profile Data", cancellable=False)
+            terminal_ui.show_header("Verify Profile Data")
         from sageflex.data.verification import verify_data_package
         from sageflex.algorithm_tools.configuration import load_config
 
         try:
             config = None if args.config is None else load_config(args.config)
-            verify_data_package(
-                args.path,
-                config=config,
-                terminal_ui=terminal_ui,
-            )
+            for path in args.paths:
+                verify_data_package(
+                    path, config=config, interval_seconds=args.interval_seconds,
+                    independent_segment_seconds=args.independent_segment_seconds,
+                    terminal_ui=terminal_ui,
+                )
         except (FileNotFoundError, TypeError, ValueError) as exc:
             if terminal_ui is None:
                 print(f"✗ VERIFICATION FAILED: {exc}", file=sys.stderr)
@@ -290,6 +258,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             args.spec,
             output_directory=project_root(args.spec) / "results/runs" / args.name if args.name else None,
             final_evaluation=not args.no_final_evaluation,
+            data_path=args.data_path,
         )
         return
 

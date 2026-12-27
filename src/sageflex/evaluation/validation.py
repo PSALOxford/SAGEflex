@@ -35,11 +35,28 @@ class ValidationSelection:
 
     selection_criterion: SelectionCriterion
     step: int
+    episode_count: int
+    step_count: int
     episode_return_mean: float | None
     economic_cost_mean: float
-    normalized_constraint_violation: float
+    normalized_constraint_violation_mean: float
+    normalized_constraint_violation_worst_seed: float
     feasibility_tolerance: float | None
     feasible: bool | None
+
+    @property
+    def normalized_constraint_violation(self) -> float:
+        """Violation statistic recorded for the selection criterion."""
+        if self.selection_criterion == "constraint":
+            return self.normalized_constraint_violation_worst_seed
+        return self.normalized_constraint_violation_mean
+
+    @property
+    def score(self) -> float:
+        if self.selection_criterion == "reward":
+            assert self.episode_return_mean is not None
+            return self.episode_return_mean
+        return self.economic_cost_mean
 
 
 def evaluate_validation(
@@ -86,7 +103,7 @@ def publish_validation(
     step: int,
     previous_best: ValidationSelection | None,
 ) -> ValidationSelection:
-    """Publish validation evidence and rank the current policy."""
+    """Record validation metrics and optionally select the best checkpoint."""
     config = runtime.config
     seed_rows = tuple(
         (seed_result, aggregate_metrics(seed_result.aggregate))
@@ -112,8 +129,9 @@ def publish_validation(
         config.selection_criterion,
         config.feasibility_tolerance,
     )
-    improved = previous_best is None or _selection_key(candidate) < _selection_key(
-        previous_best
+    rank_policies = config.selection_strategy == "validation"
+    improved = rank_policies and (
+        previous_best is None or _selection_key(candidate) < _selection_key(previous_best)
     )
     if improved:
         validation_policy = learner.export_policy(
@@ -136,18 +154,18 @@ def publish_validation(
         )
 
     replace_evaluation_metrics(bundle.path / "metrics.jsonl", records)
-    if candidate.selection_criterion == "reward":
-        summary = {
-            "episode_return_mean": candidate.episode_return_mean,
-            "economic_cost_mean": candidate.economic_cost_mean,
-            "normalized_constraint_violation_mean": candidate.normalized_constraint_violation,
-        }
-    else:
-        summary = {
-            "economic_cost_mean": candidate.economic_cost_mean,
-            "normalized_constraint_violation_worst_seed": candidate.normalized_constraint_violation,
-            "feasible": 1.0 if candidate.feasible else 0.0,
-        }
+    summary = {
+        "economic_cost_mean": candidate.economic_cost_mean,
+        "normalized_constraint_violation_mean": candidate.normalized_constraint_violation_mean,
+    }
+    if candidate.episode_return_mean is not None:
+        summary["episode_return_mean"] = candidate.episode_return_mean
+    if candidate.selection_criterion == "constraint":
+        summary["normalized_constraint_violation_worst_seed"] = (
+            candidate.normalized_constraint_violation_worst_seed
+        )
+        if candidate.feasible is not None:
+            summary["feasible"] = float(candidate.feasible)
     tracker.log_evaluation(
         step,
         "validation",
@@ -156,24 +174,22 @@ def publish_validation(
         scope="aggregate",
     )
 
-    status = "updated" if improved else "kept"
+    rendered = f"Validation | step={step} | seeds={len(seed_rows)}"
     if candidate.selection_criterion == "reward":
-        rendered = (
-            f"Validation | step={step} | seeds={len(seed_rows)} | "
-            f"episode_return_mean={candidate.episode_return_mean:.4f} | "
-            f"best={status}"
-        )
+        rendered += f" | episode_return_mean={candidate.score:.4f}"
     else:
-        rendered = (
-            f"Validation | step={step} | seeds={len(seed_rows)} | "
-            f"cost={candidate.economic_cost_mean:.4f} | "
-            "violation_worst_seed="
-            f"{candidate.normalized_constraint_violation:.6f} | "
-            f"feasible={candidate.feasible} | best={status}"
+        rendered += (
+            f" | economic_cost_mean={candidate.score:.4f} | "
+            "normalized_constraint_violation_worst_seed="
+            f"{candidate.normalized_constraint_violation_worst_seed:.6f}"
         )
+        if candidate.feasible is not None:
+            rendered += f" | feasible={candidate.feasible}"
+    if rank_policies:
+        rendered += " | best=updated" if improved else " | best=kept"
     print(rendered)
 
-    if improved:
+    if not rank_policies or improved:
         return candidate
     assert previous_best is not None
     return previous_best
@@ -257,29 +273,28 @@ def selection_from_records(
     violations = [
         record.metrics["normalized_constraint_violation_mean"] for record in records
     ]
+    # Fixed-penalty policies have a return even when ranked by constraints.
+    returns = [
+        record.metrics["episode_return_mean"]
+        for record in records
+        if "episode_return_mean" in record.metrics
+    ]
     if selection_criterion == "reward":
-        return ValidationSelection(
-            selection_criterion="reward",
-            step=step,
-            episode_return_mean=float(
-                np.mean([record.metrics["episode_return_mean"] for record in records])
-            ),
-            economic_cost_mean=cost,
-            normalized_constraint_violation=float(np.mean(violations)),
-            feasibility_tolerance=None,
-            feasible=None,
-        )
-    if feasibility_tolerance is None:
-        raise ValueError("Constraint selection requires feasibility_tolerance.")
+        feasibility_tolerance = None
     worst_violation = float(max(violations))
     return ValidationSelection(
-        selection_criterion="constraint",
+        selection_criterion=selection_criterion,
         step=step,
-        episode_return_mean=None,
+        episode_count=sum(len(record.episode_ids) for record in records),
+        step_count=sum(record.sample_count for record in records),
+        episode_return_mean=float(np.mean(returns)) if len(returns) == len(records) else None,
         economic_cost_mean=cost,
-        normalized_constraint_violation=worst_violation,
+        normalized_constraint_violation_mean=float(np.mean(violations)),
+        normalized_constraint_violation_worst_seed=worst_violation,
         feasibility_tolerance=feasibility_tolerance,
-        feasible=worst_violation <= feasibility_tolerance,
+        feasible=(
+            None if feasibility_tolerance is None else worst_violation <= feasibility_tolerance
+        ),
     )
 
 
@@ -292,20 +307,17 @@ def validation_rank(
     """Lower ranks win. The caller breaks ties by step or sweep candidate ID."""
     if criterion == "reward":
         return (-score,)
+    if feasible is None:
+        raise ValueError("Constraint selection requires feasibility_tolerance.")
     if feasible:
         return (0, score, violation)
     return (1, violation, score)
 
 
 def _selection_key(selection: ValidationSelection) -> tuple[float, ...]:
-    if selection.selection_criterion == "reward":
-        assert selection.episode_return_mean is not None
-        score = selection.episode_return_mean
-    else:
-        score = selection.economic_cost_mean
     rank = validation_rank(
         selection.selection_criterion,
-        score,
+        selection.score,
         selection.normalized_constraint_violation,
         selection.feasible,
     )
@@ -355,6 +367,7 @@ def validation_selection_document(
         "economic_cost_mean": selection.economic_cost_mean,
         "normalized_constraint_violation": (selection.normalized_constraint_violation),
         "step": selection.step,
+        "score": selection.score,
     }
     if policy is not None:
         document["policy"] = policy
@@ -365,7 +378,6 @@ def validation_selection_document(
                 "metric": "episode_return_mean",
                 "direction": "maximize",
                 "seed_aggregation": "mean",
-                "score": selection.episode_return_mean,
             }
         )
     else:
@@ -377,7 +389,6 @@ def validation_selection_document(
                 "feasibility_tolerance": selection.feasibility_tolerance,
                 "seed_aggregation": {"cost": "mean", "violation": "max"},
                 "feasible": selection.feasible,
-                "score": selection.economic_cost_mean,
             }
         )
     return document

@@ -83,36 +83,20 @@ class ExperimentRuntime:
         self.episode_provider.close()
 
 
-def init_data(
-    output_path: str | Path | None = None,
-    *,
-    config: Any | None = None,
-    input_fn: Callable[[str], str] = input,
-    print_fn: Callable[[str], None] = print,
-) -> Path:
-    """Create a profile package and return its directory.
-
-    Set ``output_path`` or supply a loaded experiment ``config`` to use its
-    data path and component schemas. By default, setup prompts for the time
-    grid and sources. Pass ``input_fn(prompt)`` to supply answers in a notebook.
-    Fill any custom CSV templates before calling :func:`verify_data`.
-    """
-    from sageflex.data.setup import initialise_data_package
-
-    return initialise_data_package(
-        output_path, config=config, input_fn=input_fn, print_fn=print_fn
-    )
-
-
 def verify_data(
     dataset_path: str | Path,
     *,
     config: Any | None = None,
+    interval_seconds: int | None = None,
+    independent_segment_seconds: int | None = None,
     write_certificate: bool = True,
     print_fn: Callable[[str], None] = print,
 ) -> dict[str, Any]:
     """Check a profile package and return its verification report.
 
+    For CSVs without a manifest, supply ``interval_seconds`` per row. Set
+    ``independent_segment_seconds`` for independent blocks such as separate days.
+    Verification writes the inferred mapping to ``manifest.json`` on success.
     Pass the loaded ``config`` for custom profile schemas. The verifier checks
     the CSV columns, time indices, bounds and source counts. On success it
     writes ``verification.json`` in ``dataset_path`` unless ``write_certificate``
@@ -121,7 +105,9 @@ def verify_data(
     from sageflex.data.verification import verify_data_package
 
     return verify_data_package(
-        dataset_path, config=config, write_certificate=write_certificate, print_fn=print_fn
+        dataset_path, config=config, interval_seconds=interval_seconds,
+        independent_segment_seconds=independent_segment_seconds,
+        write_certificate=write_certificate, print_fn=print_fn,
     )
 
 
@@ -228,6 +214,7 @@ def build_experiment(
     purpose: RuntimePurpose,
     config_path: str | Path | None = None,
     data_path: str | PathLike[str] | None = None,
+    normalization_stats: Mapping[str, Any] | None = None,
     saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
 ) -> ExperimentRuntime:
     """Build the data reader, environment and optional learner for a config.
@@ -239,17 +226,20 @@ def build_experiment(
         package must already have passed ``verify-data``.
     purpose : {'training', 'evaluation'}
         Training permits train/validation data and builds a learner with
-        ``config.num_parallel_envs``. Evaluation permits train/test data,
+        ``config.num_parallel_envs``. Evaluation traverses the evaluation package,
         builds a one-environment provider and leaves ``learner=None``.
     config_path : str or pathlib.Path, optional
         Source file for project-relative data paths. Defaults to the source
         path recorded by ``load_config``.
     data_path : str or os.PathLike, optional
-        Direct path to a verified package. Overrides the config's data path;
-        relative override paths resolve from the working directory.
+        Required for evaluation. Relative evaluation paths resolve under
+        the project's ``data/`` directory. Training uses ``config.data_path``
+        unless you supply a direct path.
+    normalization_stats : mapping, optional
+        Training statistics for evaluation. Saved policies reuse the run artifacts.
     saved_split_episode_ids : mapping of str to sequence of int, optional
-        Explicit chronological episode IDs for each split. Saved-run loading
-        uses these IDs to retain the original split membership.
+        Episode IDs for each training split. Checkpoint resume reuses these
+        IDs to retain the original membership.
 
     Returns
     -------
@@ -265,7 +255,7 @@ def build_experiment(
 
     Examples
     --------
-    After initializing and verifying the config's data package:
+    After preparing and verifying the config's data package:
 
     >>> with sageflex.build_experiment(config, purpose='training') as runtime:
     ...     action_specs = runtime.environment.action_spec()
@@ -282,6 +272,7 @@ def build_experiment(
     episode_provider = build_episode_provider(
         config, purpose=purpose, config_path=resolved_config_path,
         data_path=data_path, saved_split_episode_ids=saved_split_episode_ids,
+        normalization_stats=normalization_stats,
     )
     env = build_environment(
         config,
@@ -307,6 +298,7 @@ def build_episode_provider(
     purpose: RuntimePurpose,
     config_path: str | Path | None = None,
     data_path: str | PathLike[str] | None = None,
+    normalization_stats: Mapping[str, Any] | None = None,
     saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
 ) -> BaseEpisodeProvider:
     """Build a profile reader without constructing an environment or learner.
@@ -323,14 +315,26 @@ def build_episode_provider(
     """
     config_path = config_path or getattr(config, "config_source_path", None)
     resolved_config_path = None if config_path is None else Path(config_path).resolve()
+    from sageflex.data.profile_manifest import resolve_config_data_path
+
+    if purpose == "evaluation":
+        if data_path is None:
+            raise ValueError("Evaluation requires an explicit data_path.")
+        data_path = resolve_config_data_path(data_path, config_path=resolved_config_path)
+    if purpose == "evaluation" and normalization_stats is None:
+        training = build_episode_provider(config, purpose="training", config_path=config_path)
+        try:
+            normalization_stats = training.get_normalization_stats("train")
+        finally:
+            training.close()
     if config.episode_provider_factory is not None:
         return config.episode_provider_factory(
             config, purpose=purpose, config_path=resolved_config_path, data_path=data_path,
             saved_split_episode_ids=saved_split_episode_ids,
+            normalization_stats=normalization_stats,
         )
 
     from sageflex.data.providers import GrainEpisodeProvider
-    from sageflex.data.profile_manifest import resolve_config_data_path
     from sageflex.data.assignments import build_profile_requirements
     from sageflex.networks.profiles import build_network_profile_requirements
 
@@ -366,11 +370,11 @@ def build_episode_provider(
         profile_assignments=profile_assignments,
         episode_length=config.episode_length,
         num_parallel_envs=(config.num_parallel_envs if purpose == "training" else 1),
-        test_fraction=config.test_fraction,
+        normalization_stats=normalization_stats,
         validation_fraction=config.validation_fraction,
         seed=config.training_episode_order_seed,
         allowed_splits=(
-            ("train", "validation") if purpose == "training" else ("train", "test")
+            ("train", "validation") if purpose == "training" else ("test",)
         ),
         data_storage=config.data_storage,
         saved_split_episode_ids=saved_split_episode_ids,
@@ -405,7 +409,10 @@ def train(
     -------
     training : TrainingResult
         ``run_directory`` locates the saved experiment; ``completed_updates``
-        counts learner updates; ``metric_summary`` contains recorded metrics.
+        counts learner updates. ``metric_summary`` contains the last training
+        metrics. ``aggregate`` gives the validation means at ``selected_step``
+        using the same names as ``evaluate().aggregate``. It is None without
+        validation. ``wall_time_seconds`` covers the current training segment.
 
     Notes
     -----
@@ -449,9 +456,9 @@ def evaluate(
     nominal_reset: bool = False,
     max_episodes: int | None = None,
     strict_source: bool = False,
-    data_path: str | PathLike[str] | None = None,
+    data_path: str | PathLike[str],
 ) -> EvaluationResult:
-    """Evaluate a saved run's selected policy on its held-out test episodes.
+    """Evaluate a saved policy on a verified dataset using its training normalization.
 
     Parameters
     ----------
@@ -475,14 +482,15 @@ def evaluate(
     max_episodes : int, optional
         Positive limit on chronological test episodes per seed. ``None``
         traverses the complete test split.
-    data_path : str or os.PathLike, optional
-        Location of the same verified dataset after relocation. Its recorded
-        identity must still match; the default uses the saved location.
+    data_path : str or os.PathLike
+        Verified evaluation package, relative to the project's ``data/``
+        directory or absolute. The training package is also a valid choice.
 
     Returns
     -------
     evaluation : EvaluationResult
-        Per-seed episodes and aggregate KPIs. ``aggregate.economic_cost_mean``
+        Per-seed episodes and aggregate test KPIs. ``aggregate.episode_return_mean``
+        is None for primal-dual policies. ``aggregate.economic_cost_mean``
         is mean physical cost per episode in GBP for the built-in grids.
         ``aggregate.normalized_constraint_violation_mean`` is mean episode
         violation magnitude, not the frequency of violating transitions.
@@ -499,7 +507,7 @@ def evaluate(
     Evaluate the run returned by :func:`sageflex.train`:
 
     >>> evaluation = sageflex.evaluate(
-    ...     training.run_directory, evaluation_seeds=(1001,), max_episodes=1,
+    ...     training.run_directory, data_path="winter", evaluation_seeds=(1001,), max_episodes=1,
     ... )
     """
     from sageflex.evaluation.runs import run_evaluation
@@ -662,6 +670,7 @@ def animate_run(
     run_directory: str | Path,
     *,
     save_path: str | Path,
+    data_path: str | PathLike[str] | None = None,
     evaluation_seed: int = 1001,
     episode_index: int = 0,
     nominal_reset: bool = False,
@@ -679,7 +688,9 @@ def animate_run(
     run_directory : str or pathlib.Path
         Complete run with a selected inference policy and compatible source/data.
     save_path : str or pathlib.Path
-        Output GIF or MP4 path. GIF uses Pillow; MP4 requires FFmpeg.
+        Output GIF or MP4 path. GIF uses Pillow. MP4 requires FFmpeg.
+    data_path : str or os.PathLike, optional
+        Verified dataset for the animation. If omitted, replay the latest evaluation dataset.
     evaluation_seed : int, default 1001
         Seed for an independent physical reset. Inference is deterministic.
     episode_index : int, default 0
@@ -711,7 +722,7 @@ def animate_run(
     capacity-weighted. Indoor temperature is the mean across heat pumps.
 
     Reads the run/data, checks saved identities, replays physics and writes
-    the animation on the host. No prior evaluation report is required. This
+    the animation on the host. Supply ``data_path`` before the first evaluation. This
     single episode is not an aggregate evaluation or a policy-selection step.
     Use ``sageflex.evaluate`` for test metrics across episodes and seeds.
     """
@@ -728,7 +739,7 @@ def animate_run(
     from sageflex.viz_tools.animation import animate_rollout
 
     bundle = RunBundle.open(run_directory)
-    with open_evaluation_runtime(bundle) as runtime:
+    with open_evaluation_runtime(bundle, data_path=data_path) as runtime:
         env = cast(GridEnv, runtime.environment)
         policy, _, _ = load_selected_policy(bundle, runtime)
         rollouts = iter_policy_rollouts(
@@ -766,6 +777,7 @@ def sweep(
     *,
     output_directory: str | PathLike[str] | None = None,
     final_evaluation: bool = True,
+    data_path: str | PathLike[str] | None = None,
 ) -> SweepSelection:
     """Compare hyperparameter candidates using validation-selected runs.
 
@@ -783,7 +795,9 @@ def sweep(
     final_evaluation : bool, default True
         After validation selects a candidate, train fresh final fits and
         evaluate them on test data. ``False`` stops after validation selection
-        without opening the test split.
+        without opening the evaluation dataset.
+    data_path : str or os.PathLike, optional
+        Dataset for final evaluation. Required when ``final_evaluation=True``.
 
     Returns
     -------
@@ -814,4 +828,5 @@ def sweep(
         spec_path,
         output_directory=output_directory,
         final_evaluation=final_evaluation,
+        data_path=data_path,
     )

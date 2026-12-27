@@ -34,6 +34,5 @@ config = {
     "n_step": 1,
     "target_update_interval": 1,
     "epsilon_anneal_updates": 1,
-    "test_fraction": 2 / 8,
     "run_name": "qmix_hems_smoke",
 }

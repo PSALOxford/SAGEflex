@@ -169,10 +169,6 @@ def _make_config(tmp_path: Path, *, num_steps: int = 12) -> ProviderConfig:
         json.dumps(manifest),
         encoding="utf-8",
     )
-    (tmp_path / "data-plan.json").write_text(
-        json.dumps({"schema_version": "provider-test-fixture"}),
-        encoding="utf-8",
-    )
     return (
         _agents(),
         {
@@ -209,7 +205,6 @@ def _build_provider(
         profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=num_parallel_envs,
-        test_fraction=0.0,
         validation_fraction=0.0,
         seed=7,
         data_storage=data_storage,
@@ -228,7 +223,7 @@ def test_training_extrema_preserve_full_device_sums_across_owner_chunks(tmp_path
     with GrainEpisodeProvider(
         agent_configs=agents, profile_requirements=build_profile_requirements(agents),
         profile_assignments=assignment, episode_length=4, num_parallel_envs=1,
-        validation_fraction=0.0, test_fraction=1 / 3, data_storage='memory',
+        validation_fraction=0.0, data_storage='memory',
     ) as provider:
         demand = provider.profile_plan.group('demand')
         solar = provider.profile_plan.group('solar')
@@ -916,11 +911,11 @@ for storage in ('memory', 'disk'):
             path=sys.argv[1], assignment_seed=42,
             assignment=dict(agents='shared', devices={}, network={}),
         ),
-        episode_length=96, num_parallel_envs=1, data_storage=storage,
+        episode_length=96, num_parallel_envs=1, data_storage=storage, validation_fraction=0.25,
     ) as provider:
         training_batch = next(iter(provider))
         reader = provider.batches(
-            split='test', batch_size=1, seed=0, shuffle=False, repeat=False,
+            split='validation', batch_size=1, seed=0, shuffle=False, repeat=False,
         )
         evaluation_batch = next(reader).profiles
         batches = (training_batch, evaluation_batch)
@@ -1134,7 +1129,6 @@ def test_dataset_identity_is_portable_while_cache_key_is_local(
     "changed_file",
     (
         "manifest.json",
-        "data-plan.json",
         "agent.csv",
         "demand.csv",
         "solar.csv",
@@ -1201,7 +1195,6 @@ def test_profile_cache_identity_includes_target_scales(
         profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=1,
-        test_fraction=0.0,
         data_storage="memory",
     )
     safe_cache_path = safe.profile_cache_path
@@ -1217,7 +1210,6 @@ def test_profile_cache_identity_includes_target_scales(
         profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=1,
-        test_fraction=0.0,
         data_storage="memory",
     )
     scaled_cache_path = scaled.profile_cache_path
@@ -1239,7 +1231,6 @@ def test_profile_cache_identity_includes_target_scales(
             profile_assignments=profile_assignments,
             episode_length=4,
             num_parallel_envs=1,
-            test_fraction=0.0,
             data_storage="memory",
         )
 
@@ -1334,13 +1325,12 @@ def test_fixed_length_blocks_are_non_overlapping() -> None:
 def test_split_block_counts_are_exact() -> None:
     splits = BaseEpisodeProvider.build_split_epoch_blocks(
         num_episode_blocks=10,
-        test_fraction=0.2,
         validation_fraction=0.1,
     )
 
-    np.testing.assert_array_equal(splits["train"], np.arange(7, dtype=np.int32))
-    np.testing.assert_array_equal(splits["validation"], np.arange(7, 8, dtype=np.int32))
-    np.testing.assert_array_equal(splits["test"], np.arange(8, 10, dtype=np.int32))
+    np.testing.assert_array_equal(splits["train"], np.arange(9, dtype=np.int32))
+    np.testing.assert_array_equal(splits["validation"], np.arange(9, 10, dtype=np.int32))
+    assert set(splits) == {"train", "validation"}
     split_names = tuple(splits)
     for left_index, left_name in enumerate(split_names):
         for right_name in split_names[left_index + 1 :]:
@@ -1370,13 +1360,23 @@ def test_default_heldout_iteration_preserves_chronological_order(
         profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=1,
-        test_fraction=1 / 3,
         validation_fraction=1 / 3,
         seed=19,
         data_storage="memory",
     )
     try:
         for split in ("validation", "test"):
+            if split == "test":
+                stats = provider.get_normalization_stats("train")
+                provider.close()
+                provider = GrainEpisodeProvider(
+                    agent_configs=agent_configs,
+                    profile_requirements=build_profile_requirements(agent_configs),
+                    profile_assignments=profile_assignments,
+                    episode_length=4, num_parallel_envs=1, seed=19,
+                    allowed_splits=("test",), normalization_stats=stats,
+                )
+                assert provider.get_split_episode_ids("test") == tuple(range(6))
             provider.set_split(split)
             iter(provider)
             snapshot = provider.snapshot()
@@ -1413,15 +1413,14 @@ def test_training_normalization_uses_only_training_episode_ids(
         profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=1,
-        test_fraction=1 / 3,
-        validation_fraction=0.0,
+        validation_fraction=1 / 3,
         seed=19,
         data_storage="memory",
     )
     try:
         train_ids = provider.get_split_episode_ids("train")
-        test_ids = provider.get_split_episode_ids("test")
-        assert set(train_ids).isdisjoint(test_ids)
+        validation_ids = provider.get_split_episode_ids("validation")
+        assert set(train_ids).isdisjoint(validation_ids)
 
         source_rows = provider.profile_plan.group("agent").source_rows
         import_profiles = provider._signal_data["agent"]["import_price"]
@@ -1459,10 +1458,9 @@ def test_passive_aggregation_checks_overflow_in_heldout_blocks(
     seed = 29
     split_ids = BaseEpisodeProvider.build_split_epoch_blocks(
         num_episode_blocks=num_blocks,
-        test_fraction=1 / 3,
-        validation_fraction=0.0,
+        validation_fraction=1 / 3,
     )
-    heldout_block = int(split_ids["test"][0])
+    heldout_block = int(split_ids["validation"][0])
     num_steps = episode_length * num_blocks
     demand = np.full((num_steps,), 0.1, dtype=np.float32)
     demand[heldout_block * episode_length : (heldout_block + 1) * episode_length] = 1.0
@@ -1503,10 +1501,6 @@ def test_passive_aggregation_checks_overflow_in_heldout_blocks(
         },
     }
     (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (tmp_path / "data-plan.json").write_text(
-        json.dumps({"schema_version": "provider-test-fixture"}),
-        encoding="utf-8",
-    )
     agent_configs = [
         {
             "agent_name": "home",
@@ -1540,7 +1534,7 @@ def test_passive_aggregation_checks_overflow_in_heldout_blocks(
             },
             episode_length=episode_length,
             num_parallel_envs=1,
-            test_fraction=1 / 3,
+            validation_fraction=1 / 3,
             seed=seed,
         )
 
@@ -1555,7 +1549,6 @@ def test_training_provider_allows_validation_but_rejects_test(
         profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=1,
-        test_fraction=1 / 3,
         validation_fraction=1 / 3,
         seed=23,
         data_storage="memory",
@@ -1585,8 +1578,7 @@ def test_saved_split_ids_restore_consistent_membership(
     agent_configs, profile_assignments = mixed_config
     saved_splits = {
         "train": [0],
-        "validation": [1],
-        "test": [2],
+        "validation": [2],
     }
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
@@ -1594,7 +1586,6 @@ def test_saved_split_ids_restore_consistent_membership(
         profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=1,
-        test_fraction=1 / 3,
         validation_fraction=1 / 3,
         seed=23,
         data_storage="memory",
@@ -1626,7 +1617,6 @@ def test_begin_epoch_revalidates_runtime_split_permissions(
         profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=1,
-        test_fraction=0.0,
         allowed_splits=("train", "validation"),
     )
     try:

@@ -55,7 +55,6 @@ config = dict(
     num_minibatches=1,
     validation_interval_chunks=1,
     validation_fraction=2 / 8,
-    test_fraction=2 / 8,
     run_name="network_constrained",
     dual_learning_rates=dual_learning_rates,
     gamma=0.9999,

@@ -59,7 +59,7 @@ def test_dispatch_shows_unclipped_soc_for_individuals_and_populations(
     def actions(time_step, state, key):
         return {"home": jnp.full((battery_count,), controls[state.t])}, key
 
-    with build_experiment(config, purpose="evaluation") as runtime:
+    with build_experiment(config, purpose="evaluation", data_path=config.data_path) as runtime:
         env = runtime.environment
         rollout = collect_rollout(env, actions, jax.random.PRNGKey(7))
         soc_percent = 100.0 * rollout.telemetry["soc_kWh"]
@@ -92,15 +92,15 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
         encoding="utf-8",
     )
     config_path = tmp_path / "dispatch_config.py"
-    (tmp_path / "research_hems.py").write_text(
-        (ROOT / "docs/tutorials/examples/research_hems.py").read_text(encoding="utf-8"),
+    (tmp_path / "fixed_load.py").write_text(
+        (ROOT / "tests/configs/hems/fixed_load.py").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
     config_path.write_text(
         CONFIG.read_text(encoding="utf-8")
-        + "\nfrom research_hems import ResearchHEMS\n"
+        + "\nfrom fixed_load import FIXED_LOAD_SPEC\n"
         "class CustomLoadHEMS(HEMS):\n"
-        "    device_specs = ResearchHEMS.device_specs\n"
+        "    device_specs = (*HEMS.device_specs, FIXED_LOAD_SPEC)\n"
         "config['environment'] = CustomLoadHEMS\n"
         "config['data_path'] = 'profiles'\n"
         "config['agent_configs'][0]['devices'].append(\n"
@@ -117,7 +117,7 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
     )
     with build_experiment(
         config,
-        purpose="evaluation",
+        purpose="evaluation", data_path=config.data_path,
         config_path=config_path,
     ) as runtime:
         learner = runtime.algorithm_definition.build_learner(
@@ -233,7 +233,7 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
     assert output.stat().st_size > 0
 
     trained = run_training(config)
-    run_evaluation(trained.run_directory, evaluation_seeds=(19,), max_episodes=2)
+    run_evaluation(trained.run_directory, data_path=tmp_path / "data/profiles", evaluation_seeds=(19,), max_episodes=2)
     for seed, episode in ((20, 0), (19, 2)):
         with pytest.raises(ValueError, match="episodes evaluated"):
             dispatch_runner.plot_dispatches(

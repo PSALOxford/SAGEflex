@@ -581,7 +581,6 @@ def test_load_config_selects_one_project_local_algorithm_entry(
         },
         episode_length=config.episode_length,
         num_parallel_envs=1,
-        test_fraction=0.0,
     ) as provider:
         env = build_environment(config, data_split="train", episode_provider=provider)
         learner = config.algorithm.build_learner(config, env)

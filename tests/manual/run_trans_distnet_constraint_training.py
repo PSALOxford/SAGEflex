@@ -68,12 +68,6 @@ def parse_args():
     )
     parser.add_argument("--seed", type=int, default=BASE_CONFIG["seed"])
     parser.add_argument(
-        "--test-prop",
-        type=float,
-        default=BASE_CONFIG["test_fraction"],
-        help="Fraction of CSV episodes held out for testing.",
-    )
-    parser.add_argument(
         "--batch-size",
         type=int,
         default=BASE_CONFIG["num_parallel_envs"],
@@ -146,7 +140,6 @@ def make_config(args, dual_learning_rates: dict[str, float]) -> TrainingConfig:
         environment_options["transmission_power_scale"] = args.transmission_power_scale
     raw_config.update(
         seed=args.seed,
-        test_fraction=args.test_fraction,
         num_parallel_envs=args.batch_size,
         dual_updates=args.dual_updates,
         policy_updates_per_dual_update=args.policy_updates_per_dual_update,
@@ -233,7 +226,6 @@ def run_training(args) -> pd.DataFrame:
             profile_assignments=config.profile_assignments,
             episode_length=config.episode_length,
             num_parallel_envs=config.num_parallel_envs,
-            test_fraction=config.test_fraction,
             validation_fraction=config.validation_fraction,
             seed=config.seed,
             allowed_splits=("train", "validation"),

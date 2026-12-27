@@ -521,11 +521,10 @@ def test_ippo_policy_builds_for_grouped_hems_env(verified_profile_data: Path):
         steps_per_environment_per_update=2,
         training_updates=1,
         ppo_epochs=1,
-        test_fraction=1 / 5,
         agent_configs=_agent_configs(),
         profile_assignments=_profile_data(verified_profile_data),
     )
-    env = build_environment(config, data_split="test", episode_provider=provider)
+    env = build_environment(config, data_split="train", episode_provider=provider)
     learner = IPPOLearner(config, env)
     learner_state = learner.initialize(jax.random.PRNGKey(0))
     group = learner.execution_groups[0]
@@ -597,7 +596,6 @@ def test_ippo_exact_shape_groups_support_explicit_parameter_sharing(
         steps_per_environment_per_update=2,
         training_updates=1,
         ppo_epochs=1,
-        test_fraction=1 / 5,
         agent_parameter_groups={
             "battery_0": "shared_battery",
             "battery_1": "shared_battery",
@@ -756,12 +754,11 @@ def test_ippo_inference_policy_accepts_batched_time_steps(
         steps_per_environment_per_update=2,
         training_updates=1,
         ppo_epochs=1,
-        test_fraction=1 / 5,
         agent_configs=agent_configs,
         profile_assignments=_shared_profile_data(verified_profile_data),
     )
     try:
-        env = build_environment(config, data_split="test", episode_provider=provider)
+        env = build_environment(config, data_split="train", episode_provider=provider)
         learner = IPPOLearner(config, env)
         policy = learner.build_policy(learner.initialize(jax.random.PRNGKey(5)))
         episode_batch = next(iter(provider))
@@ -806,12 +803,11 @@ def test_ippo_rejects_unknown_activation_in_config_and_artifact(
         steps_per_environment_per_update=2,
         training_updates=1,
         ppo_epochs=1,
-        test_fraction=1 / 5,
         agent_configs=_agent_configs(),
         profile_assignments=_profile_data(verified_profile_data),
     )
     try:
-        env = build_environment(config, data_split="test", episode_provider=provider)
+        env = build_environment(config, data_split="train", episode_provider=provider)
         with pytest.raises(ValueError, match="exactly 'tanh' or 'relu'"):
             IPPOLearner(replace(config, activation="gelu"), env)
 
@@ -853,7 +849,6 @@ def test_ippo_rejects_invalid_policy_hyperparameters(
         steps_per_environment_per_update=2,
         training_updates=1,
         ppo_epochs=1,
-        test_fraction=1 / 5,
         agent_configs=_agent_configs(),
         profile_assignments=_profile_data(verified_profile_data),
     )
@@ -861,7 +856,7 @@ def test_ippo_rejects_invalid_policy_hyperparameters(
     try:
         with pytest.raises((TypeError, ValueError), match=expected_error):
             env = build_environment(
-                config, data_split="test", episode_provider=provider
+                config, data_split="train", episode_provider=provider
             )
             IPPOLearner(invalid_config, env)
     finally:
@@ -889,12 +884,11 @@ def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
         steps_per_environment_per_update=2,
         training_updates=1,
         ppo_epochs=1,
-        test_fraction=1 / 5,
         agent_configs=_agent_configs(),
         profile_assignments=_profile_data(verified_profile_data),
     )
     try:
-        env = build_environment(config, data_split="test", episode_provider=provider)
+        env = build_environment(config, data_split="train", episode_provider=provider)
         learner = IPPOLearner(config, env)
         learner_state = learner.initialize(jax.random.PRNGKey(8))
         metadata = build_environment_metadata(env)
@@ -923,7 +917,6 @@ def test_ippo_learner_runs_multiple_updates(verified_profile_data: Path):
         training_updates=3,
         ppo_epochs=1,
         num_minibatches=1,
-        test_fraction=1 / 5,
         constraint_penalties={
             "soc_step": 1.5,
             "soc_end": 2.5,
@@ -987,7 +980,6 @@ def test_ippo_compact_batch_is_dynamic_across_jit_calls(
         training_updates=1,
         ppo_epochs=1,
         num_minibatches=1,
-        test_fraction=1 / 5,
         agent_configs=_agent_configs(),
         profile_assignments=_profile_data(verified_profile_data),
     )

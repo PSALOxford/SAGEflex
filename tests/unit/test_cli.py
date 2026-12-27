@@ -47,7 +47,7 @@ assert not loaded, loaded
     assert result.returncode == 0, result.stderr
     assert "sageflex train" not in result.stderr
     assert (
-        "{init,download,init-data,verify-data,train,evaluate,plot-dispatch,sweep}"
+        "{init,download,verify-data,train,evaluate,plot-dispatch,sweep}"
         in result.stdout
     )
 
@@ -224,6 +224,7 @@ def test_evaluate_command_forwards_public_options(monkeypatch):
         [
             "evaluate",
             "runs/example",
+            "--data-path", "winter",
             "--seeds",
             "3",
             "7",
@@ -245,7 +246,7 @@ def test_evaluate_command_forwards_public_options(monkeypatch):
                 "deterministic": False,
                 "max_episodes": 2,
                 "strict_source": True,
-                "data_path": None,
+                "data_path": "winter",
             },
         )
     ]
@@ -319,7 +320,7 @@ def test_sweep_command_calls_the_standard_experiment_adapter(monkeypatch, tmp_pa
             str(spec),
             {
                 "output_directory": tmp_path / "results/runs/example",
-                "final_evaluation": False,
+                "final_evaluation": False, "data_path": None,
             },
         )
     ]
@@ -368,11 +369,11 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
     sageflex.train(config)
     sageflex.evaluate(
         "runs/example",
-        evaluation_seeds=(4,),
+        data_path="winter", evaluation_seeds=(4,),
         max_episodes=2,
     )
     sageflex.plot_dispatch("runs/example", evaluation_seed=4, episode_index=1)
-    sageflex.sweep("conf/sweep.py", output_directory="sweeps/example")
+    sageflex.sweep("conf/sweep.py", data_path="winter", output_directory="sweeps/example")
 
     assert calls == [
         (
@@ -390,7 +391,7 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
                 "nominal_reset": False,
                 "strict_source": False,
                 "max_episodes": 2,
-                "data_path": None,
+                "data_path": "winter",
             },
         ),
         (
@@ -408,7 +409,7 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
             "conf/sweep.py",
             {
                 "output_directory": "sweeps/example",
-                "final_evaluation": True,
+                "final_evaluation": True, "data_path": "winter",
             },
         ),
     ]

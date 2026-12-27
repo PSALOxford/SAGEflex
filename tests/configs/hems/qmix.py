@@ -20,7 +20,6 @@ config = dict(
     selection_strategy="validation",
     validation_seeds=(101, 202, 303),
     validation_fraction=2 / 8,
-    test_fraction=2 / 8,
     hours=24,
     dt=0.25,
     profile_assignments={
