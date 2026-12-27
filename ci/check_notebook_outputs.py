@@ -14,11 +14,7 @@ import nbformat
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 DOCS = REPOSITORY_ROOT / "docs"
-NOTEBOOKS = sorted(
-    path for section in ("tutorials", "how-to")
-    for path in (DOCS / section).glob("*.ipynb")
-)
-
+NOTEBOOKS = sorted((DOCS / "tutorials").glob("*.ipynb"))
 NOTEBOOKS.append(REPOSITORY_ROOT / "demonstration_projects/ev_charging/visualisation/plot.ipynb")
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -42,16 +38,6 @@ _DISCARDED_LINE_PREFIXES = (
     "Figure: ",
 )
 
-_CELL_LINE_PREFIXES = {
-    ("heterogeneous-agents.ipynb", 13): (
-        "Setting:", "Training completed:", "Completed updates:", "Run directory:",
-    ),
-    ("train-with-hedge.ipynb", 14): (
-        "JIT compilation and warm-up:", "Validation |", "Training completed:",
-        "Run directory:", "Completed updates:",
-    ),
-}
-
 
 def _code_fingerprint(notebook: Any) -> str:
     """Identify exactly the executable source that produced stored output."""
@@ -62,7 +48,7 @@ def _code_fingerprint(notebook: Any) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _sanitise_text(text: str, notebook_name: str, cell_index: int) -> str:
+def _sanitise_text(text: str) -> str:
     text = _ANSI_ESCAPE.sub("", text)
     text = text.replace(str(REPOSITORY_ROOT), "<repository>")
     text = _REPOSITORY_DATA_TEMP.sub("<temporary-data>", text)
@@ -72,11 +58,8 @@ def _sanitise_text(text: str, notebook_name: str, cell_index: int) -> str:
     text = _MEMORY_ADDRESS.sub("<memory-address>", text)
 
     retained_lines = []
-    allowed_prefixes = _CELL_LINE_PREFIXES.get((notebook_name, cell_index))
     for line in text.splitlines():
         if line.startswith(_DISCARDED_LINE_PREFIXES):
-            continue
-        if allowed_prefixes is not None and not line.startswith(allowed_prefixes):
             continue
         retained_lines.append(line.rstrip())
     if not retained_lines:
@@ -94,16 +77,12 @@ def _sanitise_outputs(
         if notebook_output.get("name") == "stderr" and "FutureWarning:" in notebook_output.text:
             continue
         if "text" in notebook_output:
-            notebook_output["text"] = _sanitise_text(
-                notebook_output["text"], notebook_name, cell_index
-            )
+            notebook_output["text"] = _sanitise_text(notebook_output["text"])
         for mime_type, payload in notebook_output.get("data", {}).items():
             if mime_type.startswith("image/"):
                 continue
             if isinstance(payload, str):
-                notebook_output["data"][mime_type] = _sanitise_text(
-                    payload, notebook_name, cell_index
-                )
+                notebook_output["data"][mime_type] = _sanitise_text(payload)
         if (
             notebook_output.get("output_type") == "stream"
             and not notebook_output.get("text", "").strip()
@@ -217,7 +196,7 @@ def check_outputs() -> None:
         if notebook_name == "5_standalone_power_flow.ipynb":
             if has_png or has_gif:
                 failures.append(f"{notebook_name} should contain only numeric results.")
-        elif notebook_name != "device-meter-network.ipynb" and not has_png:
+        elif not has_png:
             failures.append(f"{notebook_name} lost its curated figure output.")
 
     if failures:

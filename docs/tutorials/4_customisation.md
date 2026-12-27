@@ -15,11 +15,14 @@ cd my-project
 uv sync --locked
 ```
 
-The project includes verified profiles and editable Python files.
+The project's `data/charging_inputs/dataset.py` writes nine days of hourly
+profiles to `data/charging/train` and three to `data/charging/test`. It calls
+`sageflex.verify_data` with the charging configuration so the check includes
+the custom charger signals.
 Keep the local `.sageflex/` dependency with the project until the first PyPI
 release. To change the inputs, edit `data/charging_inputs/ev_scenarios.csv`.
 Each row records the visit times, arrival charge and minimum departure charge.
-Choose an unused `data_path` in `conf/mappo.py` and run
+Choose a new path such as `data/charging_v2/train` in `conf/mappo.py` and run
 `uv run python -m scripts.prepare_data` to prepare and verify the new profiles.
 
 ## 2. Inspect the device
@@ -64,10 +67,11 @@ are in `conf/`.
 
 ```shell
 uv run sageflex train conf/maddpg.py
-uv run sageflex evaluate results/runs/<run>
+uv run sageflex evaluate results/runs/<run> --data-path charging/test
 ```
 
-Replace `<run>` with the directory name printed by training.
+Replace `<run>` with the directory name printed by training. If you changed
+the training path, pass its matching test directory, such as `charging_v2/test`.
 Check departure shortfalls alongside excess import. A policy can lower
 the electricity bill by delivering less energy.
 
