@@ -6,7 +6,8 @@ import jax
 import pytest
 
 import sageflex.data.profile_cache as profile_cache_module
-from sageflex.data.setup import initialise_data_package
+import pandas as pd
+from sageflex.examples.datasets import realistic_default
 from sageflex.data.verification import verify_data_package
 
 
@@ -26,22 +27,21 @@ def _create_verified_data_package(
     episode_count: int = 8,
 ) -> Path:
     """Create test data through the same lifecycle required of users."""
-    answers = iter(
-        (
-            str(episode_hours),
-            str(interval_minutes),
-            str(episode_count),
-            "no",
-            "yes",  # Accept an interpolation/repetition warning when present.
-        )
-    )
-    initialise_data_package(
-        None if config is not None else destination,
-        config=config,
-        input_fn=lambda _: next(answers),
+    destination.mkdir(parents=True, exist_ok=True)
+    steps = episode_count * episode_hours * 60 // interval_minutes
+    assert interval_minutes == 15
+    for group in ("agent", "solar", "heat_pump", "demand"):
+        frame = pd.read_csv(realistic_default() / f"{group}.csv")
+        rows = frame[frame.time_idx < steps]
+        rows.to_csv(destination / f"{group}.csv", index=False)
+        if group == "demand":
+            network = rows.rename(columns={"device_id": "network_profile_id"})
+            for level in ("distribution", "transmission"):
+                network.to_csv(destination / f"{level}_demand.csv", index=False)
+    verify_data_package(
+        destination, config=config, interval_seconds=900, independent_segment_seconds=86400,
         print_fn=lambda _: None,
     )
-    verify_data_package(destination, config=config, print_fn=lambda _: None)
     return destination
 
 

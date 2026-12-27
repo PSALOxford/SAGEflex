@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -20,8 +21,7 @@ from .profile_manifest import (
     DatasetManifest,
     MANIFEST_FILENAME,
     load_profile_manifest,
-    reject_duplicate_json_keys,
-    require_exact_keys,
+    MANIFEST_SCHEMA_VERSION,
 )
 from .profile_schema import ProfileRequirement, ProfileSchema
 from .profile_source import _load_profile_csv, validate_manifest_group_schema
@@ -30,16 +30,14 @@ if TYPE_CHECKING:
     from sageflex.data.terminal import DataTerminalUI
 
 
-PLAN_FILENAME = "data-plan.json"
 CERTIFICATE_FILENAME = "verification.json"
 CERTIFICATE_SCHEMA_VERSION = "1.0.0"
 
 
 @dataclass(frozen=True, slots=True)
 class ProfileDataGroup:
-    """One built-in reusable CSV group shown by the authoring command."""
+    """CSV conventions and signals for one component."""
 
-    name: str
     owner: str
     filename: str
     id_column: str
@@ -54,7 +52,6 @@ def _build_profile_data_groups(config: Any | None = None) -> dict[str, ProfileDa
         TRANSMISSION_DEMAND_SCHEMA,
         build_network_profile_requirements,
     )
-
 
     if config is None:
         agent_spec = AGENT_SPEC
@@ -76,7 +73,6 @@ def _build_profile_data_groups(config: Any | None = None) -> dict[str, ProfileDa
     groups = {
         "agent": ProfileDataGroup(
             "agent",
-            "agent",
             "agent.csv",
             "agent_id",
             agent_spec.profile_schema,
@@ -85,7 +81,6 @@ def _build_profile_data_groups(config: Any | None = None) -> dict[str, ProfileDa
     groups.update(
         {
             spec.profile_schema.group: ProfileDataGroup(
-                spec.profile_schema.group,
                 "device",
                 f"{spec.profile_schema.group}.csv",
                 "device_id",
@@ -97,7 +92,6 @@ def _build_profile_data_groups(config: Any | None = None) -> dict[str, ProfileDa
     )
     for schema in network_schemas:
         groups[schema.group] = ProfileDataGroup(
-            schema.group,
             "network",
             f"{schema.group}.csv",
             "network_profile_id",
@@ -122,33 +116,10 @@ def _schema_document(schema: ProfileSchema) -> dict[str, Any]:
     }
 
 
-def _default_warnings(
-    name: str,
-    metadata: dict[str, Any],
-    *,
-    interval_minutes: int,
-    episode_count: int,
-) -> list[str]:
-    warnings: list[str] = []
-    if metadata["interpolated"]:
-        warnings.append(
-            f"{name}: bundled {metadata['source_interval_seconds'] / 60:g}-minute "
-            f"data was linearly interpolated to {interval_minutes}-minute data."
-        )
-    if metadata["repeated"]:
-        warnings.append(
-            f"{name}: bundled data has only {metadata['unique_episode_count']} "
-            f"unique episodes; {episode_count} were requested, so its prepared "
-            "episode sequence was repeated. This can cause temporal leakage."
-        )
-    return warnings
-
-
-def _content_sha256(dataset_root: Path, manifest: DatasetManifest) -> tuple[str, dict[str, str]]:
+def _content_sha256(
+    dataset_root: Path, manifest: DatasetManifest, manifest_bytes: bytes
+) -> tuple[str, dict[str, str]]:
     files = {MANIFEST_FILENAME: dataset_root / MANIFEST_FILENAME}
-    plan_path = dataset_root / PLAN_FILENAME
-    if plan_path.is_file():
-        files[PLAN_FILENAME] = plan_path
     files.update(
         {
             path.relative_to(dataset_root).as_posix(): path
@@ -162,159 +133,15 @@ def _content_sha256(dataset_root: Path, manifest: DatasetManifest) -> tuple[str,
         encoded_name = relative_name.encode("utf-8")
         digest.update(len(encoded_name).to_bytes(8, "big"))
         digest.update(encoded_name)
-        digest.update(path.stat().st_size.to_bytes(8, "big"))
-        with path.open("rb") as stream:
+        is_manifest = relative_name == MANIFEST_FILENAME
+        size = len(manifest_bytes) if is_manifest else path.stat().st_size
+        digest.update(size.to_bytes(8, "big"))
+        with (BytesIO(manifest_bytes) if is_manifest else path.open("rb")) as stream:
             while chunk := stream.read(1024 * 1024):
                 file_digest.update(chunk)
                 digest.update(chunk)
         file_hashes[relative_name] = file_digest.hexdigest()
     return digest.hexdigest(), file_hashes
-
-
-def _positive_plan_int(value: Any, context: str) -> int:
-    if type(value) is not int or value <= 0:
-        raise TypeError(f"{context} must be a positive integer.")
-    return value
-
-
-def _validate_data_plan(
-    plan_path: Path,
-    *,
-    manifest: DatasetManifest,
-    timeline_size: int,
-    group_reports: dict[str, Any],
-) -> None:
-    """Validate the exact provenance document emitted by ``init-data``."""
-    try:
-        plan_value = json.loads(
-            plan_path.read_text(encoding="utf-8"),
-            object_pairs_hook=reject_duplicate_json_keys,
-        )
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid JSON in {plan_path}: {exc}") from exc
-    plan = require_exact_keys(
-        plan_value,
-        {
-            "schema_version",
-            "episode_hours",
-            "episode_steps",
-            "episode_count",
-            "interval_minutes",
-            "groups",
-            "warnings",
-        },
-        str(plan_path),
-    )
-    if plan["schema_version"] != "1.0.0":
-        raise ValueError(f"{plan_path} schema_version must be '1.0.0'.")
-    episode_hours = _positive_plan_int(
-        plan["episode_hours"], f"{plan_path} episode_hours"
-    )
-    episode_steps = _positive_plan_int(
-        plan["episode_steps"], f"{plan_path} episode_steps"
-    )
-    episode_count = _positive_plan_int(
-        plan["episode_count"], f"{plan_path} episode_count"
-    )
-    interval_minutes = _positive_plan_int(
-        plan["interval_minutes"], f"{plan_path} interval_minutes"
-    )
-    if interval_minutes * 60 != manifest["interval_seconds"]:
-        raise ValueError(f"{plan_path} resolution does not match manifest.json.")
-    if episode_hours * 60 != episode_steps * interval_minutes:
-        raise ValueError(f"{plan_path} episode duration is internally inconsistent.")
-    if episode_steps * episode_count != timeline_size:
-        raise ValueError(
-            f"Package plan requires {episode_steps * episode_count} rows per "
-            f"source, but CSV files contain {timeline_size}."
-        )
-
-    groups = plan["groups"]
-    if not isinstance(groups, dict) or set(groups) != set(manifest["groups"]):
-        raise ValueError(
-            "data-plan.json groups must exactly match manifest.json groups."
-        )
-    expected_warnings: list[str] = []
-    for name, group_value in groups.items():
-        context = f"{plan_path} groups[{name!r}]"
-        if not isinstance(group_value, dict):
-            raise TypeError(f"{context} must be a dict.")
-        origin = group_value.get("origin")
-        if origin == "user":
-            group = require_exact_keys(
-                group_value,
-                {"origin", "requested_source_count", "required_steps_per_source"},
-                context,
-            )
-            requested = _positive_plan_int(
-                group["requested_source_count"],
-                f"{context}.requested_source_count",
-            )
-            required_steps = _positive_plan_int(
-                group["required_steps_per_source"],
-                f"{context}.required_steps_per_source",
-            )
-            if required_steps != timeline_size:
-                raise ValueError(f"{context} row requirement is inconsistent.")
-            if group_reports[name]["source_count"] < requested:
-                raise ValueError(
-                    f"Custom group {name!r} requires at least {requested} source "
-                    f"IDs; found {group_reports[name]['source_count']}."
-                )
-            continue
-        if origin != "bundled_default":
-            raise ValueError(
-                f"{context}.origin must be 'user' or 'bundled_default'."
-            )
-        group = require_exact_keys(
-            group_value,
-            {
-                "origin",
-                "source_count",
-                "unique_episode_count",
-                "interpolated",
-                "repeated",
-                "source_interval_seconds",
-            },
-            context,
-        )
-        source_count = _positive_plan_int(
-            group["source_count"], f"{context}.source_count"
-        )
-        unique_episodes = _positive_plan_int(
-            group["unique_episode_count"], f"{context}.unique_episode_count"
-        )
-        source_interval = _positive_plan_int(
-            group["source_interval_seconds"],
-            f"{context}.source_interval_seconds",
-        )
-        if source_count != group_reports[name]["source_count"]:
-            raise ValueError(f"{context}.source_count does not match its CSV.")
-        if (
-            type(group["interpolated"]) is not bool
-            or type(group["repeated"]) is not bool
-        ):
-            raise TypeError(f"{context} interpolation/repetition flags must be bool.")
-        if group["interpolated"] != (source_interval != manifest["interval_seconds"]):
-            raise ValueError(f"{context}.interpolated is inconsistent.")
-        if group["repeated"] != (episode_count > unique_episodes):
-            raise ValueError(f"{context}.repeated is inconsistent.")
-        expected_warnings.extend(
-            _default_warnings(
-                name,
-                group,
-                interval_minutes=interval_minutes,
-                episode_count=episode_count,
-            )
-        )
-
-    warnings = plan["warnings"]
-    if not isinstance(warnings, list) or any(
-        not isinstance(warning, str) for warning in warnings
-    ):
-        raise TypeError(f"{plan_path} warnings must be a list of strings.")
-    if warnings != expected_warnings:
-        raise ValueError(f"{plan_path} warnings do not match its transformations.")
 
 
 def _shell_command(arguments: list[str]) -> str:
@@ -326,6 +153,8 @@ def verify_data_package(
     dataset_path: str | Path,
     *,
     config: Any | None = None,
+    interval_seconds: int | None = None,
+    independent_segment_seconds: int | None = None,
     write_certificate: bool = True,
     print_fn: Callable[[str], None] = print,
     terminal_ui: DataTerminalUI | None = None,
@@ -336,7 +165,7 @@ def verify_data_package(
 
         terminal_ui = DataTerminalUI.for_current_terminal()
     if terminal_ui is not None:
-        terminal_ui.show_header("Verify Profile Data", cancellable=False)
+        terminal_ui.show_header("Verify Profile Data")
         terminal_ui.section(
             1,
             "Inspect package",
@@ -344,19 +173,55 @@ def verify_data_package(
         )
         print_fn = terminal_ui.print
     dataset_root = Path(dataset_path).expanduser().resolve()
-    plan_path = dataset_root / PLAN_FILENAME
-    if not plan_path.is_file():
-        raise FileNotFoundError(
-            f"Profile data was not created by init-data: missing {plan_path}. "
-            "Bundled source CSVs cannot be verified directly. Run "
-            "`sageflex init-data --config <config.py>` first."
-        )
+    manifest_path = dataset_root / MANIFEST_FILENAME
     certificate_path = dataset_root / CERTIFICATE_FILENAME
-    manifest = load_profile_manifest(dataset_root)
     # A reusable pool may include built-in groups unused by this experiment.
     data_groups = _build_profile_data_groups()
     if config is not None:
         data_groups.update(_build_profile_data_groups(config))
+    authored = manifest_path.exists()
+    if authored:
+        manifest_bytes = manifest_path.read_bytes()
+    else:
+        if interval_seconds is None:
+            raise ValueError("Specify interval_seconds (--interval-seconds) for CSVs without manifest.json.")
+        unknown_csvs = {path.name for path in dataset_root.glob("*.csv")} - {
+            group.filename for group in data_groups.values()
+        }
+        if unknown_csvs:
+            raise ValueError(
+                f"No profile schema for {sorted(unknown_csvs)}. "
+                "Supply the custom configuration or a manifest with the file mapping."
+            )
+        time_axis = {"column": "time_idx", "step": 1, "interval_seconds": interval_seconds}
+        if independent_segment_seconds is not None:
+            time_axis["independent_segment_seconds"] = independent_segment_seconds
+        document = {
+            "schema_version": MANIFEST_SCHEMA_VERSION,
+            "dataset_id": dataset_root.name,
+            "time_axis": time_axis,
+            "groups": {
+                name: {
+                    "file": group.filename,
+                    "id_column": group.id_column,
+                    "signals": {
+                        signal.name: f"{signal.name}__{signal.unit}"
+                        for signal in group.schema.signals
+                    },
+                }
+                for name, group in data_groups.items()
+                if (dataset_root / group.filename).is_file()
+            },
+        }
+        manifest_bytes = (json.dumps(document, indent=2) + "\n").encode()
+    manifest = load_profile_manifest(dataset_root, content=manifest_bytes)
+    if interval_seconds is not None and interval_seconds != manifest["interval_seconds"]:
+        raise ValueError("interval_seconds differs from manifest.json.")
+    if (
+        independent_segment_seconds is not None
+        and independent_segment_seconds != manifest["independent_segment_seconds"]
+    ):
+        raise ValueError("independent_segment_seconds differs from manifest.json.")
     unknown = sorted(set(manifest["groups"]) - set(data_groups))
     if unknown:
         raise ValueError(
@@ -395,14 +260,7 @@ def verify_data_package(
         }
     assert shared_timeline is not None
 
-    _validate_data_plan(
-        plan_path,
-        manifest=manifest,
-        timeline_size=int(shared_timeline.size),
-        group_reports=group_reports,
-    )
-
-    content_sha256, file_hashes = _content_sha256(dataset_root, manifest)
+    content_sha256, file_hashes = _content_sha256(dataset_root, manifest, manifest_bytes)
     certificate_time_axis = {
         "step": manifest["time_step"],
         "interval_seconds": manifest["interval_seconds"],
@@ -423,6 +281,8 @@ def verify_data_package(
         "groups": group_reports,
     }
     if write_certificate:
+        if not authored:
+            manifest_path.write_bytes(manifest_bytes)
         # Publish only a complete successful verification. A failed attempt must
         # not revoke another experiment's certificate; runtime still checks hashes.
         temporary_path = dataset_root / f".verification-{uuid4().hex}.tmp"
@@ -462,8 +322,8 @@ def verify_data_package(
 def profile_file_hashes(
     root: Path, manifest: DatasetManifest, requirements: tuple[ProfileRequirement, ...]
 ) -> dict[str, str]:
-    """Hash the experiment inputs once, including the time axis and data plan."""
-    paths = [root / MANIFEST_FILENAME, root / PLAN_FILENAME]
+    """Hash the experiment inputs once, including the time axis."""
+    paths = [root / MANIFEST_FILENAME]
     paths.extend(manifest["groups"][req.schema.group]["path"] for req in requirements)
     hashes = {}
     for path in dict.fromkeys(paths):
@@ -484,17 +344,9 @@ def require_verified_data(
     config_option = (
         "<config.py>" if config_path is None else str(Path(config_path).resolve())
     )
-    init_command = _shell_command(["sageflex", "init-data", "--config", config_option])
     verify_command = _shell_command([
         "sageflex", "verify-data", str(dataset_root), "--config", config_option,
     ])
-    plan_path = dataset_root / PLAN_FILENAME
-    if not plan_path.is_file():
-        raise FileNotFoundError(
-            f"No initialized profile package exists at {dataset_root}: missing "
-            f"{PLAN_FILENAME}. Run `{init_command}` "
-            f"and then `{verify_command}` before this experiment."
-        )
     certificate_path = dataset_root / CERTIFICATE_FILENAME
     if not certificate_path.is_file():
         raise FileNotFoundError(

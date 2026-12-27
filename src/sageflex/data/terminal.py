@@ -1,8 +1,8 @@
-"""Rich terminal presentation for profile-data setup and verification."""
+"""Rich terminal presentation for profile verification."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 import sys
 from typing import Any
@@ -26,7 +26,7 @@ _LOGO = "\n".join(
 
 
 class DataTerminalUI:
-    """Concrete sequential UI used only by the two profile-data commands."""
+    """Terminal output for profile verification."""
 
     def __init__(self, console: Console | None = None) -> None:
         self.console = console or Console(highlight=False)
@@ -39,7 +39,7 @@ class DataTerminalUI:
             return None
         return cls()
 
-    def show_header(self, subtitle: str, *, cancellable: bool) -> None:
+    def show_header(self, subtitle: str) -> None:
         if self._header_shown:
             return
         self._header_shown = True
@@ -51,11 +51,6 @@ class DataTerminalUI:
                 padding=(0, 2),
             )
         )
-        footer = "Research-grade energy environments"
-        if cancellable:
-            footer += " · Press Esc then Enter to cancel"
-        self.console.print(Text(footer + "\n", style="dim"))
-
     def section(self, number: int, title: str, description: str = "") -> None:
         self.console.print()
         self.console.print(
@@ -68,63 +63,8 @@ class DataTerminalUI:
         if description:
             self.console.print(description, style="dim")
 
-    def input(self, prompt: str) -> str:
-        """Render one existing plain prompt and read its answer."""
-        prompt = prompt.removesuffix("\n> ")
-        lines = prompt.splitlines()
-        self.console.print()
-        self.console.print(lines[0], style="bold white")
-        for line in lines[1:]:
-            self.console.print(line, style="dim")
-        return self.console.input("[bold cyan]› [/bold cyan]")
-
     def print(self, message: str) -> None:
-        if message.startswith("ERROR: "):
-            self.input_error(message.removeprefix("ERROR: "))
-            return
-        if message.startswith("Using bundled defaults for: "):
-            line = Text("✓ ", style="green")
-            line.append(message)
-            self.console.print(line)
-            return
-        if message.startswith("Using config.data_path: "):
-            line = Text("✓ ", style="green")
-            line.append(message)
-            self.console.print(line)
-            return
         self.console.print(message, markup=False)
-
-    def error(self, message: str) -> None:
-        self._error_panel(message, title="Could not continue")
-
-    def input_error(self, message: str) -> None:
-        self._error_panel(message, title="Input not accepted")
-
-    def _error_panel(self, message: str, *, title: str) -> None:
-        self.console.print(
-            Panel(
-                Text(message),
-                title=title,
-                title_align="left",
-                border_style="red",
-            )
-        )
-
-    def warning(self, warnings: Sequence[str]) -> None:
-        body = Text()
-        for index, warning in enumerate(warnings):
-            if index:
-                body.append("\n")
-            body.append("• ", style="bold yellow")
-            body.append(warning)
-        self.console.print(
-            Panel(
-                body,
-                title="Bundled-data warning",
-                title_align="left",
-                border_style="yellow",
-            )
-        )
 
     def verification_failed(self, message: str) -> None:
         self.console.print(
@@ -141,50 +81,6 @@ class DataTerminalUI:
                 border_style="red",
                 padding=(1, 2),
             )
-        )
-
-    def package_summary(
-        self,
-        destination: Path,
-        plan: Mapping[str, Any],
-        verification_command: str,
-    ) -> None:
-        table = Table(box=None, show_header=True, header_style="bold bright_black")
-        table.add_column("Group", style="bold")
-        table.add_column("Source")
-        table.add_column("Trajectories", justify="right")
-        table.add_column("Rows / trajectory", justify="right")
-        for name, metadata in plan["groups"].items():
-            if metadata["origin"] == "user":
-                source = "custom template"
-                trajectories = metadata["requested_source_count"]
-                rows = metadata["required_steps_per_source"]
-            else:
-                source = "bundled default"
-                trajectories = metadata["source_count"]
-                rows = plan["episode_steps"] * plan["episode_count"]
-            table.add_row(name, source, str(trajectories), str(rows))
-
-        details = Text()
-        details.append(f"{plan['interval_minutes']} min", style="bold")
-        details.append(" resolution  ·  ")
-        details.append(f"{plan['episode_hours']} h", style="bold")
-        details.append(" per episode  ·  ")
-        details.append(f"{plan['episode_count']}", style="bold")
-        details.append(" episodes")
-
-        self.console.print(
-            Panel(
-                Group(details, Text(""), table),
-                title="Package created",
-                title_align="left",
-                border_style="green",
-            )
-        )
-        self.console.print(Text("Location  ", style="dim"), str(destination))
-        self.console.print(
-            Text("Next      ", style="dim"),
-            Text(verification_command, style="bold cyan"),
         )
 
     def verification_summary(

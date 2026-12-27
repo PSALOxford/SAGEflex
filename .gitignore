@@ -221,21 +221,7 @@ outputs/
 # Local GPU exploration and old launches; current paper evidence is in CS4.
 /benchmarks/multi_gpu/
 
-# Retained, machine-readable numerical benchmark evidence.
-!tests/benchmarks/numerics/spineax/results/
-!tests/benchmarks/numerics/spineax/results/**/
-!tests/benchmarks/numerics/spineax/results/**/*.json
-
-# Published power-flow tables need their raw records and measured source.
-!tests/benchmarks/numerics/power_flow/results/
-tests/benchmarks/numerics/power_flow/results/**
-!tests/benchmarks/numerics/power_flow/results/**/
-!tests/benchmarks/numerics/power_flow/results/**/*.json
-!tests/benchmarks/numerics/power_flow/results/**/*.zip
-!tests/benchmarks/numerics/power_flow/results/**/README.md
-!tests/benchmarks/numerics/power_flow/results/**/reproduce.sh
-
-# User profile-data packages created by sageflex init-data.
+# Local training and evaluation profiles.
 /data/
 .sageflex/
 !/demonstration_projects/*/results/

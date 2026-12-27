@@ -132,16 +132,16 @@ def reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return document
 
 
-def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
+def load_profile_manifest(dataset_root: Path, *, content: bytes | None = None) -> DatasetManifest:
     """Load and strictly validate one compact v0.3 profile manifest."""
     manifest_path = dataset_root / MANIFEST_FILENAME
-    if not manifest_path.is_file():
+    if content is None and not manifest_path.is_file():
         raise FileNotFoundError(
             f"Profile dataset must contain {MANIFEST_FILENAME}: {manifest_path}"
         )
     try:
         manifest_value = json.loads(
-            manifest_path.read_text(encoding="utf-8"),
+            manifest_path.read_bytes() if content is None else content,
             object_pairs_hook=reject_duplicate_json_keys,
         )
     except json.JSONDecodeError as exc:

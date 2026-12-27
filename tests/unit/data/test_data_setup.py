@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from sageflex.data.setup import initialise_data_package
+from sageflex import verify_data
 from sageflex.data.verification import (
     CERTIFICATE_FILENAME,
     require_verified_data,
@@ -35,57 +35,24 @@ class NonpositiveTariffHEMS(HEMS):
     ))
 
 
-class NonnegativeTariffHEMS(HEMS):
-    agent_spec = replace(HEMS.agent_spec, profile_schema=replace(
-        HEMS.agent_spec.profile_schema,
-        signals=tuple(
-            replace(signal, minimum=0.0) if signal.name == "import_price" else signal
-            for signal in HEMS.agent_spec.profile_schema.signals
-        ),
-    ))
+def test_verify_csv_without_a_manifest(tmp_path):
+    import pandas as pd
 
-
-def test_installed_init_data_discovers_checkout_from_working_directory(
-    tmp_path: Path, monkeypatch,
-) -> None:
-    from sageflex.data import profile_manifest
-
-    checkout = tmp_path / "checkout"
-    (checkout / "src" / "sageflex").mkdir(parents=True)
-    (checkout / "pyproject.toml").write_text("[project]\nname = 'sageflex'\n")
-    monkeypatch.chdir(checkout)
-    # A wheel's module lives outside the checkout, unlike an editable install.
-    monkeypatch.setattr(profile_manifest, "__file__", str(tmp_path / "site-packages/sageflex/data/profile_manifest.py"))
-    answers = iter(("profiles", "24", "15", "2", "no"))
-    destination = initialise_data_package(
-        input_fn=lambda _: next(answers), print_fn=lambda _: None,
-    )
-    assert destination == checkout / "data" / "profiles"
-    assert (destination / "data-plan.json").is_file()
-
-
-def test_init_data_explicit_subpath_uses_configured_data_directory(
-    tmp_path: Path, monkeypatch,
-) -> None:
-    (tmp_path / "src/sageflex").mkdir(parents=True)
-    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'sageflex'\n")
-    monkeypatch.chdir(tmp_path)
-    config = SimpleNamespace(
-        environment=HEMS, environment_options={},
-        config_source_path=str(tmp_path / "experiment.py"), data_path="profiles",
-    )
-    answers = iter(("24", "15", "2", "no"))
-    destination = initialise_data_package(
-        "profiles", config=config,
-        input_fn=lambda _: next(answers), print_fn=lambda _: None,
-    )
-
-    assert destination == tmp_path / "data/profiles"
-    assert not (tmp_path / "profiles").exists()
-    instructions = (destination / "README.md").read_text(encoding="utf-8")
-    assert "sageflex verify-data . --config ../../experiment.py" in instructions
-    certificate = verify_data_package(destination, config=config, print_fn=lambda _: None)
-    assert certificate["status"] == "passed"
+    folder = tmp_path / "winter"
+    folder.mkdir()
+    pd.DataFrame({
+        "time_idx": range(48), "device_id": "house",
+        "demand__unitless": [0.3] * 48,
+    }).to_csv(folder / "demand.csv", index=False)
+    report = verify_data(folder, interval_seconds=1800, write_certificate=False)
+    assert report["time_axis"]["num_steps"] == 48
+    assert not (folder / "manifest.json").exists()
+    assert not (folder / CERTIFICATE_FILENAME).exists()
+    saved = verify_data(folder, interval_seconds=1800)
+    assert saved["content_sha256"] == report["content_sha256"]
+    assert verify_data(folder)["content_sha256"] == saved["content_sha256"]
+    with pytest.raises(ValueError, match="interval_seconds"):
+        verify_data(folder, interval_seconds=900)
 
 
 def test_reverified_network_profiles_follow_their_manifest_names(tmp_path, monkeypatch):
@@ -124,21 +91,8 @@ def test_reverified_network_profiles_follow_their_manifest_names(tmp_path, monke
         transmission.unlink()
 
 
-def test_init_verify_and_stale_certificate_boundary(tmp_path: Path) -> None:
-    destination = tmp_path / "profiles"
-    answers = iter(
-        (
-            "24",  # episode hours
-            "15",  # resolution in minutes
-            "2",  # chronological episodes
-            "no",  # use all compatible bundled defaults; skip detailed menus
-        )
-    )
-    initialise_data_package(
-        destination,
-        input_fn=lambda _: next(answers),
-        print_fn=lambda _: None,
-    )
+def test_verify_and_stale_certificate_boundary(tmp_path: Path, create_verified_data_package) -> None:
+    destination = create_verified_data_package(tmp_path / "profiles", episode_count=2)
     manifest_path = destination / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     demand_path = destination / "profiles/demand.csv"
@@ -148,7 +102,6 @@ def test_init_verify_and_stale_certificate_boundary(tmp_path: Path) -> None:
     manifest_path.write_text(json.dumps(manifest))
     certificate = verify_data_package(destination, print_fn=lambda _: None)
     assert "profiles/demand.csv" in certificate["files"]
-    plan = json.loads((destination / "data-plan.json").read_text())
     requirements = build_profile_requirements(
         [
             {
@@ -176,14 +129,6 @@ def test_init_verify_and_stale_certificate_boundary(tmp_path: Path) -> None:
     assert certificate["groups"]["agent"]["source_count"] == 1
     assert certificate["groups"]["solar"]["source_count"] == 1
     assert certificate["groups"]["heat_pump"]["source_count"] == 1
-    assert plan["groups"]["demand"] == {
-        "origin": "bundled_default",
-        "source_count": 20,
-        "unique_episode_count": 365,
-        "interpolated": False,
-        "repeated": False,
-        "source_interval_seconds": 900,
-    }
     materialized_manifest = json.loads((destination / "manifest.json").read_text())
     assert materialized_manifest["time_axis"]["independent_segment_seconds"] == 86400
     assert (destination / CERTIFICATE_FILENAME).is_file()
@@ -212,7 +157,7 @@ def test_init_verify_and_stale_certificate_boundary(tmp_path: Path) -> None:
         require_verified_data(destination, requirements)
 
     bundled_source = ROOT / "src/sageflex/examples/datasets/realistic_default"
-    with pytest.raises(FileNotFoundError, match="missing data-plan.json"):
+    with pytest.raises(FileNotFoundError, match="has not been verified"):
         require_verified_data(bundled_source, requirements)
 
     with pytest.raises(ValueError, match="would cross a source boundary"):
@@ -254,35 +199,15 @@ def test_init_verify_and_stale_certificate_boundary(tmp_path: Path) -> None:
             num_parallel_envs=1,
         )
 
-    crossing_answers = iter(
-        (
-            "48",  # episode hours
-            "15",  # resolution in minutes
-            "2",  # chronological episodes
-            "no",  # use all compatible bundled defaults
-        )
-    )
-    with pytest.raises(ValueError, match="would cross a source boundary"):
-        initialise_data_package(
-            tmp_path / "crossing-profiles",
-            input_fn=lambda _: next(crossing_answers),
-            print_fn=lambda _: None,
-        )
-
 
 @pytest.mark.parametrize(
     ("schema_change", "error_message"),
     (("wrong_unit", "invalid source units"), ("extra_signal", "invalid schema signals")),
 )
 def test_verify_rejects_manifest_schema_mismatch(
-    tmp_path: Path, schema_change: str, error_message: str,
+    tmp_path: Path, schema_change: str, error_message: str, create_verified_data_package,
 ) -> None:
-    destination = tmp_path / "profiles"
-    answers = iter(("24", "15", "2", "no"))
-    initialise_data_package(
-        destination, input_fn=lambda _: next(answers), print_fn=lambda _: None,
-    )
-    verify_data_package(destination, print_fn=lambda _: None)
+    destination = create_verified_data_package(tmp_path / "profiles", episode_count=2)
     certificate_path = destination / CERTIFICATE_FILENAME
     original_certificate = certificate_path.read_bytes()
     manifest_path = destination / "manifest.json"
@@ -306,18 +231,15 @@ def test_verify_rejects_manifest_schema_mismatch(
 
 def test_verify_preserves_literal_ids_without_accepting_missing_signals(tmp_path):
     destination = tmp_path / "profiles"
-    answers = iter(("1", "15", "1", "yes", "yes", "0", "0", "3"))
-    initialise_data_package(
-        destination, input_fn=lambda _: next(answers), print_fn=lambda _: None,
-    )
+    destination.mkdir()
     csv_path = destination / "agent.csv"
-    header = csv_path.read_text()
+    header = "time_idx,agent_id,import_price__GBP_per_kWh,export_price__GBP_per_kWh\n"
     source = header + "".join(
         f"{step},{source_id},0.1,0.05\n"
         for source_id in ("NA", "NULL", "001") for step in range(4)
     )
     csv_path.write_text(source)
-    certificate = verify_data_package(destination, print_fn=lambda _: None)
+    certificate = verify_data(destination, interval_seconds=900)
     assert certificate["groups"]["agent"]["source_count"] == 3
 
     csv_path.write_text(source.replace(",0.1,", ",NaN,", 1))
@@ -326,18 +248,3 @@ def test_verify_preserves_literal_ids_without_accepting_missing_signals(tmp_path
     csv_path.write_text(source.replace(",NA,", ",,", 1))
     with pytest.raises(ValueError, match="empty"):
         verify_data_package(destination, print_fn=lambda _: None)
-
-
-def test_init_default_data_respects_custom_signal_bounds(tmp_path: Path) -> None:
-    (tmp_path / "src/sageflex").mkdir(parents=True)
-    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'sageflex'\n")
-    config = SimpleNamespace(
-        environment=NonnegativeTariffHEMS, environment_options={},
-        config_source_path=str(tmp_path / "experiment.py"), data_path="profiles",
-    )
-    answers = iter(("24", "15", "2", "no"))
-    with pytest.raises(ValueError, match="defaults do not match.*agent"):
-        initialise_data_package(
-            config=config, input_fn=lambda _: next(answers), print_fn=lambda _: None,
-        )
-    assert not (tmp_path / "data/profiles").exists()
