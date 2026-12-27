@@ -10,6 +10,11 @@ data/cs4_ieee8500_single_device_20261116/
 └── test/
 ```
 
+`solar.csv` contains 8,500 PV profiles per split. Each distribution network
+uses the same profiles in meter order, scaled by its own PV ratings.
+The training set determines the net demand normalisation used for both
+training and evaluation.
+
 Run from this directory. Each project owns its configuration, lockfile,
 inputs, scripts and plotting code. When copying it, include `.sageflex/`
 and omit `.venv/`. Run `uv sync --locked` to create a new environment.
@@ -24,7 +29,8 @@ uv run --locked --extra benchmarks --extra notebooks jupyter lab visualisation/p
 
 Select **Run All**. The notebook reads the paper measurements from
 `results/anchor/59fb7be/` and writes figures to `results/figures/`
-and tables to `results/tables/`.
+and tables to `results/tables/`. The paper runs used different net demand
+normalisation, so retraining can give different results.
 To plot your own run, set `USE_ANCHOR = False` and select the run under
 `results/runs/`.
 
@@ -44,8 +50,9 @@ For the Isambard run, prepare a separate Linux ARM environment in the project
 root. Use the verified CS4 dataset and the locked CUDA 12 packages. The
 training node used NVIDIA driver 580.196.07 and the JAX 0.11.1 CUDA 12 plugin.
 
-Start in a fresh CS4 project with its `.sageflex/` directory. If the two
-folders above are already present, skip the download. For offline use,
+Start in a fresh CS4 project with its `.sageflex/` directory. Use the
+current dataset with 8,500 PV profiles per split. Skip the download if
+it is already installed. For offline use,
 set `SAGEFLEX_RESOURCES` to the directory containing the profile ZIP and
 its `.sha256` file before downloading.
 
@@ -53,9 +60,6 @@ its `.sha256` file before downloading.
 uv sync --locked --extra cuda12
 uv run --no-sync sageflex download cs4_ieee8500_single_device_20261116
 ```
-
-To prepare the split archive from the original profiles, follow the
-[paper guide](https://github.com/PSALOxford/SAGEflex/blob/main/demonstration_projects/PAPER.md#prepare-offline-archives).
 
 The training script uses the CUDA asynchronous allocator with preallocation
 off. With JAX 0.11.1, `JAX_USE_SIMPLIFIED_JAXPR_CONSTANTS=true` passes large
@@ -80,9 +84,6 @@ in that folder's `run.json`. It points to the saved policy and checkpoints.
 The evaluation job defaults to `cs4_ieee8500_single_device_20261116/test`.
 To use another 31-day dataset, append `--test-data-path <folder>` after
 `"$job"`. The path is relative to the project's `data/` directory.
-Keep `source_global_step__index` in `profile_clock.csv` on its original
-timeline (35,040–38,015 for the paper test days). Restarting at zero
-repeats the training period's solar perturbations.
 
 Replaying the same job replaces its evaluation files. To keep an earlier
 evaluation, use `--stage evaluate` with a new `--output` directory.

@@ -43,6 +43,8 @@ CS4. The plotting notebooks can use saved measurements without it.
 
 Keep the verified CS1 `distnet/` package in `profiles/`. Split the original
 CS3 and CS4 packages once, preserving the final 31 days for evaluation.
+For CS4 the packager generates the 8,500 per-meter PV traces before
+verification. Only the resulting traces enter the project.
 
 ```shell
 uv run python ci/package_benchmarks.py originals/policy_gallery --split-paper-data profiles/policy_gallery
