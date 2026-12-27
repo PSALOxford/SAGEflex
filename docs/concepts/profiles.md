@@ -12,9 +12,8 @@ from Renewables.ninja, and Octopus Agile import and export tariffs.
 The series come from different years. They describe a common calendar
 for simulation, not simultaneous measurements.
 
-Use {py:func}`sageflex.init_data` to prepare the default package or
-create CSV templates. You can replace demand and solar with
-[synthetic HEDGE profiles](../tutorials/1_dataset.ipynb) and keep
+Use pandas to [split the bundled profiles](../how-to/manage-data.md). You can replace demand and solar with
+[synthetic HEDGE profiles](../tutorials/1_dataset.ipynb#generate-household-profiles-with-hedge) and keep
 the default weather and tariffs.
 
 ## Assign a source to each device

@@ -92,7 +92,7 @@ modules. To change learning rates, seeds or datasets, start a new experiment.
 ## Evaluation selection
 
 ```shell
-uv run sageflex evaluate results/runs/<run> --seeds 1001 1002
+uv run sageflex evaluate results/runs/<run> --data-path test --seeds 1001 1002
 ```
 
 The evaluator reads `selection.json`; users do not choose a policy filename.

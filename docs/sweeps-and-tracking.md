@@ -83,7 +83,7 @@ each list in a path, for example `agent_configs.0.devices.0.capacity`.
 Do not declare both `learning_rate` and `algorithm.learning_rate`: they name the
 same field. The sweep also rejects overrides of runner-owned fields, including
 training/evaluation/data-order seeds,
-dataset and split protocol (`test_fraction`, `validation_fraction`, `hours`, `dt`, the
+dataset and split protocol (`validation_fraction`, `hours`, `dt`, the
 derived `episode_length`, and `data_path`), run/tracking/storage/debug controls,
 and checkpoint or
 validation cadence. `profile_assignments.assignment.<owner>.<group>` and
@@ -92,8 +92,8 @@ change static source assignment without changing the parent's portable source
 data or split IDs. Every value in a grid spec is `Grid`, and
 `candidate_count` must equal the Cartesian product size.
 
-The base config fixes the dataset, chronological split proportions, and a positive
-`validation_fraction`; those are experiment protocol rather than hyperparameters.
+The base config fixes the training dataset and the positive `validation_fraction`
+for every candidate.
 The sweep records the base scientific config, source identity, dataset identity,
 and chronological split IDs. Each child also saves its own run bundle.
 Keep source files and datasets unchanged during the sweep.
@@ -114,19 +114,19 @@ learning rates across three training seeds, with 1000 updates per run. It then
 refits the selected configuration. `SAGEFLEX_TUTORIAL_MODE=ci` reduces this to
 two candidates and one update to check execution only. Run these commands
 from the repository root. The first command prepares and verifies eight days
-of default profiles in `data/hems`. The notebook at
-`docs/how-to/ippo-validation-sweep.ipynb` uses the same profiles.
+of default profiles in `data/hems`. This smoke example reuses those profiles
+for an in-sample check. Supply a separate dataset for held-out results.
 
 ```bash
 uv run python ci/prepare_verified_data.py docs/tutorials/examples/ippo_validation_tutorial.py
-uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py
+uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py --data-path hems
 ```
 
 The final line prints the sweep directory. To choose a name under
 `results/runs/`, run
 
 ```bash
-uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py \
+uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py --data-path hems \
   --name ippo-validation-tutorial
 ```
 
@@ -151,31 +151,28 @@ and infeasible ones by worst violation then cost. Exact ties use candidate ID.
 All declared training seeds must finish. There is no pruning callback or failed
 seed recovery. The runner propagates errors instead of changing the experiment.
 
-The controller writes and locks `selection.json` before any selected test split
-is opened. It then creates a fresh final-fit run for every declared training
-seed. The default `final_fit_data="train_only"` retains the locked training,
-validation, and test membership, so policy selection remains validation-only.
-A benchmark that explicitly declares
-`final_fit_data="train_plus_validation"` instead merges the original training
-and validation IDs into one training split, uses an empty validation split,
-records `selection_strategy="final"`, `validation_fraction=0`, and empty validation
-seeds, then refits normalization on the enlarged training set. In both modes
-the locked IDs define membership. No new proportional split is made, and
-the test IDs remain unchanged.
+The controller locks `selection.json` before opening the evaluation package
+named by `--data-path` (or `sageflex.sweep(spec, data_path="winter")`).
+It trains a fresh policy for each seed. The default `final_fit_data="train_only"`
+keeps the original training and validation episodes.
+
+To retrain on the whole training package, set
+`final_fit_data="train_plus_validation"` in `SweepSpec`. The final fit uses
+both sets of episodes, refits normalization and selects the final policy
+without further validation.
 
 All selected-seed final fits must finish before the controller opens any test
 episode. It then evaluates each final run without using test performance to
 alter the already locked candidate.
 
-The exact final-fit membership is stored in each run's `dataset.json`. Resume
-and evaluation inject those recorded IDs into the provider instead of sampling
-the proportions again.
+Each run's `dataset.json` records the episodes used for the final fit.
+Resume reuses those IDs. Evaluation reads the episodes in the specified
+`data_path` and uses the fitted normalization.
 
-`final_evaluations.json` records every final-fit run and report plus the
-cross-run mean and population standard deviation of economic cost. These are
-new ordinary run bundles under `final_runs/`; validation-stage child policies
-are never reported as the final test result. To stop after locking validation
-selection, without final fitting or test access, use:
+`final_evaluations.json` links to each run's immutable evaluation report.
+It records the mean and population standard deviation of economic cost
+across the runs in `final_runs/`. To stop after selecting a candidate,
+without fitting or evaluating a final policy, run the following command.
 
 ```bash
 sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py \

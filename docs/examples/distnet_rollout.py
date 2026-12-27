@@ -7,8 +7,10 @@ import jax
 
 from sageflex.data.assignments import build_profile_requirements
 from sageflex.data.providers import GrainEpisodeProvider
-from sageflex.data.setup import initialise_data_package
-from sageflex.data.verification import verify_data_package
+import pandas as pd
+
+from sageflex import verify_data
+from sageflex.examples import datasets
 from sageflex.envs.distnet_env import DistNetEnv, EnvironmentParameters
 from sageflex.evaluation.rollouts import collect_rollout
 from sageflex.networks.profiles import distribution_profile_requirement
@@ -43,11 +45,15 @@ def main(destination="results/distnet-rollout.gif"):
             home("home_2", capacity_kWh=10.0, max_power_kW=4.5),
         ]
         data_root = Path(folder) / "profiles"
-        answers = iter(("24", "15", "8", "no"))
-        initialise_data_package(
-            data_root, input_fn=lambda _: next(answers), print_fn=lambda _: None
-        )
-        verify_data_package(data_root, print_fn=lambda _: None)
+        data_root.mkdir()
+        for group in ("agent", "solar", "demand"):
+            frame = pd.read_csv(datasets.realistic_default() / f"{group}.csv")
+            rows = frame[frame.time_idx < 8 * 96]
+            rows.to_csv(data_root / f"{group}.csv", index=False)
+            if group == "demand":
+                network = rows.rename(columns={"device_id": "network_profile_id"})
+                network.to_csv(data_root / "distribution_demand.csv", index=False)
+        verify_data(data_root, interval_seconds=900, independent_segment_seconds=86400)
         tutorial_profile_assignments = {
             "path": data_root,
             "assignment": {
@@ -72,7 +78,6 @@ def main(destination="results/distnet-rollout.gif"):
             profile_assignments=tutorial_profile_assignments,
             episode_length=round(24 / 0.25),
             num_parallel_envs=1,
-            test_fraction=0.2,
             seed=42,
             data_storage="memory",
         ) as episode_provider:
@@ -80,7 +85,7 @@ def main(destination="results/distnet-rollout.gif"):
                 agent_configs=tutorial_agent_configs,
                 hours=24,
                 dt=0.25,
-                data_split="test",
+                data_split="train",
                 network_seed=42,
                 network_name="ieee13",
                 environment_parameters=EnvironmentParameters(

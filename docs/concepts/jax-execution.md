@@ -62,7 +62,7 @@ seeds have different meanings and are recorded separately. A custom stochastic
 function must accept and split a PRNG key; global NumPy/Python random state must
 not control compiled scientific behaviour.
 
-Seeds do not change chronological train/validation/test membership. They may
+Seeds do not change the validation boundary or the evaluation dataset. They may
 change training episode iteration, physical reset samples, policy sampling, or
 evaluation randomness according to the declared protocol.
 

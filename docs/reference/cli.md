@@ -1,49 +1,98 @@
 # Command-line interface
 
-All commands below are implemented by the installed `sageflex` executable.
-Run `uv run sageflex COMMAND --help` for the parser's current syntax.
+Run `sageflex COMMAND --help` for the options available to each command.
 
 ## Research projects
 
-In Python, use {py:func}`sageflex.init_project`.
+Choose one command below. To create a project, specify a new or empty
+directory. The Python equivalent is {py:func}`sageflex.init_project`.
+
+### Create a blank project
 
 ```shell
 sageflex init my-project
+```
+
+This creates the [project structure](#project-structure) in `my-project/`.
+Start with a configuration in `conf/` and your input profiles in `data/`.
+
+### List the available examples
+
+```shell
 sageflex init --list-demos
-sageflex init my-ev-study --demo ev_charging
+```
+
+This prints the names you can pass to `--demo`. It creates no files.
+
+### Start from one example
+
+```shell
+sageflex init my-study --demo ev_charging
+```
+
+This creates an editable [EV charging project](../tutorials/4_customisation.md)
+in `my-study/`. Change the charger model in `devices/charger.py` or compare
+the configurations in `conf/mappo.py` and `conf/maddpg.py`.
+
+### Get all demonstration projects
+
+```shell
 sageflex init paper --demos
 ```
 
-Choose a new or empty directory. The first command creates a blank research
-project. Use `--demo` to start with a specific example, or `--demos` to put
-all available projects in separate directories under the destination.
-The [training notebooks](../tutorials/index.md) run directly with the
-installed library and prepare their own three-site profiles.
+The `paper/` directory contains six independent projects. The EV charging
+tutorial uses `ev_charging/`. The five paper projects are `environment_coupling/`
+and `case_study_1/` through `case_study_4/`.
 
-From a checkout, `sageflex init` uses the local demonstration sources.
-You can redraw the anchor measurements without downloading training inputs.
-For new measurements, download the dataset in each project that needs one.
-See the {download}`paper guide <../../demonstration_projects/PAPER.md>`.
+To reproduce a paper figure, open the project's `visualisation/plot.ipynb`
+and select **Run All**. The measurements are included. For new experiments,
+see the {download}`paper guide <../../demonstration_projects/PAPER.md>` for
+datasets and hardware.
 
-An installed wheel downloads each demo from the matching GitHub release.
+A source checkout supplies the examples locally. An installed wheel
+downloads them from the matching GitHub release. The standalone
+[tutorial notebooks](../tutorials/index.md) run without `sageflex init`.
 
-Keep `.sageflex/` with each project while the library is a local dependency.
-Run `uv sync --locked` in the individual project directory.
-Use a separate virtual environment for each project.
+### Project structure
 
-The nearest `[tool.sageflex]` project owns the configuration, data and
-outputs. Put experiment settings in `conf/` and sweep specifications in
-`conf/sweeps/`. Keep custom Python packages in `algorithms/`, `devices/`,
-`envs/` and `networks/` with their `__init__.py` files. Entry points live in
-`scripts/` and plotting notebooks in `visualisation/`.
+Blank projects and examples share the same layout. A blank project starts
+with empty input and result directories. The tree omits Python package
+markers (`__init__.py`).
 
-Use the same Python imports throughout the project. For example, import
-`envs/charging_env.py` with `from envs.charging_env import ChargingEnv`.
-SAGEflex adds the project root to the import path when it loads a config
-or sweep. Each run saves a `config.py` that imports from this same project.
+```text
+my-project/
+├── README.md
+├── pyproject.toml      Project settings and dependencies
+├── uv.lock             Exact dependency versions
+├── .gitignore
+├── .sageflex/          Local copy of the library
+├── conf/               Experiment configurations
+│   └── sweeps/         Hyperparameter searches
+├── data/               Input profiles and verification records
+├── algorithms/         Custom learning algorithms
+├── devices/            Physical device models
+├── envs/               Custom environments
+├── networks/           Custom network models
+├── scripts/            Data preparation and experiment scripts
+├── visualisation/      Plotting code and notebooks
+└── results/
+    ├── runs/           Training, evaluation and sweep records
+    ├── figures/        Plots and animations
+    ├── tables/         Exported tables
+    └── anchor/         Reference measurements for comparison
+```
 
-New training and sweep records go to `results/runs/`. Use `results/figures/`
-and `results/tables/` for exports and `results/anchor/` for reference results.
+Run `uv sync --locked` inside the individual project directory to create
+its own environment. Keep `.sageflex/` with the project when copying it.
+
+SAGEflex finds the project root by looking for the nearest `pyproject.toml`
+with a `[tool.sageflex]` section. Configurations and sweeps import from that root, so
+both can use `from envs.charging_env import ChargingEnv` in the EV example.
+
+Each training run saves its own `config.py` in `results/runs/`. You can
+edit the next experiment in `conf/` and still inspect the settings used
+for an earlier run. Keeping reference measurements in `results/anchor/`
+lets you compare new results with the paper.
 
 (cli-datasets)=
 ## Data
@@ -55,8 +104,7 @@ sageflex download clnr-data
 sageflex download distnet
 sageflex download policy_gallery
 sageflex download cs4_ieee8500_single_device_20261116
-sageflex init-data [--config CONFIG]
-sageflex verify-data PATH [--config CONFIG]
+sageflex verify-data PATH [PATH ...] [--config CONFIG] [--interval-seconds N] [--independent-segment-seconds N]
 ```
 
 Run `sageflex download DATASET` from within the project that will use it.
@@ -70,13 +118,17 @@ The command verifies the download and installs the profiles in
 | `policy_gallery` | CS3 training and evaluation |
 | `cs4_ieee8500_single_device_20261116` | CS4 training and evaluation with the resampled population |
 
-`init-data` is interactive. With `--config`, the environment's agent, device,
-and network profile schemas define the questions. A relative `data_path`
-selects a folder under the project's `data/` directory. An absolute path
-selects that location directly. Without a config, the terminal
-asks for the destination and intended schemas. `verify-data` validates the
-package and writes its content-bound certificate; `--config` is required when
-the package uses project-local schemas.
+For CSVs without a manifest, specify the interval between rows in seconds.
+For independent blocks such as separate days, specify the block duration too.
+
+```shell
+sageflex verify-data data/train data/test --interval-seconds 900 --independent-segment-seconds 86400
+```
+
+The command writes `manifest.json` for standard CSV names and a
+`verification.json` certificate in each directory. For subsequent checks,
+the manifest supplies the interval and the file mapping. Add `--config`
+for custom components. See [Prepare datasets](../how-to/manage-data.md).
 
 ## Train and resume
 
@@ -101,17 +153,18 @@ Scientific configuration cannot be overridden. See
 ## Evaluate
 
 ```text
-sageflex evaluate RUN_DIR \
+sageflex evaluate RUN_DIR --data-path PATH \
   [--seeds SEED [SEED ...]] \
   [--mode {independent,chronological_carry}] \
-  [--max-episodes N] [--data-path PATH] [--stochastic] [--strict-source]
+  [--max-episodes N] [--stochastic] [--strict-source]
 ```
 
 The default is deterministic action selection with independent episode resets.
 `chronological_carry` is only for state-carry experiments whose time-series
-contract permits it. `--data-path` relocates the recorded dataset; it does not
-replace its verified content identity. `--max-episodes` must be positive.
-Use `--strict-source` to require identical package contents. By default,
+contract permits it. `--data-path` selects a verified dataset.
+Use a name relative to `data/` or an absolute path. The evaluator uses the
+normalization saved during training. `--max-episodes` must be positive.
+Use `--strict-source` to require identical SAGEflex source code. By default,
 a package-only change produces a warning if the selected implementations
 and scientific inputs match. See [source compatibility](compatibility.md).
 
@@ -132,7 +185,7 @@ traces use population summaries.
 ## Sweep and tracking
 
 ```text
-sageflex sweep SPEC [--name NAME] [--no-final-evaluation]
+sageflex sweep SPEC [--name NAME] (--data-path PATH | --no-final-evaluation)
 ```
 
 `SPEC` defines one `SweepSpec` named `sweep`. Use `--name experiment_1` to write

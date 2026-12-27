@@ -250,9 +250,8 @@ mode, `transmission_line_current_A` and `transmission_line_loading` are
 the worst two-ended current loading. The topology animation renders the
 transmission mesh and all configured distribution feeders.
 
-Use {doc}`../reproducibility/joint-constraints` for the current five-feeder
-validation example, or the smaller {download}`three-feeder configuration <../reproducibility/prdl_gradmap_three_feeders.py>`
-with {doc}`../reproducibility/multiple-feeders`. This model still has no
+See {doc}`../tutorials/2_13_training_transdistnet_gradmap` for a coupled
+dispatch example. This model has no
 transmission-to-feeder voltage feedback, generator reactive limits, dedicated
 shield, or formal feasibility guarantee.
 
@@ -286,10 +285,7 @@ The shared constructor parameters and callable methods are in
 environment-contract
 devices
 networks
-../custom-environment
-../custom-network-block
 ../how-to/add-device
 ../how-to/add-environment
-../how-to/custom-hems
 ../how-to/add-network
 ```

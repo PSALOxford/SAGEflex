@@ -17,8 +17,8 @@ run the code below or download {download}`quickstart.py` and run
 :start-at: import sageflex
 :::
 
-`three_site_dispatch` prepares the profiles in `data/three_sites/` and returns
-an editable configuration. Here the first site has a 2,000 kWh battery.
+`three_site_dispatch` returns an editable configuration. It prepares nine days in
+`data/three_sites/train/` and three in `data/three_sites/test/`. Here the first site has a 2,000 kWh battery.
 Change the learning rate or the device ratings and call `train` again to run
 another experiment. Each run keeps its own settings. You can do this in a
 notebook without creating a Python file.

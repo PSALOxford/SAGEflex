@@ -14,17 +14,15 @@ validation episodes to choose a policy and reserve the test set for
 
 ## Start one run
 
-In a research project, save the [HEMS example](how-to/configure-experiment.md)
-as `conf/ippo.py`. Initialize and verify its profiles before training.
+Save the [HEMS configuration](how-to/configure-experiment.md) as
+`conf/ippo.py`. Set `data_path="train"` to use the
+[verified profiles](how-to/manage-data.md) in `data/train`.
 
 ```shell
-uv run sageflex init-data --config conf/ippo.py
-uv run sageflex verify-data data/hems \
-  --config conf/ippo.py
 uv run sageflex train conf/ippo.py
 ```
 
-The last line prints `Run bundle: results/runs/<run>`. Keep that directory: it is the
+This command prints `Run bundle: results/runs/<run>`. Keep that directory: it is the
 source of truth for evaluation, resume, metrics, configuration, source, data,
 and optional tracking.
 
@@ -53,7 +51,7 @@ For a project-specific reader, set `episode_provider_factory` in the Python
 config to an importable function. Its signature is:
 
 ```python
-def provider_factory(config, *, purpose, config_path, data_path, saved_split_episode_ids):
+def provider_factory(config, *, purpose, config_path, data_path, saved_split_episode_ids, normalization_stats):
     ...
 ```
 
@@ -63,7 +61,7 @@ mapping, chronological split IDs, training-only normalization, resumable
 Implement `get_episode_profiles` and `get_episode_metadata`; the base class
 combines them in `get_episode`. For state-carry evaluation, implement
 `contiguous` with the source's continuous-segment boundaries.
-Forward the saved split IDs and any data-path override when constructing the
+Forward the saved split IDs, training normalization and dataset path when constructing the
 underlying reader. The run's `config.py` imports the factory from your
 project. Keep the factory module available so evaluation and resume can
 rebuild the reader.
@@ -179,13 +177,40 @@ inference parameters only.
 
 ## Select a policy without test leakage
 
-The default `selection_strategy="final"` selects the last training policy
-directly. It needs no validation split, validation seeds or feasibility tolerance.
+Set a positive `validation_fraction` and non-empty `validation_seeds` to
+monitor performance on held-out episodes. SAGEflex evaluates the same
+chronological episodes at update zero, every `validation_interval_chunks`
+chunks and at the last update. Training continues to the configured budget.
 
-With `selection_strategy="validation"`, set a positive `validation_fraction`
-and non-empty `validation_seeds`. SAGEflex evaluates update zero and later
-validation boundaries on the same chronological episodes. Training continues
-to the configured budget.
+The default `selection_strategy="final"` always selects the last policy.
+Monitoring is optional and needs no feasibility tolerance. A positive
+validation fraction still reserves episodes even if the seed list is empty.
+Use `selection_strategy="validation"` to rank checkpoints instead. This
+requires both a validation split and validation seeds.
+
+```python
+config.selection_strategy = "final"
+config.validation_fraction = 0.2
+config.validation_seeds = (101, 102)
+config.validation_interval_chunks = 10
+training = sageflex.train(config)
+print(training.selected_step, training.validation_score)
+print(training.aggregate.episode_return_mean)
+print(training.aggregate.economic_cost_mean)
+print(training.aggregate.normalized_constraint_violation_mean)
+```
+
+The summary shows validation means for the selected policy. The same fields
+in `sageflex.evaluate(training.run_directory, data_path="test").aggregate` describe test episodes.
+Primal-dual policies have no fixed-penalty return, so `episode_return_mean` is
+`None`. Without validation, `training.aggregate` and `training.validation_score`
+are `None`. The last training chunk has its own metrics in `training.metric_summary`.
+
+For `reward`, `validation_score` is mean episode return. For `constraint`, it is
+mean economic cost. Constraint ranking uses
+`training.aggregate.normalized_constraint_violation_worst_seed` for feasibility.
+The summary shows this separately from the mean. The full validation history
+is in `metrics.jsonl`.
 
 | Training algorithm | Default `selection_criterion` | Other supported criterion |
 | --- | --- | --- |
@@ -194,7 +219,7 @@ to the configured budget.
 
 - **Reward** maximizes mean validation episode return, including fixed
   constraint penalties. Each validation seed has equal weight.
-- **Constraint** requires `feasibility_tolerance`. A checkpoint is feasible if
+- **Constraint** ranking requires `feasibility_tolerance`. A checkpoint is feasible if
   the largest seed mean of total normalized violation is at most the tolerance.
   Feasible checkpoints rank first, by lower mean economic cost and then lower
   violation. Infeasible checkpoints rank by lower violation and then lower cost.
@@ -262,19 +287,6 @@ before interpreting the run. Training never switches solvers automatically.
 Primal-dual optimization is a constraint-handling framework, not a formal
 safety shield. Report held-out physical-unit violations and applicability,
 not only the learned multipliers.
-
-For the current five-feeder/case30 PRDL GradMAP example, start with
-{doc}`reproducibility/joint-constraints`. It reports each constraint separately
-and retains the small SOC residual; results cover one training seed and
-validation, not a replicated cross-season benchmark.
-
-For a smaller coupled IEEE13/case14 configuration with explicit cuDSS solvers,
-see {doc}`reproducibility/coupled-gradmap`. It distinguishes fixed penalties
-from dual learning rates and explains their constraint tradeoffs.
-
-For three independently connected IEEE13 feeders with branch-specific
-transmission current limits, use {doc}`reproducibility/multiple-feeders`.
-It keeps voltage constraints and records separate feeder dispatch diagnostics.
 
 A lower bill can come from leaving batteries depleted. Check terminal SOC and
 temperature targets, network limits, and dispatch alongside cost. Device-local

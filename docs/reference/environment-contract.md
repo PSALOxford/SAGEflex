@@ -125,7 +125,7 @@ Use `validate_env` explicitly when you want an interface check.
 and after each transition. Its fixed width `S` is independent of the local
 observation widths. The default concatenates locals in agent order; a custom
 implementation may expose current critic-only state without changing actor
-inputs. See [the authoring examples](../custom-environment.md#centralized-information).
+inputs. See {doc}`../how-to/add-environment`.
 
 Device ownership does not by itself make a constraint applicable at every
 step. A `ConstraintSpec(terminal=True)` contributes a checking opportunity

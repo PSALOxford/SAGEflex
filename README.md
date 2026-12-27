@@ -135,23 +135,31 @@ from sageflex.examples import three_site_dispatch
 
 config = three_site_dispatch(HEMS, IPPO, training_updates=2, num_parallel_envs=4)
 training = sageflex.train(config)
-sageflex.evaluate(training.run_directory)
+sageflex.evaluate(training.run_directory, data_path="three_sites/test")
 ```
 
 ### Start a research project
 
+One command creates a blank project in `my-project/`.
+
 ```shell
 sageflex init my-project
-sageflex init --list-demos
-sageflex init my-study --demo ev_charging
-sageflex init paper --demos
 ```
 
-The first command creates a blank project. The other commands list or
-create demonstration projects. See the
-[CLI reference](docs/reference/cli.md#research-projects) for the project
-structure and the [paper guide](demonstration_projects/PAPER.md) for
-input data and hardware.
+Put experiment settings in `conf/`, input profiles in `data/` and plotting
+notebooks in `visualisation/`. Each training run saves its configuration
+and checkpoints under `results/runs/`.
+
+Each command below works independently.
+
+| Command | What it does |
+| --- | --- |
+| `sageflex init --list-demos` | Lists available examples without creating any files. |
+| `sageflex init my-study --demo ev_charging` | Creates the [EV charging project](docs/tutorials/4_customisation.md) in `my-study/`. |
+| `sageflex init paper --demos` | Creates all six projects under `paper/`, each in its own directory. |
+
+[Project structure](docs/reference/cli.md#project-structure) ·
+[Reproduce the paper figures](demonstration_projects/PAPER.md)
 
 ## Policy visualisation
 
@@ -178,9 +186,9 @@ animation = sageflex.animate_run("results/runs/<run>", save_path="dispatch.gif")
 
 ## Tutorials
 
-1. [Plot and verify the default dataset and HEDGE profiles](docs/tutorials/1_dataset.ipynb).
+1. [Plot and verify the default dataset and generate profiles with HEDGE](docs/tutorials/1_dataset.ipynb).
 2. [Train IPPO, MAPPO, QMIX or GradMAP](docs/tutorials/index.md#2-train-a-policy) and [compare parameter sharing strategies](docs/tutorials/2_09_training_distnet_mappo_heterogeneous.ipynb).
-3. [Tune MAPPO learning rates and batch sizes](docs/tutorials/3_tuning_distnet_mappo.ipynb).
+3. [Tune MAPPO's learning rate, minibatch size and entropy coefficient](docs/tutorials/3_tuning_distnet_mappo.ipynb).
 4. [Build an EV charging experiment with MADDPG](docs/tutorials/4_customisation.md) in the [EV charging project](demonstration_projects/ev_charging/README.md).
 5. [Batch power flows and gradients for distribution and transmission grids](docs/tutorials/5_standalone_power_flow.ipynb).
 
