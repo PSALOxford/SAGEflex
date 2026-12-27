@@ -181,4 +181,4 @@ def prepare(destination=Path("data/coupling_illustration"), *, print_fn=print):
             pd.DataFrame({
                 "network_profile_id": "illustration", "time_idx": time, "demand__unitless": demand,
             }).to_csv(folder / f"{network}_demand.csv", index=False)
-        sageflex.verify_data(folder, interval_seconds=3600, print_fn=print_fn)
+    sageflex.verify_data(destination, dt=1.0, print_fn=print_fn)

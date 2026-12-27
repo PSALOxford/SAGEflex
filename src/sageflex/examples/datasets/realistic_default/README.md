@@ -37,8 +37,8 @@ are regional signals with one source ID, so realistic use normally selects
 `shared` or `sample_with_replacement` for those groups. Copying the same
 regional trace under 20 different IDs would not create independent data.
 
-Write the selected rows to your project and verify each directory with
-`sageflex verify-data PATH --interval-seconds 900 --independent-segment-seconds 86400`.
+Write the selected rows to `data/train/` and any evaluation folders. Verify them together with
+`sageflex verify-data data --dt 0.25 --independent-segment-hours 24`.
 
 ## Rebuild
 

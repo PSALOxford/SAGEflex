@@ -34,7 +34,7 @@ def verified_profile_files(folder: Path) -> list[Path]:
 def split_paper_data(source: Path, destination: Path) -> None:
     """Reserve the last days of the original annual profiles for evaluation."""
     import pandas as pd
-    from sageflex.data.verification import verify_data_package
+    from sageflex import verify_data
 
     verified_profile_files(source)
     manifest = json.loads((source / "manifest.json").read_text())
@@ -65,8 +65,7 @@ def split_paper_data(source: Path, destination: Path) -> None:
         project = Path(__file__).resolve().parents[1] / "demonstration_projects/case_study_4"
         settings = run_path(str(project / "conf/config.py"))["experiment"](feeders=2, agents_per_feeder=3)
         config = settings["algorithm"].config_class(**settings)
-    for folder in (train, test):
-        verify_data_package(folder, config=config)
+    verify_data(destination, config=config)
 
 
 def write_archive(stem: str, inputs: dict[str, Path]) -> None:

@@ -47,7 +47,7 @@ for folder, days in ((train, slice(0, 9)), (train.parent / "test", slice(9, 12))
         "device_id": np.repeat([f"home_{i:02d}" for i in range(len(selected))], selected.shape[1]),
         "demand__unitless": selected.ravel(),
     }).to_csv(folder / "demand.csv", index=False)
-    sageflex.verify_data(folder, config=config, interval_seconds=1800, independent_segment_seconds=86400)
+sageflex.verify_data(train.parent, config=config, independent_segment_hours=24)
 
 with sageflex.build_episode_provider(config, purpose="training") as provider:
     demand_plan = provider.profile_plan.group("demand")

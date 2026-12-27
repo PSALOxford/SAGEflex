@@ -15,7 +15,7 @@ def prepare_profiles(config, *, print_fn=print):
     for folder, start, stop in ((train, 0, 9), (train.parent / "test", 9, 12)):
         folder.mkdir(parents=True)
         _write_profiles(folder, daily, scales[start:stop], start, stop)
-        sageflex.verify_data(folder, config=config, interval_seconds=3600, print_fn=print_fn)
+    sageflex.verify_data(train.parent, config=config, dt=1.0, print_fn=print_fn)
     return train
 
 

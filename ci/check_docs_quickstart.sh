@@ -18,8 +18,11 @@ uv run --project "$REPO_ROOT" python "$REPO_ROOT/docs/quickstart.py"
 run_cli() {
     uv run --project "$REPO_ROOT" sageflex "$@"
 }
+mkdir cli
+cd cli
 config=ippo_smoke_2node.py
 cp "$REPO_ROOT/tests/configs/hems/$config" .
+echo 'config["data_path"] = "train"' >> "$config"
 uv run --project "$REPO_ROOT" python - <<'PY'
 from pathlib import Path
 
@@ -28,14 +31,14 @@ from sageflex.examples.datasets import realistic_default
 
 for path in realistic_default().glob("*.csv"):
     frame = pd.read_csv(path)
-    for name, start, stop in (("hems", 0, 6), ("winter", 6, 7), ("summer", 7, 8)):
+    for name, start, stop in (("train", 0, 6), ("winter", 6, 7), ("summer", 7, 8)):
         folder = Path("data") / name
         folder.mkdir(parents=True, exist_ok=True)
         frame[(frame.time_idx >= start*96) & (frame.time_idx < stop*96)].to_csv(
             folder / path.name, index=False,
         )
 PY
-run_cli verify-data data/hems data/winter data/summer --interval-seconds 900 --independent-segment-seconds 86400 --config "$config"
+run_cli verify-data data --dt 0.25 --independent-segment-hours 24 --config "$config"
 
 training_output="$(run_cli train "$config")"
 printf '%s\n' "$training_output"

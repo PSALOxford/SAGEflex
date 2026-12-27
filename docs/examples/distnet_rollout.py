@@ -44,7 +44,7 @@ def main(destination="results/distnet-rollout.gif"):
             home("home_1", capacity_kWh=9.0, max_power_kW=4.0),
             home("home_2", capacity_kWh=10.0, max_power_kW=4.5),
         ]
-        data_root = Path(folder) / "profiles"
+        data_root = Path(folder) / "train"
         data_root.mkdir()
         for group in ("agent", "solar", "demand"):
             frame = pd.read_csv(datasets.realistic_default() / f"{group}.csv")
@@ -53,7 +53,7 @@ def main(destination="results/distnet-rollout.gif"):
             if group == "demand":
                 network = rows.rename(columns={"device_id": "network_profile_id"})
                 network.to_csv(data_root / "distribution_demand.csv", index=False)
-        verify_data(data_root, interval_seconds=900, independent_segment_seconds=86400)
+        verify_data(folder, dt=0.25, independent_segment_hours=24)
         tutorial_profile_assignments = {
             "path": data_root,
             "assignment": {
