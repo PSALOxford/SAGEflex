@@ -70,7 +70,7 @@ my-project/
 │   └── sweeps/         Hyperparameter searches
 ├── data/               Input profiles and verification records
 ├── algorithms/         Custom learning algorithms
-├── devices/            Physical device models
+├── devices/            Custom physical device models
 ├── envs/               Custom environments
 ├── networks/           Custom network models
 ├── scripts/            Data preparation and experiment scripts
@@ -86,8 +86,9 @@ Run `uv sync --locked` inside the individual project directory to create
 its own environment. Keep `.sageflex/` with the project when copying it.
 
 SAGEflex finds the project root by looking for the nearest `pyproject.toml`
-with a `[tool.sageflex]` section. Configurations and sweeps import from that root, so
-both can use `from envs.charging_env import ChargingEnv` in the EV example.
+with a `[tool.sageflex]` section. Configurations and sweeps import from
+that root, so both can use `from envs.charging_env import ChargingEnv`
+in the EV example.
 
 Each training run saves its own `config.py` in `results/runs/`. You can
 edit the next experiment in `conf/` and still inspect the settings used

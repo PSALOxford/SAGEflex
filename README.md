@@ -41,10 +41,10 @@ networks and coupled transmission and distribution networks.
 | Environment | What couples the agents? |
 | --- | --- |
 | `HEMS` | Import and export limits at a shared point of common coupling (PCC). |
-| `DistNetEnv` | Node voltage limits in a distribution network. |
+| `DistNetEnv` | Distribution network constraints (voltage can be the main issue). |
 | `TransDistNetEnv` | Distribution network constraints and shared transmission line flow and voltage limits. |
 
-[Compare battery dispatch with and without the grid penalty](docs/concepts/representative-environments.md#battery-dispatch).
+[Compare battery dispatch with and without the grid penalty for constraint violation at different scales](docs/concepts/representative-environments.md#battery-dispatch).
 
 ### End-to-end GPU JIT
 
@@ -168,7 +168,7 @@ Each command below works independently.
 | --- | --- |
 | `sageflex init --list-demos` | Lists available examples without creating any files. |
 | `sageflex init my-study --demo ev_charging` | Creates the [EV charging project](docs/tutorials/4_customisation.md) in `my-study/`. |
-| `sageflex init paper --demos` | Creates all six projects under `paper/`, each in its own directory. |
+| `sageflex init paper --demos` | Creates all six demonstration projects under `paper/`, each in its own directory. |
 
 [Project structure](docs/reference/cli.md#project-structure) ·
 [Reproduce the paper figures](demonstration_projects/PAPER.md)
