@@ -9,9 +9,9 @@ state and learning signals.
 
 | Environment | System boundary | Network order | Global constraints |
 | --- | --- | --- | --- |
-| `HEMS` | Agent meters behind one aggregate connection | Sum meter P/Q in a copper plate | forward/reverse PCC capacity |
-| `DistNetEnv` | Agent meters placed on one unbalanced three-phase feeder | Feeder power flow | worst bus-voltage excursion |
-| `TransDistNetEnv` | One or more feeders, each embedded at a distinct transmission bus | Independent distribution solves, then one transmission solve | distribution voltage; transmission voltage; optional MVA or branch-current limits |
+| `HEMS` | Devices behind a shared point of common coupling (PCC) | Sum active and reactive power across meters | PCC import and export limits |
+| `DistNetEnv` | Sites along a local distribution network | Unbalanced three-phase AC power flow | Node voltage limits |
+| `TransDistNetEnv` | Distribution networks connected at distinct transmission buses | Independent distribution solves, then one transmission solve | Distribution and transmission voltage limits, optional apparent power or line current limits |
 
 ## Shared agent and device boundary
 

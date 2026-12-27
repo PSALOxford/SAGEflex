@@ -406,42 +406,89 @@ def target_headroom(environment, traces):
 
 
 def plot_connections(ax, environment):
-    """Locate sites A, B and C on the networks used in Figure 4."""
-    ax.set(xlim=(0, 53), ylim=(33, 0))
+    """Show the common PCC, one IEEE13 network or three connected to Case30."""
+    ax.set(xlim=(0, 62), ylim=(55, 0))
     ax.set_axis_off()
-    grey = "#687580"
+    ink, wire, site = "#203747", "#627989", "#177969"
+
+    def label(x, y, text):
+        ax.text(x, y, text, fontsize=6.7, color=ink, ha="center", va="center")
+
+    def marker(x, y, size=3.7):
+        ax.plot(x, y, "s", ms=size, color=site, mec="white", mew=0.45, zorder=6)
+
+    def ieee13(x, top, scale, *, compact=False):
+        # The same IEEE13 single-line diagram is used at both scales.
+        nodes = {
+            650: (0, 0), 632: (0, 10), 645: (-13, 10), 646: (-25, 10),
+            633: (12, 10), 634: (25, 10), 671: (0, 27), 680: (0, 40),
+            684: (-13, 27), 611: (-25, 27), 652: (-21, 37),
+            692: (12, 27), 675: (25, 27),
+        }
+        # Compress the main trunk below the PCC in the middle panel.
+        rows = {0: 19, 10: 26, 27: 35, 37: 43, 40: 44}
+        xy = {
+            bus: (x + scale * dx, top + scale * dy if compact else rows[dy])
+            for bus, (dx, dy) in nodes.items()
+        }
+        paths = [(650, 632, 671, 680), (646, 645, 632, 633, 634),
+                 (611, 684, 671, 692, 675), (684, 652)]
+        for path in paths:
+            ax.plot(*zip(*(xy[bus] for bus in path)), color=wire, lw=0.42 if compact else 0.75)
+        ax.plot(*zip(*xy.values()), "o", mfc="white", mec=wire,
+                ms=1.1 if compact else 2.5, mew=0.38 if compact else 0.6)
+        if compact:
+            marker(*xy[675], 2.4)
+        else:
+            # Transformer between buses 633 and 634.
+            ax.plot([47, 52], [26, 26], color="white", lw=1)
+            ax.plot([48.5, 50.5], [26, 26], "o", ms=4, mfc="none", mec=wire, mew=0.55)
+            for bus in (632, 675, 680):
+                marker(*xy[bus])
+
+    def pcc():
+        ax.plot(31, 7, "o", mec=ink, mfc="white", ms=9, mew=0.7, zorder=4)
+        t = np.linspace(-np.pi, np.pi)
+        ax.plot(31 + t, 7 - 1.4 * np.sin(t), lw=0.6, color=ink, zorder=5)
+        ax.plot([31, 31], [11.5, 19], color=wire, lw=0.7)
+        ax.plot(31, 19, "o", mfc="white", mec=ink, ms=3, mew=0.7, zorder=5)
+        label(42, 19, "PCC")
+
     if environment == "hems":
-        ax.text(26.5, 5, "PCC", ha="center", va="center", fontsize=7)
-        ax.plot([7, 46], [15, 15], color=grey, lw=0.9)
-        ax.vlines([7, 26.5, 46], [15, 10, 15], 22, color=grey, lw=0.6)
-        sites = [(7, 22, "A"), (26.5, 22, "B"), (46, 22, "C")]
+        pcc()
+        ax.plot([31, 31], [19, 27], color=wire, lw=0.7)
+        ax.plot([7, 55], [27, 27], color=ink, lw=1.35)
+        for x, name in zip((10, 31, 52), "ABC"):
+            ax.plot([x, x], [27, 43], color=wire, lw=0.7)
+            marker(x, 43)
+            label(x, 51, name)
     elif environment == "distribution":
-        # Only the paths from the source through 632 and 671 to the two ends.
-        ax.plot([26.5, 26.5], [2, 14], color=grey, lw=0.7)
-        ax.plot([8, 26.5, 45], [22, 14, 22], color=grey, lw=0.7)
-        ax.plot(26.5, 14, "o", color=grey, ms=2)
-        ax.text(23, 7, "A (632)", ha="right", va="center", fontsize=7)
-        sites = [(26.5, 7, ""), (8, 22, "B (675)"), (45, 22, "C (680)")]
+        ieee13(31, 3, 1)
+        pcc()
+        label(18, 30.5, "A (632)")
+        label(52, 42, "B (675)")
+        label(31, 51, "C (680)")
     else:
         from pypower.case30 import case30
 
-        # Coordinates in bus-number order. Use the actual Case30 branch list.
+        # Bus numbers index the drawing. Highlight the monitored branch 21–22.
         xy = np.array([
-            (1, 9), (3, 15), (7, 4), (11, 9), (1, 21), (11, 16), (6, 22),
-            (10, 21), (15, 12), (23, 16), (16, 8), (19, 4), (14, 1), (24, 1),
-            (32, 4), (24, 7), (23, 11), (32, 8), (32, 12), (30, 15),
-            (26, 22), (35, 21), (38, 5), (38, 16), (43, 17), (46, 12),
-            (46, 23), (14, 24), (51, 16), (52, 22),
+            (9, 7), (9, 14), (16, 3), (16, 10), (3, 20), (16, 17), (10, 24),
+            (16, 24), (23, 21), (31, 17), (23, 25), (24, 6), (24, 2),
+            (31, 2), (38, 6), (24, 11), (28, 11), (35, 10), (39, 14), (36, 17),
+            (31, 24), (41, 24), (46, 6), (46, 17), (53, 17), (58, 12),
+            (53, 23), (20, 28), (59, 23), (52, 29),
         ])
         branches = case30()["branch"][:, :2].astype(int) - 1
-        ax.plot(*xy[branches].T, color="#9da6ae", lw=0.45)
-        ax.plot(*xy.T, "o", color=grey, ms=1.3)
-        limited_branch = np.array([21, 22]) - 1
-        ax.plot(*xy[limited_branch].T, color="#b34132", lw=1.5)
-        sites = [(*xy[bus - 1], f"{name} ({bus})") for name, bus in zip("ABC", (7, 21, 30))]
-    for x, y, name in sites:
-        ax.plot(x, y, "s", color="#172c3a", ms=3)
-        ax.text(min(x, 46), 29.5, name, ha="center", va="center", fontsize=7)
+        ax.plot(*xy[branches].T, color=wire, lw=0.44)
+        ax.plot(*xy[[21 - 1, 22 - 1]].T, color="#bd4937", lw=1.35)
+        ax.plot(*xy.T, "o", mfc="white", mec=ink, mew=0.42, ms=1.65)
+        for bus, name in zip((7, 21, 30), "ABC"):
+            x, y = xy[bus - 1]
+            ax.plot([x, x], [y, 34], color=wire, lw=0.52, ls=(0, (1.5, 1.5)), zorder=0)
+            ieee13(x, 34, 0.29, compact=True)
+            label(x, 51, f"{name} ({bus})")
+
 
 
 @plt.rc_context()
@@ -455,7 +502,7 @@ def plot_dispatch(output, *, save_figure=True):
         "ytick.labelsize": 7, "axes.edgecolor": "#383838", "text.color": "#1b1b1b",
         "axes.unicode_minus": True,
     })
-    width, height = 234, 301  # Points, with panel positions measured from the top left.
+    width, height = 234, 324  # Points, with panel positions measured from the top left.
     fig = plt.figure(figsize=(width / 72, height / 72))
     hours = np.arange(25)
     grey, teal, limit_colour = "#727880", "#26796b", "#242424"
@@ -516,23 +563,23 @@ def plot_dispatch(output, *, save_figure=True):
         handletextpad=0.46, fontsize=7.6,
     )
 
-    label(5, 143, "Battery power (kW)", rotation=90, fontsize=7.6)
+    label(5, 165, "Battery power (kW)", rotation=90, fontsize=7.6)
     network_titles = ("Total PCC power (kW)", "Phase voltage (pu)", "Current / limit (%)")
     for column, (environment, title) in enumerate(zip(ENVIRONMENTS, TITLES)):
         left = 34 + 71 * column
         centre = left + 26.5
         label(centre, 61, title, weight="bold", fontsize=7.7)
         connections = fig.add_axes([0, 0, 1, 1])
-        place_panel(connections, left, 66, 53, 33)
+        place_panel(connections, centre - 31, 66, 62, 55)
         plot_connections(connections, environment)
-        label(centre, 194, network_titles[column], fontsize=7.35)
+        label(centre, 216, network_titles[column], fontsize=7.35)
         with (
             np.load(output / f"{environment}_ignored.npz") as ignored,
             np.load(output / f"{environment}_limited.npz") as limited,
         ):
             policies = ((False, ignored), (True, limited))
             for row, battery in enumerate(BATTERIES):
-                top = 103 + 29 * row
+                top = 125 + 29 * row
                 ax = panel(left, top, 53, 22, (-320, 320), (-250, 0, 250))
                 ax.tick_params(labelleft=column == 0)
                 ax.axhline(0, color="#b7b7b7", lw=0.44)
@@ -542,11 +589,9 @@ def plot_dispatch(output, *, save_figure=True):
                     plot_trace(ax, trace["device_action_power_kW"][:, battery], with_penalty)
 
             if environment == "hems":
-                ax = panel(left, 204, 53, 74, (-1550, 1180), (-1500, -600, 0, 800), show_time=True)
+                ax = panel(left, 226, 53, 74, (-1550, 1180), (-1500, -600, 0, 800), show_time=True)
                 for with_penalty, trace in policies:
-                    # The paper's ec4c6cd archive predates the slack field name.
-                    key = "slack_power_kW" if "slack_power_kW" in trace else "substation_power_kW"
-                    power = trace[key]
+                    power = trace["slack_power_kW"]
                     shade_excess(ax, np.minimum(power, -600), -600)
                     shade_excess(ax, np.maximum(power, 800), 800)
                     plot_trace(ax, power, with_penalty)
@@ -554,7 +599,7 @@ def plot_dispatch(output, *, save_figure=True):
             elif environment == "distribution":
                 for row, phase in enumerate("ABC"):
                     ax = panel(
-                        left, 204 + 26 * row, 53, 22, (0.916, 1.084), (0.95, 1.05),
+                        left, 226 + 26 * row, 53, 22, (0.916, 1.084), (0.95, 1.05),
                         show_time=row == 2,
                     )
                     ax.tick_params(axis="y", labelsize=6.4)
@@ -570,7 +615,7 @@ def plot_dispatch(output, *, save_figure=True):
                         plot_range(ax, low, high, with_penalty, 0.6)
                     plot_limits(ax, 0.95, 1.05)
             else:
-                ax = panel(left, 204, 53, 74, (-5, 132), (0, 50, 100), show_time=True)
+                ax = panel(left, 226, 53, 74, (-5, 132), (0, 50, 100), show_time=True)
                 for with_penalty, trace in policies:
                     loading = 100 * trace["transmission_line_loading"]
                     low, high = loading.min(axis=(1, 2)), loading.max(axis=(1, 2))
@@ -578,7 +623,7 @@ def plot_dispatch(output, *, save_figure=True):
                     plot_range(ax, low, high, with_penalty, 0.83)
                 plot_limits(ax, 100)
 
-    label(131, 295, "Time (h)", fontsize=7.7)
+    label(131, 317, "Time (h)", fontsize=7.7)
     if save_figure:
         save_column(fig, output, "dispatch")
     return fig

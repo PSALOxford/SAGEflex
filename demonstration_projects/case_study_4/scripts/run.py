@@ -13,11 +13,10 @@ import numpy as np
 import sageflex
 from conf.config import fleet_sample_arrays
 
-PAPER_RECORDS = ROOT / "results/anchor/isambard-20261216"
-FLEET_RECORD = ROOT / "results/anchor/training/fleet-sampling.npz"
+PAPER_RECORDS = ROOT / "results/anchor/59fb7be"
 
 
-def plot_paper(output, records=PAPER_RECORDS, fleet=FLEET_RECORD):
+def plot_paper(output, records=PAPER_RECORDS):
     from scripts import (
         topology,
         learning_curves,
@@ -34,7 +33,7 @@ def plot_paper(output, records=PAPER_RECORDS, fleet=FLEET_RECORD):
     held_out_metrics.write_table(
         metrics["test_scores"], metrics["network_failures"], output
     )
-    topology.plot_topology(fleet, output)
+    topology.plot_topology(records / "fleet-sampling.npz", output)
 
 
 if __name__ == "__main__":
@@ -68,7 +67,7 @@ if __name__ == "__main__":
 
                 arrays = learning_arrays(args.run, args.output / "baseline")
                 np.savez_compressed(args.output / "training.npz", **arrays)
-                plot_paper(args.output / "figures", args.output, args.output / "fleet-sampling.npz")
+                plot_paper(args.output / "figures", args.output)
         elif stage == "train":
             config_path = args.config or args.output / "config.py"
             if args.resume is None and args.config is None:

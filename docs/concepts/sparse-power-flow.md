@@ -1,8 +1,8 @@
 # Differentiable sparse AC power flow
 
-How much does a change in demand affect substation imports? SAGEflex
-solves the AC equations and differentiates the solution with respect to
-the inputs. You can use the solver without a training run or a dataset.
+SAGEflex solves the AC power flow equations and differentiates them
+implicitly at the converged solution. You can use the solver independently
+of the learning algorithms.
 
 The default sparse direct solver, `native_lu`, uses native JAX operations.
 It has no CUDA or cuDSS dependency. JAX compiles the same equations for
@@ -11,9 +11,9 @@ you change backend.
 
 ## From a power flow to a sensitivity
 
-Scale the active and reactive parts of each load together. Keep the wye
-and delta connections separate. The derivative below measures the change
-in feeder import in kW per unit change in the common load multiplier.
+Scale all wye and delta loads together. The derivative gives the change
+in active power supplied at the slack bus, in kW, per unit change in the
+load multiplier.
 
 ```python
 import jax
@@ -78,7 +78,7 @@ F_x^\top\lambda=\nabla_x c,\qquad
 $$
 
 The adjoint uses the Jacobian of the full equations at the solution.
-For a feeder, this includes the dependence of load currents on voltage.
+For a distribution network, this includes the dependence of load currents on voltage.
 The reverse pass does not need a tape of every nonlinear iteration.
 The derivative assumes a fixed topology and operating regime.
 

@@ -5,8 +5,9 @@ html_theme.sidebar_secondary.remove: true
 # Grid-edge flexibility at scale
 
 ::::{container} sf-intro
-SAGEflex combines multi-agent learning with
-[differentiable sparse AC power flow in native JAX](concepts/sparse-power-flow.md), so you can train grid controllers on CPUs, NVIDIA and AMD GPUs, or Google TPUs.
+SAGEflex is an accelerator-agnostic platform built on open-source JAX.
+It combines multi-agent learning with [differentiable AC power flow](concepts/sparse-power-flow.md)
+for grid-edge coordination.
 
 :::{container} sf-actions
 [Install](installation.md)
@@ -18,23 +19,23 @@ SAGEflex combines multi-agent learning with
 
 :::{figure} /_static/gallery/million_agents_topology.png
 :class: sf-topology
-:alt: 120 IEEE8500 feeders connected to one high-voltage bus, with one feeder enlarged below.
+:alt: 120 IEEE8500 distribution networks share a high voltage bus. The inset shows one distribution network.
 :width: 100%
 
-[A million agents on a million-node network (120 coupled IEEE8500 feeders)](reproducibility/index.md#fleet-control)
+[Using four GH200 GPUs, SAGEflex trained 1,020,000 agents without parameter sharing on a 1,024,206-node network in 1.82 hours.](reproducibility/index.md#fleet-control)
 :::
 
-## JAX-native differentiable sparse AC power flow
+## JAX-native sparse AC power flow
 
 ::::{container} sf-example
 :::{container} sf-instructions
-The solver uses native JAX for both AC power flow and its gradients through implicit differentiation.
-It has no dependency on CUDA or cuDSS. You can target CPUs,
-AMD and NVIDIA GPUs, and TPUs through [JAX backends](installation.md#choose-a-backend).
+SAGEflex solves AC power flow for balanced transmission networks and
+unbalanced three-phase distribution networks. It differentiates the
+power flow equations implicitly at the converged solution.
 
-On an RTX PRO 5000 Blackwell at batch size 100, native JAX beat cuDSS
-on all 72 matched networks. Geometric mean speedups were **1.55× for
-transmission** and **1.26× for distribution**.
+On an NVIDIA RTX PRO 5000 Blackwell at batch size 100, geometric mean
+speedups over NVIDIA cuDSS were **1.55×** for transmission and **1.26×**
+for distribution.
 
 [Solve a network](how-to/solve-power-flow.md) · [Compare solvers](reproducibility/power-flow-solvers.md)
 :::
@@ -67,23 +68,23 @@ policy for two updates. Evaluate the saved policy on held-out days.
 :::
 ::::
 
-## Three scales of grid control
+## Three scales of grid-edge coordination
 
 ::::{container} sf-scales
 :::{figure} /_static/paper/grid-scales.svg
-:alt: A site with four devices, a distribution feeder with three sites, and a shared transmission grid.
+:alt: Devices share a site connection. Sites share a distribution network. Distribution networks share a transmission network.
 :width: 100%
 :::
 
 :::{container} sf-choices
 [TransDistNetEnv](concepts/representative-environments.md#transdistnetenv)\
-Charging on one feeder and discharging on another can relieve the same transmission line.
+Shared transmission line flow and voltage limits couple decisions across distribution networks.
 
 [DistNetEnv](concepts/representative-environments.md#distnetenv)\
-A battery near the end of a feeder can have a larger effect on voltage than one upstream.
+Sites along a distribution network share node voltage constraints.
 
 [HEMS](concepts/representative-environments.md#hems)\
-Devices behind a shared connection have a common import and export limit.
+Devices share import and export limits at a point of common coupling (PCC).
 
 [Compare dispatch](concepts/representative-environments.md#battery-dispatch) · [Policy animations](#watch-a-policy-in-operation)
 :::
@@ -96,11 +97,8 @@ Devices behind a shared connection have a common import and export limit.
 :::{container} sf-findings
 **Three homes, one connection**
 
-Three homes share a point of common coupling (PCC). Follow GradMAP as
-it charges batteries, runs heat pumps and dispatches a generator.
-
-One home can export while another imports. Watch when their combined
-power crosses the PCC limits.
+GradMAP schedules batteries, heat pumps and a generator. The PCC power
+is the net import or export of all three homes.
 
 [Explore the HEMS example →](reproducibility/policy-gallery.md#hems)
 :::
@@ -115,8 +113,8 @@ power crosses the PCC limits.
 Each site on the IEEE 13-bus network has a battery and solar panels.
 Compare mean battery state of charge with the tariff.
 
-Watch the node colours and line widths as voltage reaches 1.049 p.u.
-and peak line loading reaches 97%.
+Node colours show the worst phase voltage. Line width shows loading
+relative to the current rating.
 
 [Explore the IEEE 13-bus example →](reproducibility/policy-gallery.md#ieee13)
 :::
@@ -131,8 +129,7 @@ and peak line loading reaches 97%.
 GradMAP schedules heat pumps across 60 sites on the IEEE 123-bus network.
 Compare heat pump power with the tariff at 16:00.
 
-Mean indoor temperature reaches 20.94 °C as the peak period begins.
-By 19:00 it has fallen to 19.03 °C.
+The homes warm up before the peak tariff period and cool down during it.
 
 [Explore the IEEE 123-bus example →](reproducibility/policy-gallery.md#ieee123)
 :::
@@ -147,8 +144,8 @@ By 19:00 it has fallen to 19.03 °C.
 GradMAP coordinates nine sites across three IEEE 13-bus distribution
 networks connected to the Case30 transmission network.
 
-Compare the voltage ranges against their separate limits. Peak line
-loading reaches 99.5% on transmission and 96.7% on distribution.
+The transmission and distribution networks have separate voltage and
+line loading limits.
 
 [Explore the coupled networks →](reproducibility/policy-gallery.md#transmissiondistribution)
 :::

@@ -1,12 +1,16 @@
 # Paper experiments
 
-Install the wheel you want to measure.
+## Reproduce the figures
 
-## Prepare the experiments
+Run `sageflex init paper --demos`. In any of the five paper projects, open
+`visualisation/plot.ipynb` and select **Run All**. The notebook reads the
+paper measurements from `results/anchor/59fb7be/` and writes the figures to
+`results/figures/`. No training or dataset download is required.
 
-Run `sageflex init paper --demos` to create the independent projects.
-You can redraw the reference figures immediately. For new training,
-run the following commands from the directory containing `paper/`.
+## Run new experiments
+
+For new training, run the following commands from the directory containing
+`paper/`.
 
 ```sh
 cd paper/case_study_1
@@ -72,19 +76,6 @@ GPU runs, the EPyMARL comparison and the gpusim2grid comparison require the
 additional software listed in the relevant README. The four-GPU CS4 job
 uses the Slurm scripts in `case_study_4/scripts/`.
 
-## Separate reference and new results
-
-Run `visualisation/plot.ipynb` with `USE_ANCHOR = True` to redraw the
-selected historical measurements. These records describe the revisions and
-hardware that produced them. This step does not train a policy or measure
-current performance. For new results, run `python -m scripts.run` with the
-options in the project's README, save measurements under `results/runs/`,
-then set `USE_ANCHOR = False` and select the new run in the notebook.
-Keep generated configs and run directories inside their project. This lets
-SAGEflex preserve project imports with each checkpoint.
-
-The bundled anchors predate the manuscript rerun at revision `59fb7be`.
-For the updated figures, use the new run directories. The Benchmarks
-section of the SAGEflex documentation links to the measurements and
-explains which timings enter the comparisons. The architecture diagrams
-live in the separate manuscript repository.
+For new measurements, run `python -m scripts.run` with the options in the
+project's README. Save the run under `results/runs/`, then set
+`USE_ANCHOR = False` and select that run in the notebook.
