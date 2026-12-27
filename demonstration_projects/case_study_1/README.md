@@ -8,7 +8,7 @@ and omit `.venv/`. Run `uv sync --locked` to create a new environment.
 
 Edit the study parameters in `conf/config.py`.
 
-## Redraw archived results
+## Reproduce the paper figures
 
 Install Times New Roman on the plotting host. Start JupyterLab with
 
@@ -16,13 +16,14 @@ Install Times New Roman on the plotting host. Start JupyterLab with
 uv run --locked --extra benchmarks --extra notebooks jupyter lab visualisation/plot.ipynb
 ```
 
-Run the cells in order with this project's kernel. `USE_ANCHOR = True`
-reads the selected measurements in `results/anchor/`. The notebook writes
-figures to `results/figures/` and any tables to `results/tables/`.
-To plot your own measurements, set `USE_ANCHOR = False` and check the paths
-in the first code cell. Keep each experiment in its own `results/runs/` directory.
+Select **Run All**. The notebook reads the paper measurements from
+`results/anchor/59fb7be/` and writes figures to `results/figures/`.
+To plot your own run, set `USE_ANCHOR = False` and select the run under
+`results/runs/`.
 
-The worker comparison also requires the pinned EPyMARL checkout. Install it once.
+## Run a new experiment
+
+To measure CPU throughput, install the pinned EPyMARL checkout.
 
 ```bash
 git clone https://github.com/uoe-agents/epymarl.git .cache/epymarl/epymarl
@@ -39,8 +40,6 @@ The measured CS1 comparison uses this patch; the external checkout is not tracke
 The worker also imports pandapower and Numba, which are not in the upstream
 requirements. The versions above match the recorded reference environment.
 
-## Run a new experiment
-
 These Linux commands use the paper workstation's CPU and GPU numbers.
 Adjust them to the available hardware. Reserve an idle GPU for timings.
 
@@ -49,9 +48,9 @@ uv sync --locked --extra benchmarks --extra cuda13-spineax
 source .venv/bin/activate
 export JAX_PLATFORMS=cuda XLA_PYTHON_CLIENT_PREALLOCATE=false OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 cs1=results/runs
-CUDA_VISIBLE_DEVICES=1 taskset -c 16-31 python -m scripts.run --study jit --output-dir "$cs1/jit-ec4c6cd"
-CUDA_VISIBLE_DEVICES=0 taskset -c 36-51 python -m scripts.run --study epymarl-workers --gpu-only --output-dir "$cs1/workers-ec4c6cd"
-CUDA_VISIBLE_DEVICES="" JAX_PLATFORMS=cpu taskset -c 12-111 python -m scripts.run --study epymarl-workers --epymarl-only --output-dir "$cs1/workers-cpu-ec4c6cd"
+CUDA_VISIBLE_DEVICES=1 taskset -c 16-31 python -m scripts.run --study jit --output-dir "$cs1/jit"
+CUDA_VISIBLE_DEVICES=0 taskset -c 36-51 python -m scripts.run --study epymarl-workers --gpu-only --output-dir "$cs1/workers"
+CUDA_VISIBLE_DEVICES="" JAX_PLATFORMS=cpu taskset -c 12-111 python -m scripts.run --study epymarl-workers --epymarl-only --output-dir "$cs1/workers-cpu"
 ```
 
 Figure 5 measures six compilation boundaries on the RTX A6000 for HEMS

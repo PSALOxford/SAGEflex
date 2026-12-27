@@ -98,6 +98,26 @@ def test_init_creates_independent_demo_outside_the_checkout(tmp_path, monkeypatc
     assert (project / charging.data_path / "verification.json").is_file()
 
 
+def test_init_includes_paper_timings_used_by_the_plot_notebook(tmp_path):
+    import csv
+    import json
+
+    project = tmp_path / "power-flow"
+    cli.main(["init", str(project), "--demo", "case_study_2"])
+    anchor = project / "results/anchor/59fb7be"
+    with (anchor / "forward.csv").open() as stream:
+        published = {
+            (row["network"], int(row["batch"]), row["method"]): float(row["ms_per_instance"])
+            for row in csv.DictReader(stream) if row["ms_per_instance"]
+        }
+    rows = json.loads((anchor / "comparison.json").read_text())["rows"]
+    plotted = {
+        (row["network"], row["batch_size"], row["option"]): 1000 * row["seconds"] / row["batch_size"]
+        for row in rows if row["seconds"] is not None
+    }
+    assert plotted == pytest.approx(published)
+
+
 def test_nested_project_resolves_its_own_config_modules_and_data(tmp_path, monkeypatch):
     from sageflex.algorithm_tools.configuration import config_source
     from sageflex.algorithm_tools.provenance import resolved_config_document

@@ -86,8 +86,7 @@ def copy_demo(source: Path, destination: Path) -> None:
         "scripts/*.py", "scripts/*.sh", "visualisation/*.py", "visualisation/plot.ipynb",
         "data/__init__.py", "data/charging_inputs/*.py", "data/charging_inputs/*.csv",
         "data/wrappers.patch", "data/matpower/*.gz", "data/sparse-solver-timings.csv.gz",
-        "results/anchor/ec4c6cd/**/*", "results/anchor/isambard-20261216/**/*",
-        "results/anchor/training/fleet-sampling.npz",
+        "results/anchor/59fb7be/**/*",
     )
     for pattern in patterns:
         for path in source.glob(pattern):

@@ -6,7 +6,7 @@ Run from this directory. Each project owns its configuration, lockfile,
 inputs, scripts and plotting code. When copying it, include `.sageflex/`
 and omit `.venv/`. Run `uv sync --locked` to create a new environment.
 
-## Redraw archived results
+## Reproduce the paper figures
 
 Install Times New Roman on the plotting host. Start JupyterLab with
 
@@ -14,11 +14,11 @@ Install Times New Roman on the plotting host. Start JupyterLab with
 uv run --locked --extra benchmarks --extra notebooks jupyter lab visualisation/plot.ipynb
 ```
 
-Run the cells in order with this project's kernel. `USE_ANCHOR = True`
-reads the selected measurements in `results/anchor/`. The notebook writes
-figures to `results/figures/` and any tables to `results/tables/`.
-To plot your own measurements, set `USE_ANCHOR = False` and check the paths
-in the first code cell. Keep each experiment in its own `results/runs/` directory.
+Select **Run All**. The notebook reads the paper measurements from
+`results/anchor/59fb7be/` and writes figures to `results/figures/`
+and tables to `results/tables/`.
+To plot your own run, set `USE_ANCHOR = False` and select the run under
+`results/runs/`.
 
 ## CS4 local and remote
 
@@ -89,16 +89,10 @@ updates alone. Both exclude compilation and warmup. Compared with the
 naive controller, the final policy reduced mean daily cost by 12.57%
 and aggregate normalised constraint violation by 88.34%.
 
-The archived [16 December training record](results/anchor/isambard-20261216/training.json)
-and [held-out measurements](results/anchor/isambard-20261216/evaluation/paper_metrics.json)
-come from earlier jobs 9485590 and 9485591.
-
 Four single-GPU workers replay disjoint recorded update batches.
 The held-out evaluator uses one GPU. These workers
 change neither the physical networks nor the recorded episode/key pairing.
 
 For a new Slurm run, set `RECORDS` in the notebook to the job's output
-directory. The historical notebook reads `results/anchor/isambard-20261216/`
-and `results/anchor/training/fleet-sampling.npz`. You can also redraw these
-records from the command line with `python -m scripts.run --stage plot --anchor
---output results/figures`.
+directory. To plot the [paper measurements](results/anchor/59fb7be/) from
+the command line, run `python -m scripts.run --stage plot --anchor --output results/figures`.

@@ -591,9 +591,7 @@ def plot_dispatch(output, *, save_figure=True):
             if environment == "hems":
                 ax = panel(left, 226, 53, 74, (-1550, 1180), (-1500, -600, 0, 800), show_time=True)
                 for with_penalty, trace in policies:
-                    # The paper's ec4c6cd archive predates the slack field name.
-                    key = "slack_power_kW" if "slack_power_kW" in trace else "substation_power_kW"
-                    power = trace[key]
+                    power = trace["slack_power_kW"]
                     shade_excess(ax, np.minimum(power, -600), -600)
                     shade_excess(ax, np.maximum(power, 800), 800)
                     plot_trace(ax, power, with_penalty)

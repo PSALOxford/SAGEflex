@@ -15,7 +15,7 @@ tables and the `speedup` field in `comparison.json` use 100 workers at both
 batch sizes. CPU timing includes dispatch and the return of voltages.
 GPU timing ends when the result is ready on the device.
 
-## Redraw archived results
+## Reproduce the paper figures
 
 Install Times New Roman on the plotting host. Start JupyterLab with
 
@@ -23,11 +23,11 @@ Install Times New Roman on the plotting host. Start JupyterLab with
 uv run --locked --extra benchmarks --extra notebooks jupyter lab visualisation/plot.ipynb
 ```
 
-Run the cells in order with this project's kernel. `USE_ANCHOR = True`
-reads the selected measurements in `results/anchor/`. The notebook writes
-figures to `results/figures/` and any tables to `results/tables/`.
-To plot your own measurements, set `USE_ANCHOR = False` and check the paths
-in the first code cell. Keep each experiment in its own `results/runs/` directory.
+Select **Run All**. The notebook reads the paper measurements from
+`results/anchor/59fb7be/` and writes figures to `results/figures/`
+and tables to `results/tables/`.
+To plot your own run, set `USE_ANCHOR = False` and select the run under
+`results/runs/`.
 
 ## GPU solver setup
 
@@ -103,7 +103,7 @@ Adjust them to the available hardware. Reserve an idle GPU for timings.
 uv sync --locked --extra benchmarks --extra cuda13-spineax
 source .venv/bin/activate
 export JAX_PLATFORMS=cuda XLA_PYTHON_CLIENT_PREALLOCATE=false OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-cs2=results/runs/ec4c6cd
+cs2=results/runs/experiment
 for stage in inputs external-forward external-gradient; do
   taskset -c 0-99 python -m scripts.run --output "$cs2" --stage "$stage" --timeout 7200
 done
@@ -160,13 +160,11 @@ used six warmups and 30 timed calls per version in alternating order.
 Use the median of the 150 new calls for the current version in place of
 the screening median. Keep the original medians for unselected cases.
 
-`native-rechecks.csv` and `backend-rechecks.csv` in
-`results/anchor/ec4c6cd` give the original and paired medians in
-ms per instance for the earlier experiment. The archived JSON files include
-those earlier replacements.
-The forward records use `seconds = paired_paper_ms * B / 1000` and
-`speedup = reference_100.seconds / seconds`. Joint records use
-`median_ms = paired_paper_ms * B`. Keep the paired results separate from new runs.
+[Timing selection](results/anchor/59fb7be/timing-selection.csv) lists the
+screening times and final call counts. [Forward](results/anchor/59fb7be/forward.csv)
+and [joint](results/anchor/59fb7be/joint.csv) timings are in ms per instance.
+The plotting files store batch times in seconds for forward solves and
+milliseconds for joint solves.
 
 Transmission solves receive the starting magnitudes and angles as dynamic
 arguments. This prevents reuse of the first Newton factorisation. The
@@ -189,12 +187,9 @@ In `pr-comparison.csv`, a measurement with no matching PR entry has
 uses only matched rows with no differences. If there are none,
 `pr-summary.csv` contains only the column headings.
 
-The manuscript rerun measured the CPU baselines again. To reuse historical
-worker timings for the original 73 cases, pass
-`--reference-catalogue results/anchor/ec4c6cd/comparison.json`
-to the plot stage. A new worker measurement takes precedence.
-This optional comparison mixes new and reference measurements. Omit the
-option to use only the new CPU measurements.
+The paper uses fresh CPU measurements. To fill missing CPU timings from
+the paper, pass `--reference-catalogue results/anchor/59fb7be/comparison.json`
+to the plot stage. New measurements take precedence.
 
 `compare_pr` checks the order, intervals, inputs and convergence against
 `data/sparse-solver-timings.csv.gz`. The comparison ratio
