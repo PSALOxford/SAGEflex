@@ -49,7 +49,7 @@ networks and coupled transmission and distribution networks.
 ### End-to-end GPU JIT
 
 Jointly compiling simulation and learning increases GPU throughput by up to
-**14×**. With 3,000 agents, SAGEflex achieves **625.9–817.5×** the throughput
+**14.7×**. With 3,000 agents, SAGEflex achieves **626.9–819.0×** the throughput
 of EPyMARL with 100 persistent CPU workers.
 [Training throughput](docs/reproducibility/index.md#training-throughput)
 

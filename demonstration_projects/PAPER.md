@@ -4,8 +4,11 @@
 
 Run `sageflex init paper --demos`. In any of the five paper projects, open
 `visualisation/plot.ipynb` and select **Run All**. The notebook reads the
-paper measurements from `results/anchor/59fb7be/` and writes the figures to
+paper measurements from `results/anchor/` and writes the figures to
 `results/figures/`. No training or dataset download is required.
+
+Revision `e231add` supplies the environment coupling, CS1 GPU and CS3
+measurements. The EPyMARL CPU baseline, CS2 and CS4 use `59fb7be`.
 
 ## Run new experiments
 

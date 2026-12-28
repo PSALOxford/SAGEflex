@@ -15,7 +15,7 @@ uv run --locked --extra benchmarks --extra notebooks jupyter lab visualisation/p
 ```
 
 Select **Run All**. The notebook reads the paper measurements from
-`results/anchor/59fb7be/` and writes figures to `results/figures/`.
+`results/anchor/e231add/` and writes figures to `results/figures/`.
 To plot your own run, set `USE_ANCHOR = False` and select the run under
 `results/runs/`.
 

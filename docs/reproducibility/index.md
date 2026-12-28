@@ -11,12 +11,12 @@ on an NVIDIA RTX PRO 5000 Blackwell.
 
 ## Training throughput
 
-With ten parallel environments, Trainer JIT achieves 14.38×, 1.61× and
-1.35× the throughput of Host bridge in HEMS, DistNetEnv and TransDistNetEnv,
+With ten parallel environments, Trainer JIT achieves 14.74×, 1.65× and
+1.32× the throughput of Host bridge in HEMS, DistNetEnv and TransDistNetEnv,
 respectively. SAGEflex defaults to Update JIT, allowing logging after each
 update.
 
-At 3,000 agents, SAGEflex achieves 817.5×, 788.1× and 625.9× the throughput
+At 3,000 agents, SAGEflex achieves 819.0×, 788.7× and 626.9× the throughput
 of EPyMARL with 100 persistent CPU workers on the IEEE 14-bus, IEEE 118-bus
 and 2,224-bus GB networks, respectively. CPU throughput includes startup time
 and steps from partial rollouts. GPU timing starts after warmup.

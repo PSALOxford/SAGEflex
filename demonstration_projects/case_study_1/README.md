@@ -16,8 +16,9 @@ Install Times New Roman on the plotting host. Start JupyterLab with
 uv run --locked --extra benchmarks --extra notebooks jupyter lab visualisation/plot.ipynb
 ```
 
-Select **Run All**. The notebook reads the paper measurements from
-`results/anchor/59fb7be/` and writes figures to `results/figures/`.
+Select **Run All**. The notebook reads GPU measurements from
+`results/anchor/e231add/` and the EPyMARL baseline from
+`results/anchor/59fb7be/workers-cpu/`. It writes figures to `results/figures/`.
 To plot your own run, set `USE_ANCHOR = False` and select the run under
 `results/runs/`.
 
