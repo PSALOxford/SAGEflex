@@ -4,6 +4,9 @@ Built-in device blocks are grouped by exact state/action signature and stepped
 with JAX arrays. Configured order determines action and observation order.
 Common power is kW, energy is kWh, temperatures are °C, and `dt` is hours.
 
+To model other devices, [define a device](../how-to/add-device.md) with
+its own dynamics and constraints, as in the [EV charging project](../tutorials/4_customisation.md).
+
 Device construction keeps typed parameter arrays on the host until batch
 packing. Runtime device plans contain JAX arrays. Built-in controllable blocks
 returned by `from_config` remain PyTrees usable in eager calls, `jit`, `vmap`,

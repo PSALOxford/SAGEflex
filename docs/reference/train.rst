@@ -6,13 +6,12 @@ sageflex.train
 Evaluate a saved policy
 -----------------------
 
-Use the directory returned by training. :func:`sageflex.evaluate` reads
-the selected policy and runs it on the test split. Training does not use
-these episodes to select a checkpoint.
+Pass a run and a verified dataset to :func:`sageflex.evaluate`. The saved
+policy uses the normalization fitted during training.
 
 .. code-block:: python
 
-    evaluation = sageflex.evaluate(training.run_directory)
+    evaluation = sageflex.evaluate(training.run_directory, data_path="three_sites/test")
 
 See :doc:`../quickstart` for data setup and :doc:`../evaluation` for plots.
 

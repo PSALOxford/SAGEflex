@@ -7,7 +7,8 @@ html_theme.sidebar_secondary.remove: true
 ::::{container} sf-intro
 SAGEflex is an accelerator-agnostic platform built on open-source JAX.
 It combines multi-agent learning with [differentiable AC power flow](concepts/sparse-power-flow.md)
-for grid-edge coordination.
+for grid-edge flexibility coordination. Each agent selects power commands
+for the devices it manages. The power network couples their decisions.
 
 :::{container} sf-actions
 [Install](installation.md)
@@ -95,10 +96,10 @@ Devices share import and export limits at a point of common coupling (PCC).
 :::::{container} sf-replays
 ::::{container} sf-study
 :::{container} sf-findings
-**Three homes, one connection**
+**Sharing a grid connection**
 
-GradMAP schedules batteries, heat pumps and a generator. The PCC power
-is the net import or export of all three homes.
+In this example, three homes share a PCC. GradMAP schedules batteries,
+heat pumps and a generator. PCC power is their combined net import or export.
 
 [Explore the HEMS example →](reproducibility/policy-gallery.md#hems)
 :::
@@ -110,7 +111,7 @@ is the net import or export of all three homes.
 :::{container} sf-findings
 **Battery dispatch at ten sites**
 
-Each site on the IEEE 13-bus network has a battery and solar panels.
+In this example, each site has a battery and solar panels.
 Compare mean battery state of charge with the tariff.
 
 Node colours show the worst phase voltage. Line width shows loading
@@ -129,7 +130,7 @@ relative to the current rating.
 GradMAP schedules heat pumps across 60 sites on the IEEE 123-bus network.
 Compare heat pump power with the tariff at 16:00.
 
-The homes warm up before the peak tariff period and cool down during it.
+Indoor temperatures rise before the peak tariff period and fall during it.
 
 [Explore the IEEE 123-bus example →](reproducibility/policy-gallery.md#ieee123)
 :::

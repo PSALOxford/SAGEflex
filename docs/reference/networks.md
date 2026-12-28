@@ -294,14 +294,14 @@ An injected `NetworkBlock` supplies `solve_pf`, `initial_solver_state`,
 and construction-only `numeric_bounds`. An environment maps current profile
 leaves to physical solver arguments in its own `network_step`, then builds
 state, observations, constraints, and rewards. Network-owned schemas remain
-available to `init-data`; no profile lookup occurs in `solve_pf`.
+available to `verify-data`; no profile lookup occurs in `solve_pf`.
 
 For optional multi-device training, `to_device(device)` returns a network
 replica at host construction. Pure-JAX blocks can return themselves. Built-in
 cuDSS blocks create fresh device-local factors; dynamic NR factor state keeps
 one common PyTree layout and is rebound to the owning device before each call.
 No network equations or convergence tolerances change. See
-{doc}`../custom-network-block` for the custom-block contract and
+{doc}`../how-to/add-network` for the custom-block contract and
 {doc}`../training` for the experimental hardware scope.
 
 SpineAX's `SPINEAX_FACTOR_CACHE` is process-wide and defaults to eight factor
@@ -339,8 +339,7 @@ from that forward table. See {doc}`../reproducibility/power-flow-solvers`.
 
 For batched CPU studies, consider the included `sparsax_klu` backend.
 It supports the same checked first-order reverse derivative, without Python
-host callbacks. Small single-point solves can favor other implementations;
-see the CPU comparison in {doc}`../reproducibility/network-coverage`.
+host callbacks.
 
 The copper plate's capacity constraint belongs to `HEMS`, not to the block.
 Likewise, voltage and line-flow limits are interpreted by the environment. A
@@ -539,14 +538,8 @@ Forward power-flow equations, forward linear solves, stopping rules, and
 unrolled differentiation stay unchanged. Direct distribution adjoints use
 the complete sparse system described above.
 Use a sparse direct solver or the unrolled comparison when sensitivity accuracy
-matters. Historical physical-action gradient evidence applies to its recorded
-source version, not automatically to the current solver. Its
-scope, tolerances, non-smooth operations, and excluded outputs are recorded in
-{doc}`../architecture/certifications/distnet-implicit-action-v1`. Selecting
-`unrolled` and custom JAX networks are not blocked by a signature; they need
-their own convergence checks and evidence for the study's operating domain.
-The coupled case14 path has separate evidence at
-{doc}`../architecture/certifications/trans-distnet-implicit-action-v1`.
+matters. Check convergence and sensitivity accuracy over the operating
+range of your study.
 
 Transmission Newton--Raphson defaults to `transmission_linear_solver="native_lu"`.
 This sparse direct solver uses the same standard JAX operations on CPU and
@@ -605,13 +598,12 @@ feeders. Separate standalone benchmarks compare fixed-PQ equations with an
 admittance-equivalent OpenDSS circuit and pandapower's Numba NR solver.
 They are not validation of every original equipment/controller model or a
 proof of global convergence. See
-{doc}`../reproducibility/network-coverage` for scope and raw records.
+{doc}`../reproducibility/power-flow-solvers` for the benchmark scope.
 Report the named case, derivative mode, tolerances, source commit, and
 residuals with any result.
 
-Follow {doc}`../how-to/add-network` for a minimal implementation. Network-owned
-profiles are distinct from agent/device profiles and must be declared by the
-block or environment build contract.
+See {doc}`../how-to/add-network` for the network interface and how to
+declare network profiles separately from agent and device profiles.
 
 ## Callable reference
 

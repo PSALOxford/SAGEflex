@@ -64,7 +64,6 @@ def test_public_import_has_no_discovery_or_heavy_dependencies(tmp_path):
             "build_experiment",
             "download_dataset",
             "evaluate",
-            "init_data",
             "init_project",
             "load_config",
             "plot_dispatch",

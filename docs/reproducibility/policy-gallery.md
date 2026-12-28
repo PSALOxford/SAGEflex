@@ -11,7 +11,7 @@ dispatch near operating limits. They do not estimate typical savings.
 
 ## Read the charts
 
-- **Total** sums the indicated devices or homes at each time step.
+- **Total** sums the power readings of the indicated devices or meters at each step.
   Positive PCC power means import. Generator and solar output are positive
   when producing power.
 - **Mean battery SOC** is total stored energy divided by total installed
@@ -30,7 +30,7 @@ dispatch near operating limits. They do not estimate typical savings.
 
 ## HEMS
 
-Three homes share a single point of common coupling (PCC). Each device
+In this example, three homes share a point of common coupling (PCC). Each device
 icon shows its own power. The combined PCC power ranges from −10.8 to
 12.8 kW, crossing the modelled −8 and +10 kW limits. The replay keeps
 both excursions visible.
@@ -120,14 +120,34 @@ New Roman where installed.
 
 Use the [installation guide](../installation.md) for CPU or GPU support.
 The four GradMAP configurations ship in `sageflex.examples`. Run the commands
-from the repository root to use the gallery script. For the shared data
-package, choose 24 hours, 15-minute resolution, 365 episodes and no custom
-data. The chronological split has 219 training, 73 validation and 73 test
-days. See {doc}`../reference/data` for source years and alignment limitations.
+from the repository root. The first 292 days include 73 validation days.
+Keep the last 73 days for evaluation. See {doc}`../reference/data` for
+source years and alignment limitations.
+
+```python
+from pathlib import Path
+
+import pandas as pd
+import sageflex
+from sageflex.examples import datasets
+
+for name, start, stop in (("train", 0, 292), ("test", 292, 365)):
+    folder = Path("data/gallery") / name
+    folder.mkdir(parents=True)
+    for path in datasets.realistic_default().glob("*.csv"):
+        frame = pd.read_csv(path)
+        day = frame.time_idx // 96
+        rows = frame.loc[(day >= start) & (day < stop)]
+        rows.to_csv(folder / path.name, index=False)
+        if path.name == "demand.csv":
+            network = rows.rename(columns={"device_id": "network_profile_id"})
+            for level in ("distribution", "transmission"):
+                network.to_csv(folder / f"{level}_demand.csv", index=False)
+
+sageflex.verify_data("data/gallery", dt=0.25, independent_segment_hours=24)
+```
 
 ```bash
-uv run sageflex init-data --config src/sageflex/examples/gallery_transdistnet.py
-uv run sageflex verify-data data/policy_gallery --config src/sageflex/examples/gallery_transdistnet.py
 uv run python -m docs.examples.policy_gallery --config src/sageflex/examples/gallery_hems.py --output results/hems.gif
 uv run python -m docs.examples.policy_gallery --config src/sageflex/examples/gallery_ieee13.py --output results/ieee13.gif
 uv run python -m docs.examples.policy_gallery --config src/sageflex/examples/gallery_ieee123.py --output results/ieee123.gif

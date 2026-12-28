@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol, TypeAlias, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, cast
 
 import chex
 from flax import struct
@@ -13,6 +13,9 @@ import numpy as np
 
 from sageflex.env_tools.interface import SAGEflexEnv
 from ..envs.types import ArraySpec, ArrayTimeStep, TimeStep
+
+if TYPE_CHECKING:
+    from sageflex.evaluation.validation import ValidationSelection
 
 
 EpisodeBatch: TypeAlias = Mapping[str, Mapping[str, chex.Array]]
@@ -186,12 +189,39 @@ class TrainingResult:
     interrupted : bool
         Whether the learning loop marked the run as interrupted. This field
         does not promise recovery from arbitrary process interruption.
+    selected_step : int
+        Learner update of the policy used by evaluation, including update zero.
+    aggregate : ValidationSelection or None
+        Validation means for the selected policy. The common metrics have
+        the same names as in evaluation.aggregate. None without validation.
+    wall_time_seconds : float
+        Elapsed time for this training segment, including validation.
+    validation_score : float or None
+        Selected policy's mean validation return for reward ranking or mean
+        economic cost for constraint ranking. None without validation.
+    constraint_violation : float or None
+        Selected policy's normalized validation violation, averaged across
+        seeds for reward or maximized across seed means for constraint.
+        None without validation.
     """
 
     run_directory: Path
     completed_updates: int
     metric_summary: Mapping[str, float]
     interrupted: bool
+    selected_step: int
+    aggregate: ValidationSelection | None
+    wall_time_seconds: float
+
+    @property
+    def validation_score(self) -> float | None:
+        return self.aggregate.score if self.aggregate is not None else None
+
+    @property
+    def constraint_violation(self) -> float | None:
+        if self.aggregate is None:
+            return None
+        return self.aggregate.normalized_constraint_violation
 
 
 @dataclass(frozen=True, slots=True)

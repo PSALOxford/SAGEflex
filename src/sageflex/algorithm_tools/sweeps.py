@@ -440,7 +440,7 @@ def load_sweep_spec(path: str | Path | SweepSpec) -> SweepSpec:
 
 
 def run_sweep_file(
-    spec_path, *, output_directory=None, final_evaluation=True
+    spec_path, *, output_directory=None, final_evaluation=True, data_path=None
 ) -> SweepSelection:
     """Load a Python sweep and run it in a new output directory."""
     spec = load_sweep_spec(spec_path)
@@ -449,13 +449,16 @@ def run_sweep_file(
         source = spec.base_config_path if isinstance(spec_path, SweepSpec) else spec_path
         name = Path(source).stem if source else spec.base_config.algorithm_name
         output_directory = project_root(source) / "results/runs" / f"{timestamp}_{name}_sweep"
-    return run_sweep(output_directory, spec, final_evaluation=final_evaluation)
+    return run_sweep(output_directory, spec, final_evaluation=final_evaluation, data_path=data_path)
 
 
 def run_sweep(
-    output_directory: str | Path, spec: SweepSpec, *, final_evaluation: bool = True
+    output_directory: str | Path, spec: SweepSpec, *, final_evaluation: bool = True,
+    data_path: str | Path | None = None,
 ) -> SweepSelection:
     """Train candidates, select on validation, then optionally fit and test."""
+    if final_evaluation and data_path is None:
+        raise ValueError("Supply data_path for final evaluation or set final_evaluation=False.")
     if spec.selection_criterion is None:
         spec = load_sweep_spec(spec)
     if spec.base_config.selection_strategy != "validation":
@@ -511,7 +514,7 @@ def run_sweep(
     write_json_document(output / "selection.json", selection)
     if final_evaluation:
         selection["final_run_directory"] = str(
-            _fit_and_evaluate(output, spec, selection)
+            _fit_and_evaluate(output, spec, selection, data_path)
         )
         selection["final_status"] = "completed"
         write_json_document(output / "selection.json", selection)
@@ -691,7 +694,7 @@ def _train_seed_group(sweep_directory, spec, overrides, seeds, device):
     return tuple(results)
 
 
-def _fit_and_evaluate(output, spec, selection):
+def _fit_and_evaluate(output, spec, selection, data_path):
     from sageflex.algorithm_tools.training import run_seed_training
     from sageflex.evaluation.runs import run_evaluation
 
@@ -703,7 +706,6 @@ def _fit_and_evaluate(output, spec, selection):
         splits = {
             "train": [*splits["train"], *splits["validation"]],
             "validation": [],
-            "test": splits["test"],
         }
     base = spec.base_config if spec.base_config is not None else load_config(spec.base_config_path)
     planned = [
@@ -731,13 +733,14 @@ def _fit_and_evaluate(output, spec, selection):
     for seed, (_, directory), bundle in zip(
         spec.train_seeds, planned, bundles, strict=True
     ):
-        evaluation = run_evaluation(directory)
+        evaluation = run_evaluation(directory, data_path=data_path)
+        evaluation_id = _read_json(directory / "evaluation.json")["evaluation_id"]
         reports.append(
             {
                 "run_directory": str(directory),
                 "run_identity": bundle.identity.fingerprint,
                 "training_seed": seed,
-                "evaluation_report": str(directory / "evaluation.json"),
+                "evaluation_report": str(directory / "evaluations" / f"{evaluation_id}.json"),
                 "episode_count": evaluation.aggregate.episode_count,
                 "economic_cost_mean": evaluation.aggregate.economic_cost_mean,
             }

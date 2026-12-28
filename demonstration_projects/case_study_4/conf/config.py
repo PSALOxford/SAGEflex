@@ -13,8 +13,6 @@ from sageflex.algorithms.gradmap import PRDL_GRADMAP
 from sageflex.data.assignments import build_profile_requirements
 from sageflex.data.profile_schema import (
     ProfileRequirement,
-    ProfileSchema,
-    ProfileSignal,
     ProfileTarget,
     ResolvedProfileGroup,
     ResolvedProfilePlan,
@@ -29,23 +27,7 @@ from sageflex.networks import DistributionNetwork
 from sageflex.networks.ieee8500 import feeder_node_maps
 from sageflex.networks.profiles import build_network_profile_requirements
 
-CLOCK = ProfileRequirement(
-    schema=ProfileSchema(
-        "profile_clock",
-        (ProfileSignal("source_global_step", "index", minimum=0.0, maximum=38015.0),),
-    ),
-    target_kind="network",
-    targets=(
-        ProfileTarget(
-            target_index=0,
-            owner_index=0,
-            agent_name=None,
-            device_name=None,
-            network_target_name="clock",
-            scale=1.0,
-        ),
-    ),
-)
+PAPER_PROFILES = "cs4_ieee8500_single_device_20261116"
 
 CURVE_GRIDS = {
     "eta_1_chg": np.linspace(88, 92, 10),
@@ -62,7 +44,7 @@ class SharedWeatherDistNetEnv(DistNetEnv):
 
     @classmethod
     def network_profile_requirements(cls, config):
-        requirements = list(DistNetEnv.network_profile_requirements(config)) + [CLOCK]
+        requirements = list(DistNetEnv.network_profile_requirements(config))
         for spec, name, sign in (
             (DEMAND_SPEC, "demand", 1.0),
             (SOLAR_SPEC, "solar", -1.0),
@@ -92,13 +74,10 @@ class SharedWeatherDistNetEnv(DistNetEnv):
     def build_network(
         self, network_name, network_seed, hours, dt, environment_parameters, network
     ):
-        self.agents_per_feeder = self.agent_configs[0]["devices"][0][
-            "agents_per_feeder"
-        ]
         # Bound the extra meter profiles before the public network is installed.
         demand = self.episode_provider.profile_plan.group("demand").scales
         solar = self.episode_provider.profile_plan.group("solar").scales
-        passive_bound = demand.astype(np.float64) + 1.3 * solar.astype(np.float64)
+        passive_bound = demand.astype(np.float64) + solar.astype(np.float64)
         active_bound = np.asarray(self.net_load_power_bounds, dtype=np.float64)
         total_bound = np.nextafter(
             (active_bound + passive_bound).astype(np.float32), np.float32(np.inf)
@@ -146,59 +125,6 @@ class SharedWeatherDistNetEnv(DistNetEnv):
             dt=dt,
             environment_parameters=environment_parameters,
             network=network,
-        )
-
-    def build_state(
-        self,
-        t,
-        stored_energy_kWh,
-        indoor_temperature_degC,
-        previous_generator_power_kW,
-        profile_values,
-        slack_p_kW,
-        v_min_A,
-        v_max_A,
-        v_min_B,
-        v_max_B,
-        v_min_C,
-        v_max_C,
-        max_line_loading,
-        user_state,
-        network_state,
-    ):
-        tick = profile_values["profile_clock"]["source_global_step"][0].astype(
-            jnp.int32
-        )
-        key = jax.random.fold_in(jax.random.PRNGKey(345), tick)
-        # Replicated feeders see the verified single-feeder solar realization.
-        multipliers = jax.random.uniform(
-            key, (self.agents_per_feeder,), dtype=jnp.float64, minval=0.7, maxval=1.3
-        )
-        multipliers = jnp.tile(multipliers, self.num_agents // self.agents_per_feeder)
-        solar = profile_values["solar"].copy(
-            {
-                "solar": (profile_values["solar"]["solar"] * multipliers).astype(
-                    jnp.float32
-                )
-            }
-        )
-        return DistNetEnv.build_state(
-            self,
-            t,
-            stored_energy_kWh,
-            indoor_temperature_degC,
-            previous_generator_power_kW,
-            profile_values.copy({"solar": solar}),
-            slack_p_kW,
-            v_min_A,
-            v_max_A,
-            v_min_B,
-            v_max_B,
-            v_min_C,
-            v_max_C,
-            max_line_loading,
-            user_state,
-            network_state,
         )
 
     @staticmethod
@@ -362,7 +288,7 @@ def fleet_sampling_manifest(samples, seed):
         physical_sample_sha256=hashes,
         unique_feeders={name: len(set(entries)) for name, entries in hashes.items()},
         passive_scope="New ratings use original base-scale passive-peak formulas; control multiplier1.8 is applied separately.",
-        source_scope="Household source-row assignment and shared tariff/weather/solar-noise protocol remain unchanged.",
+        source_scope="Networks share tariff, weather and per-meter solar traces.",
     )
 
 
@@ -379,17 +305,16 @@ def repeated_profile_plan(config, base_plan, feeders):
     for requirement in requirements:
         base = base_plan.group(requirement.schema.group)
         targets = requirement.targets
-        # Only household demand has multiple source rows in this experiment.
+        repeated = base.group in ("demand", "solar")
         source_rows = (
             np.tile(base.source_rows, feeders)
-            if base.group == "demand"
-            else np.zeros(len(targets), dtype=np.int32)
+            if repeated else np.zeros(len(targets), dtype=np.int32)
         )
         groups.append(
             ResolvedProfileGroup(
                 requirement=requirement,
                 assignment_mode=(
-                    "repeat_single_feeder" if base.group == "demand" else "shared"
+                    "repeat_single_feeder" if repeated else "shared"
                 ),
                 source_ids=base.source_ids,
                 target_indices=np.asarray([target.target_index for target in targets]),
@@ -404,7 +329,7 @@ def repeated_profile_plan(config, base_plan, feeders):
 class IndependentFeederProfiles(BaseEpisodeProvider):
     """Reuse compact source rows while fitting each independently scaled target."""
 
-    def __init__(self, config, base_provider):
+    def __init__(self, config, base_provider, normalization_stats=None):
         super().__init__(allowed_splits=tuple(base_provider.allowed_splits))
         self.base_provider = base_provider
         self.split = base_provider.split
@@ -445,7 +370,7 @@ class IndependentFeederProfiles(BaseEpisodeProvider):
         self.tariff_max_abs_by_agent = np.tile(
             np.asarray(base_provider.tariff_max_abs_by_agent), self.feeders
         )
-        self.training_statistics = {
+        self.training_statistics = normalization_stats if normalization_stats is not None else {
             name: np.tile(np.asarray(entries), self.feeders)
             for name, entries in base_provider.get_normalization_stats("train").items()
             if name not in ("net_demand_min", "net_demand_max")
@@ -468,9 +393,8 @@ class IndependentFeederProfiles(BaseEpisodeProvider):
             passive_bound = np.maximum(
                 passive_bound, np.maximum(np.abs(minimum), np.abs(maximum))
             )
-        self.training_statistics.update(
-            net_demand_min=train_min, net_demand_max=train_max
-        )
+        if normalization_stats is None:
+            self.training_statistics.update(net_demand_min=train_min, net_demand_max=train_max)
         self.passive_net_max_abs_by_agent = passive_bound
         effective = profile_plan_manifest(self.profile_plan)
         self.cache_key = (
@@ -502,7 +426,7 @@ class IndependentFeederProfiles(BaseEpisodeProvider):
             },
             scope="Independent device ratings, curves and placements; repeated compact household source rows. "
             "Net-demand observation extrema are refitted exactly on training episodes with new scales. "
-            "Numeric passive bounds cover accessible episodes; solar-noise envelope stays in build_network.",
+            "Each network reuses the same precomputed solar traces.",
         )
         self.data_assignments = self.metadata
 
@@ -589,7 +513,7 @@ def independent_provider(config, **options):
         episode_provider_factory=None,
     )
     reader = build_episode_provider(base, **options)
-    return IndependentFeederProfiles(config, reader)
+    return IndependentFeederProfiles(config, reader, options.get("normalization_stats"))
 
 
 def experiment(
@@ -601,7 +525,7 @@ def experiment(
     episode_batch_size=16,
     training_device_ids=(0, 1),
     solver="spineax_cudss",
-    data_path="cs4_ieee8500_single_device_20261116",
+    data_path=f"{PAPER_PROFILES}/train",
     runs_directory="results/runs",
     seed=42,
     dual_updates=10,
@@ -701,23 +625,17 @@ def experiment(
         profile_assignments={
             "assignment": {
                 "agents": "shared",
-                "devices": {
-                    "demand": "sample_with_replacement",
-                    "solar": "shared",
-                    "heat_pump": "shared",
-                },
+                "devices": {"heat_pump": "shared"},
                 "network": {
                     "distribution_demand": "shared",
-                    "profile_clock": "shared",
                     "demand": "sample_with_replacement",
-                    "solar": "shared",
+                    "solar": "unique",
                 },
             },
             "assignment_seed": 42,
         },
         validation_fraction=0.0,
         validation_seeds=(),
-        test_fraction=31 / 396,
         selection_strategy="final",
         updates_per_chunk=1,
         checkpoint_interval_chunks=10,
@@ -728,5 +646,3 @@ def experiment(
         runs_directory=str(runs_directory),
         run_name=f"cs4_independent_f{feeders}_n{len(fleet)}_fleet{fleet_seed}",
     )
-
-

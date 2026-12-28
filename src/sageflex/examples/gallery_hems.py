@@ -5,7 +5,7 @@ from sageflex.envs import HEMS
 from sageflex.agents.example_fleets import heterogeneous_grid_agent_configs
 
 config = dict(
-    data_path="policy_gallery",
+    data_path="gallery/train",
     algorithm=GRADMAP,
     environment=HEMS,
     network_name="hems",
@@ -28,8 +28,7 @@ config = dict(
     validation_interval_chunks=5,
     selection_strategy="validation",
     validation_seeds=(101,),
-    validation_fraction=0.2,
-    test_fraction=0.2,
+    validation_fraction=0.25,
     evaluation_batch_size=16,
     tracking_mode="disabled",
     run_name="gallery_hems",

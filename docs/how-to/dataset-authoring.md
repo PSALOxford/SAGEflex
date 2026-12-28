@@ -1,203 +1,17 @@
-# Write a dataset manifest
+# Prepare your own CSV files
 
-A dataset directory stores reusable time-series profiles. The experiment
-config maps profile IDs to agents, devices, and network loads. The same
-verified dataset can support different agent counts, device layouts,
-distribution feeders, and transmission cases.
+Put training data in `train/` and each evaluation dataset in a sibling directory. Each CSV represents one profile group.
+The default names follow the component's `ProfileSchema`.
 
-## Create a data package
+| Component | Example file | Source ID column | Example signal |
+|---|---|---|---|
+| Agent | `agent.csv` | `agent_id` | `import_price__GBP_per_kWh` |
+| Device | `demand.csv` | `device_id` | `demand__unitless` |
+| Network | `distribution_demand.csv` | `network_profile_id` | `demand__unitless` |
+| Custom EV charger | `charger.csv` | `device_id` | `arrival__h` |
 
-The [HEMS project example](configure-experiment.md) in `conf/ippo.py` sets
-the package directory to `data/hems`. In Python, use:
-
-```python
-import sageflex
-
-config = sageflex.load_config("conf/ippo.py")
-profiles = sageflex.init_data(config=config)
-# Fill any custom CSV templates before verification.
-report = sageflex.verify_data(profiles, config=config)
-```
-
-For the same setup in the shell, run:
-
-```console
-sageflex init-data --config conf/ippo.py
-```
-
-The command reads `data_path` from the config. A relative path resolves
-under the project's `data/` directory. An absolute path selects the directory
-directly. Check the displayed location before entering the timeline.
-
-You may run `sageflex init-data` without a config when authoring a reusable
-pool before any experiment exists. It then asks for a subpath below project
-`data/` (for example, `oxford-homes`), but
-every later experiment config must still point to that initialized and verified
-directory explicitly.
-
-Prompts show accepted options and example answers. Lists accept `1,2,5`,
-ranges accept `1-5` or `1--5`, and indexed counts accept `1:100,2:50`.
-Press Esc and then Enter to cancel before files are written.
-
-Verification ends with `✓ VERIFICATION PASSED` or `✗ VERIFICATION FAILED`
-and a reason. Redirected output uses plain text.
-
-The conversation looks like this:
-
-```text
-  _____    _    ____ _____ ____ _
- / ___/   / \  / ___| ____|  _| | _____  __
- \___ \  / _ \| |  _|  _| | |_| |/ _ \ \/ /
-  ___) |/ ___ \ |_| | |___|  _| |  __/>  <
- /____//_/   \_\____|_____|_| |_|\___/_/\_\
-
-Reusable Data Setup
-
-1  Package location
-Using config.data_path: /project/data/hems
-
-2  Experiment timeline
-How many hours are in one episode? Example: 24
-> 24
-
-What is your data time resolution in minutes? Example: 15
-> 15
-
-How many chronological episodes should this package contain?
-> 30
-
-3  Data sources
-Do you want to provide any custom agent, device, or network data? [y/N]
-Answer no to use all compatible bundled defaults and skip the detailed data menus.
-> yes
-
-Provide your own agent-level price data? [y/N]
-> no
-
-Which data-backed devices may appear in future experiments?
-  0. None
-  1. demand
-  2. solar
-  3. heat_pump
-> 1-3
-
-Use bundled default data for all selected device profiles?
-Answer yes, no (all custom), or mix.
-> mix
-
-Which network-owned fixed-demand profiles should be included?
-  0. None
-  1. distribution_demand
-  2. transmission_demand
-> 1,2
-```
-
-If you answer `no` to the first data question, SAGEflex selects every
-compatible bundled-default group and skips all three detailed menus. If a
-configured custom schema has no matching default, it tells you which group
-requires user data instead of creating an unusable package.
-
-Compatibility includes actual source values and float32 numerical bounds,
-not just column names and units. For example, a custom nonnegative-price
-schema cannot use bundled Agile data containing negative prices. Supply your
-own price data; SAGEflex does not clip the real defaults to fit your schema.
-
-A package may retain known built-in device or network groups unused by the
-current config. `verify-data PATH --config CONFIG` validates those groups with
-their built-in schemas and gives the config's custom definitions precedence.
-A failed re-verification leaves the last successful certificate intact;
-changed files or incompatible definitions still fail the runtime consistency
-check. A certificate is replaced only after successful verification.
-
-For the config above, the command creates:
-
-```text
-data/hems/
-  manifest.json       # machine-readable columns and time resolution
-  data-plan.json      # origins, requested duration, and transformations
-  README.md           # exact rows, columns, units, bounds, and next command
-  agent.csv
-  demand.csv
-  solar.csv
-  heat_pump.csv
-  distribution_demand.csv
-  transmission_demand.csv
-```
-
-Default groups are filled in. User groups contain a header-only template that
-you replace with your processed data.
-
-## Schemas come from the model
-
-`init-data` does not maintain a second list of allowed columns. It reads:
-
-- the agent `ProfileSchema` from `AgentSpec`;
-- each device `ProfileSchema` from `DeviceSpec.profile_schema`;
-- each configured network `ProfileSchema` from the same profile requirement
-  definition installed on the network block.
-
-A new time-series-backed device must define its schema next to the
-device definition. The schema states the group name, signal names, units,
-numeric bounds, and optional static scale parameter.
-
-```python
-from sageflex.data import ProfileSchema, ProfileSignal
-from sageflex.envs import DeviceSpec
-
-
-FLEXIBLE_LOAD_SCHEMA = ProfileSchema(
-    group="flexible_load",
-    signals=(
-        ProfileSignal(
-            "availability",
-            "unitless",
-            minimum=0.0,
-            maximum=1.0,
-        ),
-    ),
-)
-
-FLEXIBLE_LOAD_SPEC = DeviceSpec(
-    type_name="flexible_load",
-    # block_class, state, constraints, and other physical fields omitted here
-    profile_schema=FLEXIBLE_LOAD_SCHEMA,
-    ...,
-)
-```
-
-For a custom environment or device catalog, select the environment class
-explicitly and put its immutable `agent_spec` / `device_specs` on the class.
-Load the config that selects your environment. SAGEflex uses its schemas to
-create the templates and check the completed files.
-
-```python
-config = sageflex.load_config("conf/my_custom_env.py")
-profiles = sageflex.init_data(config=config)
-# Fill the new device columns in the CSV files.
-report = sageflex.verify_data(profiles, config=config)
-```
-
-A static device such as a battery does not need a profile schema. A device that
-needs external time-series data but omits `profile_schema` receives no generated
-data template and cannot receive profile values at runtime. See {doc}`../custom-environment` for
-the complete custom-device boundary.
-
-## Agent, device, and network data are different owners
-
-```text
-agent
-  import/export prices used at the agent meter
-
-device
-  demand shape, solar shape, outdoor temperature, or a custom device signal
-
-network
-  fixed feeder or transmission demand that belongs to no agent
-```
-
-Network demand is not represented as a fake home or fake device. The exact-size
-network profile vector scales the fixed loads in the network power-flow model.
-It does not enter an agent observation unless a researcher explicitly adds it.
+See [EV charging](../tutorials/4_customisation.md) for a custom device.
+For other file names or columns, supply a [manifest](../reference/data.md).
 
 ## Prepare each CSV
 
@@ -228,90 +42,38 @@ The filename and column mapping live in `manifest.json`. Signal columns use
 `<signal>__<unit>`, for example `outdoor_temp__degC`. SAGEflex does not guess
 aliases, units, missing values, or bounds.
 
-## Understand bundled defaults
-
-The bundled default is a 365-complete-day, 15-minute composite research
-library: 20 normalized CLNR residential-load trajectories, one 2025 Octopus
-Agile tariff, and one 2023 Oxford solar/weather trajectory. These sources are
-**not contemporaneous**. The residential sequence preserves day order but
-omits six incomplete source dates within its observation span; use it for
-independently reset daily episodes, not chronological state carry. The library
-does not represent an observed joint demand-weather-price year. Exact hashes,
-selected and omitted dates, transformations, attribution, and source-specific
-data terms ship beside the source files in
-`src/sageflex/examples/datasets/realistic_default/`.
-
-The 20 demand IDs can support 20 unique demand targets. Price, solar, and
-weather each have one regional trajectory and should normally be shared or
-sampled with replacement. Duplicating them under new IDs would not create
-independent information.
-
-The default's unitless demand/PV shapes are divided by recorded source-period
-maxima during dataset preparation. This fixed source transform does not use
-statistics fitted by an experiment. Preserving a source's original physical
-scale also requires its static scale in the experiment config; choosing a
-different `peak_power_kW` defines a different scenario. Any runtime
-normalization or learned preprocessing still fits training membership only.
-
-Bundled data has finite diversity. `init-data` measures its capacity from the files:
-
-- unique-ID capacity comes from the IDs actually present;
-- unique episode count is
-  `floor(total_duration / requested_episode_duration)`;
-- a resolution mismatch is transformed by deterministic linear interpolation;
-- a longer requested horizon repeats the materialized default sequence in
-  sequential order.
-
-Interpolation does not create new measurements. Repetition does not create new
-independent episodes and can leak temporal patterns between train, validation,
-and test. The command prints a prominent warning and asks for confirmation.
-These transformations apply only to bundled defaults. User data is never
-silently interpolated or repeated.
-
-Default and user groups may be mixed. This is useful for testing one new data
-source while retaining bundled prices or weather, but scientific conclusions
-then inherit the limitations of every default group.
-
 ## Verify before training
 
-After filling the templates, run:
+For 15-minute data, run the following command once the folders are ready.
 
-```console
-sageflex verify-data data/hems --config conf/ippo.py
+```shell
+sageflex verify-data data --dt 0.25
 ```
 
-On success, SAGEflex writes `verification.json`. The certificate is bound to
-the manifest, preparation plan, every CSV byte, and the schemas used for
-verification. The report states, per group:
+The first check writes `manifest.json` with the file names, signals and
+time resolution. For independent daily profiles, add
+`--independent-segment-hours 24`. When a manifest already exists it
+defines the mapping. Update it if you add groups or change the time axis.
 
-```text
-shared                    target count is not limited by source count
-sample_with_replacement   target count is not limited by source count
-unique                    at most N targets for N verified source IDs
+Pass `--config conf/maddpg.py` for custom schemas. The EV project verifies
+hourly profiles directly in Python.
+
+```python
+import sageflex
+
+config = sageflex.load_config("conf/maddpg.py")
+reports = sageflex.verify_data("data/charging", config=config)
 ```
 
-When a file changes, run `verify-data` again to certify the whole package.
-At startup, the default provider checks the manifest, data plan and source
-groups used by the experiment. A change to an unused CSV is detected by
-`verify-data` or when a later configuration requests that group. See
-[runtime checks and caching](../reference/data.md#runtime-checks-and-caching).
-
-`--config` selects the schemas used to verify the pool; it does not certify
-that the pool supports that experiment's assignments. For example, two valid
-source IDs pass package verification but cannot serve five `unique` devices.
-Experiment construction checks that capacity, plus `dt` and horizon compatibility.
-
-`data-plan.json` is the proof that the directory came through `init-data`.
-`verify-data` deliberately rejects a directory without it, including the
-bundled CSV source directories under `src/sageflex/examples/datasets/`. Those files are
-starter material consumed by `init-data`, not training-ready packages.
+Each successful check writes `verification.json`. Verify again after
+changing a CSV or a component's signal definition.
 
 ## Map the verified pool in an experiment
 
 The data package does not decide agent count. The experiment does:
 
 ```python
-data_path = "oxford-homes"  # project data/oxford-homes
+data_path = "train"  # project data/train
 profile_assignments = {
     "assignment": {
         "agents": "sample_with_replacement",
@@ -360,10 +122,3 @@ Profiles are not padded to the total number of devices. Assignment rows stay
 outside episode batches, and the compiled step performs only fixed-shape array
 gathers. File I/O, schema lookup, certificate checks, and source-ID sampling
 remain host-side build work.
-
-## Migration
-
-The current manifest version is `0.3.0`. A v0.2 dataset must add the correct
-positive integer `time_axis.interval_seconds` and update `schema_version` to
-`0.3.0`. Old Boolean `profile_assignments.shared` configs must be replaced by the
-three ownership-aware `assignment` sections and an explicit `assignment_seed`.

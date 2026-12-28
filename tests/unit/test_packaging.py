@@ -113,7 +113,7 @@ def test_three_site_tutorials_load_without_a_demo_project(tmp_path, monkeypatch)
             config = three_site_dispatch(environment, algorithm)
             assert config.environment is environment
             assert config.algorithm is algorithm
-            assert config.data_path == "data/three_sites"
+            assert config.data_path == "data/three_sites/train"
 
 
 def test_tutorial_configs_are_editable_without_generating_python_files(tmp_path, monkeypatch):
@@ -130,4 +130,5 @@ def test_tutorial_configs_are_editable_without_generating_python_files(tmp_path,
     assert shared.agent_parameter_groups == {
         "A": "one_battery", "B": "one_battery",
     }
-    assert (tmp_path / "data/three_sites/verification.json").is_file()
+    for name in ("train", "test"):
+        assert (tmp_path / "data/three_sites" / name / "verification.json").is_file()

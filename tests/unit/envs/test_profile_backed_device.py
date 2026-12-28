@@ -17,7 +17,6 @@ import pytest
 
 from sageflex.data.profile_schema import ProfileSchema, ProfileSignal
 from sageflex.data.providers import GrainEpisodeProvider
-from sageflex.data.setup import initialise_data_package
 from sageflex.data.verification import verify_data_package
 from sageflex.devices import DEVICE_SPECS
 from sageflex.agents.agent import AgentSpec
@@ -268,16 +267,8 @@ def _write_dataset(
         environment=environment,
         environment_options={},
     )
-    answers = ["2", "60", "2", "yes"]
-    if not include_carbon:
-        answers.append("yes")  # Provide custom standard agent data.
-    answers.extend(("4", "1"))
-    answer_iter = iter(answers)
-    dataset = initialise_data_package(
-        config=config,
-        input_fn=lambda _: next(answer_iter),
-        print_fn=lambda _: None,
-    )
+    dataset = root / "data/profiles"
+    dataset.mkdir(parents=True)
     time_idx = np.arange(4, dtype=np.int64)
     agent_columns = {
         "time_idx": time_idx,
@@ -298,7 +289,7 @@ def _write_dataset(
             "availability__unitless": [0.25, 0.5, 0.25, 0.5],
         }
     ).to_csv(dataset / "profiled_load.csv", index=False)
-    verify_data_package(dataset, config=config, print_fn=lambda _: None)
+    verify_data_package(dataset, config=config, interval_seconds=3600, print_fn=lambda _: None)
     return {
         "path": dataset,
         "assignment": {
@@ -337,7 +328,6 @@ def test_profile_backed_device_changes_physics_without_core_edits(
         ),
         episode_length=2,
         num_parallel_envs=1,
-        test_fraction=0.0,
         data_storage="memory",
     )
     try:
@@ -406,7 +396,7 @@ def test_custom_net_demand_normalization_and_cache(tmp_path: Path) -> None:
         profile_assignments=assignments,
         episode_length=2,
         num_parallel_envs=1,
-        test_fraction=0.5,
+        validation_fraction=0.5,
         data_storage="disk",
     )
     for expected_cache_hit in (False, True):
@@ -494,7 +484,6 @@ def test_class_level_agent_schema_reaches_provider_state_and_observation(
         ),
         episode_length=2,
         num_parallel_envs=1,
-        test_fraction=0.0,
         data_storage="memory",
     )
     try:
@@ -565,7 +554,7 @@ def test_profiled_custom_control_is_visible_in_generic_rollout_plot(
         ),
         episode_length=2,
         num_parallel_envs=1,
-        test_fraction=0.5,
+        validation_fraction=0.5,
         data_storage="memory",
     )
     try:

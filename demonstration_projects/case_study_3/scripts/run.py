@@ -173,7 +173,7 @@ def main():
         test_days=31,
         validation_selection="Maximize mean validation penalized return; retain earlier checkpoint on ties.",
         learning_rate_selection=(
-            "PAPER_RATES in conf/config.py, recorded in results/anchor/59fb7be/formal_trials.json."
+            "PAPER_RATES in conf/config.py, recorded in results/anchor/formal_trials.json."
             if args.phase == "formal" and args.paper_rates
             else f"Fixed rate {args.learning_rate}; no new rate search."
             if args.phase == "formal" and args.learning_rate is not None

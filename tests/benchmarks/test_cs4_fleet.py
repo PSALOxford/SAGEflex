@@ -65,7 +65,6 @@ def small_config(tmp_path):
         for name in ('passive_demand_peak_kW', 'passive_solar_peak_kW'):
             agent['devices'][0][name] *= ratio
     settings['environment_options']['environment_parameters'] = replace(original, capacity_scale=.012)
-    settings['test_fraction'] = .25
     return settings['algorithm'].config_class(**settings)
 
 
@@ -86,11 +85,11 @@ def test_independent_training_extrema_match_explicit_float32_sum(single_feeder_p
     expanded = {split: np.concatenate([
         explicit_net_demand(base.get_episode_profiles(index, split))
         for index in range(base.get_split_episode_count(split))], axis=1)
-        for split in ('train', 'test')}
+        for split in ('train', 'validation')}
     stats = provider.get_normalization_stats('train')
     np.testing.assert_array_equal(stats['net_demand_min'], expanded['train'].min(axis=1))
     np.testing.assert_array_equal(stats['net_demand_max'], expanded['train'].max(axis=1))
-    assert np.all(expanded['test'].max(axis=1) > stats['net_demand_max'])
+    assert np.all(expanded['validation'].max(axis=1) > stats['net_demand_max'])
     np.testing.assert_array_equal(provider.passive_net_max_abs_by_agent,
         np.abs(np.concatenate(tuple(expanded.values()), axis=1)).max(axis=1))
     assert not np.array_equal(stats['net_demand_max'], np.tile(base.get_normalization_stats('train')['net_demand_max'], 2))
@@ -99,8 +98,10 @@ def test_independent_training_extrema_match_explicit_float32_sum(single_feeder_p
             np.testing.assert_array_equal(stats[name], np.tile(values, 2))
     np.testing.assert_array_equal(provider.profile_plan.group('demand').source_rows,
         np.tile(base.profile_plan.group('demand').source_rows, 2))
+    np.testing.assert_array_equal(provider.profile_plan.group("solar").source_rows,
+                                  [0, 1, 2, 0, 1, 2])
     assert provider.get_split_episode_ids('train') == (0, 1, 2)
-    assert provider.get_split_episode_ids('test') == (3,)
+    assert provider.get_split_episode_ids('validation') == (3,)
     expected = base.batches(split='train', batch_size=2, seed=4242, shuffle=True, repeat=True)
     actual = provider.batches(split='train', batch_size=2, seed=4242, shuffle=True, repeat=True)
     try:
@@ -117,7 +118,7 @@ def test_training_reader_with_no_validation_keeps_finite_bounds(single_feeder_pr
         agent_configs=config.agent_configs,
         profile_requirements=tuple(group.requirement for group in base.profile_plan.groups),
         profile_assignments=config.profile_assignments | {'path': str(base.dataset_root)},
-        episode_length=96, num_parallel_envs=2, test_fraction=.25,
+        episode_length=96, num_parallel_envs=2,
         validation_fraction=0., seed=4242, allowed_splits=('train', 'validation'),
     ) as training_reader:
         provider = IndependentFeederProfiles(small_config(tmp_path), training_reader)
@@ -135,6 +136,10 @@ def test_independent_two_feeder_forward_and_action_gradient(single_feeder_profil
         episode = base.get_episode(split='train', index=0)
         nominal = environment.initial_state_arrays(use_random_perturbation=False)
         state, _ = environment.reset_env(jax.random.PRNGKey(7), episode.step(0), nominal)
+
+        profile = episode.step(0)["solar"]["solar"]
+        expected = np.tile(np.asarray(profile), 2) * provider.profile_plan.group("solar").scales
+        np.testing.assert_array_equal(state.profile_values["solar"]["solar"], expected)
 
         def step(actions):
             transition = environment.step_env(jax.random.PRNGKey(8), state, actions, episode.step(1))
@@ -166,7 +171,6 @@ def single_feeder_profiles(tmp_path, monkeypatch):
                 agent['devices'][0][name] *= ratio
         settings['environment_options']['environment_parameters'] = replace(
             settings['environment_options']['environment_parameters'], capacity_scale=.012)
-        settings['test_fraction'] = .25
         return settings['algorithm'].config_class(**settings)
 
     base_config, full_config = configuration(1), configuration(2)
@@ -185,13 +189,12 @@ def single_feeder_profiles(tmp_path, monkeypatch):
         columns = {signal.name: signal.name + '__' + signal.unit
                    for signal in requirement.schema.signals}
         frames = []
-        for row in range(4 if name == 'demand' else 1):
+        for row in range({'demand': 4, 'solar': 3}.get(name, 1)):
             frame = dict(time_idx=tick, source_id=[f'source_{row}'] * len(tick))
             values = dict(import_price=.2 + tick / 10000., export_price=.1 + tick / 20000.,
                 demand=np.where(tick < 288, .02 + .01 * row + .005 * np.sin(tick), .8),
-                solar=np.where(tick < 288, .2 + .01 * np.cos(tick), .02),
-                outdoor_temp=np.where(tick < 288, 17. + np.sin(tick / 96.), 40.),
-                source_global_step=tick)
+                solar=np.where(tick < 288, .2 + .04 * row + .01 * np.cos(tick), .02),
+                outdoor_temp=np.where(tick < 288, 17. + np.sin(tick / 96.), 40.))
             for signal, column in columns.items():
                 frame[column] = np.ones(len(tick)) if name == 'distribution_demand' else values[signal]
             frames.append(pd.DataFrame(frame))
@@ -201,11 +204,10 @@ def single_feeder_profiles(tmp_path, monkeypatch):
         dataset_id='cs4-repeated-feeder-test', groups=groups,
         time_axis=dict(column='time_idx', step=1, interval_seconds=900,
                        independent_segment_seconds=86400))))
-    (source / 'data-plan.json').write_text(json.dumps(dict(schema_version='provider-test-fixture')))
     provider = GrainEpisodeProvider(agent_configs=base_config.agent_configs,
         profile_requirements=requirements,
         profile_assignments=base_config.profile_assignments | {'path': str(source)},
-        episode_length=96, num_parallel_envs=2, test_fraction=.25,
-        validation_fraction=0., seed=4242, allowed_splits=('train', 'test'))
+        episode_length=96, num_parallel_envs=2,
+        validation_fraction=0.25, seed=4242, allowed_splits=('train', 'validation'))
     yield base_config, full_config, provider
     provider.close()

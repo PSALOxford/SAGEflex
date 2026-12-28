@@ -20,7 +20,6 @@ from sageflex.data.profile_schema import (
 )
 from sageflex.data.profile_source import load_profile_data
 from sageflex.data.providers import GrainEpisodeProvider
-from sageflex.data.setup import initialise_data_package
 from sageflex.data.verification import verify_data_package
 from sageflex.devices import DEVICE_SPECS
 from sageflex.devices.types import DeviceSpec
@@ -147,9 +146,8 @@ def _initialise_custom_package(
     spec: DeviceSpec,
     *,
     episode_count: int,
-    source_count: int,
 ) -> tuple[Path, SimpleNamespace]:
-    """Create a custom-schema package through init-data and verify-data."""
+    """Prepare a tariff alongside the custom device profile."""
     (root / "src" / "sageflex").mkdir(parents=True)
     (root / "pyproject.toml").write_text(
         "[project]\nname = 'sageflex-custom-data-test'\n",
@@ -162,22 +160,10 @@ def _initialise_custom_package(
         environment=_CustomProfileHEMS,
         environment_options={},
     )
-    answers = iter(
-        (
-            "1",  # episode hours
-            "15",  # interval minutes
-            str(episode_count),
-            "yes",  # provide custom data
-            "no",  # keep bundled agent tariffs
-            "4",  # select only example_profile_load
-            str(source_count),
-        )
-    )
-    destination = initialise_data_package(
-        config=config,
-        input_fn=lambda _: next(answers),
-        print_fn=lambda _: None,
-    )
+    destination = root / "data/profiles"
+    destination.mkdir(parents=True)
+    tariffs, _ = _example_rows()
+    pd.DataFrame(tariffs[:4 * episode_count]).to_csv(destination / "agent.csv", index=False)
     return destination, config
 
 
@@ -227,11 +213,10 @@ def test_new_data_backed_spec_loads_from_initialized_custom_package(
         tmp_path,
         EXAMPLE_PROFILE_SPEC,
         episode_count=2,
-        source_count=2,
     )
     _, load_rows = _example_rows()
     pd.DataFrame(load_rows).to_csv(dataset / "example_profile_load.csv", index=False)
-    verify_data_package(dataset, config=config, print_fn=lambda _: None)
+    verify_data_package(dataset, config=config, interval_seconds=900, print_fn=lambda _: None)
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=requirements,
@@ -246,7 +231,6 @@ def test_new_data_backed_spec_loads_from_initialized_custom_package(
         },
         episode_length=4,
         num_parallel_envs=1,
-        test_fraction=0.0,
         data_storage="memory",
     )
     try:
@@ -393,7 +377,6 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
         tmp_path,
         scaled_spec,
         episode_count=1,
-        source_count=1,
     )
     pd.DataFrame(
         {
@@ -402,7 +385,7 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
             "availability__unitless": [2.0e38] * 4,
         }
     ).to_csv(dataset / "example_profile_load.csv", index=False)
-    verify_data_package(dataset, config=config, print_fn=lambda _: None)
+    verify_data_package(dataset, config=config, interval_seconds=900, print_fn=lambda _: None)
 
     with pytest.raises(ValueError, match="non-finite float32 values"):
         load_profile_data(

@@ -315,7 +315,7 @@ config['environment_options'] = dict(network=MeterEfficiencyNetwork(
     # The run imports the project network without reading the initial configuration.
     config_path.unlink()
     evaluated = run_evaluation(
-        trained.run_directory,
+        trained.run_directory, data_path=tmp_path / "data/profiles",
         evaluation_seeds=(5,),
         max_episodes=1,
     )
@@ -386,7 +386,7 @@ class ResearchHEMS(HEMS):
 
     refreshed = training.run_training(load_config(config_path))
     evaluated = run_evaluation(
-        refreshed.run_directory,
+        refreshed.run_directory, data_path=tmp_path / "data/profiles",
         evaluation_seeds=(5,),
         max_episodes=1,
     )
@@ -418,8 +418,8 @@ def test_notebook_learning_rate_changes_policy_without_a_config_file(tmp_path, m
     config.learning_rate = np.float32(0.001)
     learned = sageflex.train(config).run_directory
     config.agent_configs[0]["devices"][0]["capacity"] = 2000.0
-    fixed_cost = sageflex.evaluate(fixed, nominal_reset=True).aggregate.economic_cost_mean
-    learned_cost = sageflex.evaluate(learned, nominal_reset=True).aggregate.economic_cost_mean
+    fixed_cost = sageflex.evaluate(fixed, data_path="three_sites/test", nominal_reset=True).aggregate.economic_cost_mean
+    learned_cost = sageflex.evaluate(learned, data_path="three_sites/test", nominal_reset=True).aggregate.economic_cost_mean
     assert fixed_cost != pytest.approx(learned_cost)
     assert sageflex.load_config(fixed / "config.py").learning_rate == 0.0
     replay = sageflex.load_config(learned / "config.py")
@@ -431,17 +431,49 @@ def test_notebook_learning_rate_changes_policy_without_a_config_file(tmp_path, m
     # A packaging change preserves the evaluated policy but fails exact reproduction.
     monkeypatch.setattr("sageflex.algorithm_tools.provenance._package_tree_digest", lambda _: "b" * 64)
     with pytest.warns(RuntimeWarning, match="package contents"):
-        repeated = sageflex.evaluate(learned, nominal_reset=True)
+        repeated = sageflex.evaluate(learned, data_path="three_sites/test", nominal_reset=True)
     assert repeated.aggregate.economic_cost_mean == learned_cost
     report = json.loads((learned / "evaluation.json").read_text())
     assert report["runtime"]["source"]["package_tree_sha256"] == "b" * 64
     with pytest.raises(ValueError, match="source_fingerprint"):
-        sageflex.evaluate(learned, strict_source=True)
+        sageflex.evaluate(learned, data_path="three_sites/test", strict_source=True)
 
     # Change a copy to start a new experiment. Never change a verified run in place.
     (learned / "config.py").write_bytes((fixed / "config.py").read_bytes())
     with pytest.raises(ValueError, match="config.py was modified"):
-        sageflex.evaluate(learned)
+        sageflex.evaluate(learned, data_path="three_sites/test")
+
+
+def test_evaluation_uses_named_profiles_and_saved_training_statistics(tmp_path, monkeypatch):
+    import sageflex
+    from sageflex.algorithms.ippo import IPPO
+    from sageflex.envs import HEMS
+    from sageflex.evaluation.runs import open_evaluation_runtime
+    from sageflex.examples import three_site_dispatch
+
+    monkeypatch.chdir(tmp_path)
+    config = three_site_dispatch(HEMS, IPPO, training_updates=1, num_parallel_envs=4)
+    run = sageflex.train(config).run_directory
+    with pytest.raises(TypeError, match="data_path"):
+        sageflex.evaluate(run)
+    diagnostic = sageflex.evaluate(run, data_path=config.data_path)
+    assert diagnostic.aggregate.episode_count == 9
+    first = json.loads((run / "evaluation.json").read_text())
+    Path(config.data_path).rename(tmp_path / "archived")
+    held_out = sageflex.evaluate(run, data_path="three_sites/test")
+    assert held_out.aggregate.episode_count == 3
+    second = json.loads((run / "evaluation.json").read_text())
+    assert first["protocol"]["dataset_fingerprint"] != second["protocol"]["dataset_fingerprint"]
+    assert (run / "evaluations" / f"{first['evaluation_id']}.json").is_file()
+    recorded = json.loads((run / "metadata.json").read_text())["normalization"]
+    assert recorded["training_episode_ids"] == list(range(6))
+    with open_evaluation_runtime(RunBundle.open(run)) as runtime:
+        provider = runtime.episode_provider
+        assert provider.splits == {"test": (0, 1, 2)}
+        for name, actual in provider.get_normalization_stats("train").items():
+            np.testing.assert_array_equal(actual, recorded["parameters"][name])
+    with pytest.raises(ValueError, match="Replay dataset"):
+        sageflex.plot_dispatch(run, episode_index=0, data_path=tmp_path / "archived")
 
 
 def test_evaluation_caps_episode_limit_without_repeating_test_data(
@@ -450,15 +482,16 @@ def test_evaluation_caps_episode_limit_without_repeating_test_data(
 ):
     config_path = _config_file(tmp_path, create_verified_data_package)
     trained = training.run_training(load_config(str(config_path)))
-    test_ids = json.loads((trained.run_directory / "dataset.json").read_text())[
+    train_splits = json.loads((trained.run_directory / "dataset.json").read_text())[
         "dataset"
-    ]["split_episode_ids"]["test"]
-    assert len(test_ids) == 2
+    ]["split_episode_ids"]
+    assert set(train_splits) == {"train", "validation"}
+    test_ids = list(range(8))
 
     for mode in ("independent", "chronological_carry"):
         for limit in (1, 100):
             evaluated = run_evaluation(
-                trained.run_directory,
+                trained.run_directory, data_path=tmp_path / "data/profiles",
                 evaluation_seeds=(5,),
                 mode=mode,
                 max_episodes=limit,
@@ -469,6 +502,64 @@ def test_evaluation_caps_episode_limit_without_repeating_test_data(
             ] == test_ids[:limit]
             report = json.loads((trained.run_directory / "evaluation.json").read_text())
             assert report["protocol"]["requested_max_episodes"] == limit
+
+
+@pytest.mark.parametrize(
+    "strategy, criterion", [("final", "reward"), ("final", "constraint"), ("validation", "reward")]
+)
+def test_policy_validation_summary_on_redirected_console(
+    tmp_path, create_verified_data_package, capsys, strategy, criterion
+):
+    config = load_config(_validation_config_file(tmp_path, create_verified_data_package))
+    config.selection_strategy = strategy
+    config.selection_criterion = criterion
+    config.updates_per_chunk = 1
+    config.validation_interval_chunks = 3
+    if strategy == "validation":
+        config.learning_rate = 0.0  # Tied scores must select the initial policy.
+    trained = training.run_training(config)
+    output = capsys.readouterr().out
+    output.encode("cp1252")
+    step = 4 if strategy == "final" else 0
+    assert f"Selected policy: update {step} ({strategy})" in output
+    assert "Feasible:" not in output
+    assert trained.completed_updates == 4
+    selection = json.loads((trained.run_directory / "selection.json").read_text())
+    assert trained.selected_step == selection["step"] == step
+    if strategy == "final":
+        assert "best=" not in output
+        assert selection["policy"] == "policies/final.msgpack"
+        assert not list((trained.run_directory / "policies").glob("validation_*.msgpack"))
+    else:
+        assert trained.validation_score == selection["score"]
+        assert trained.constraint_violation == selection["normalized_constraint_violation"]
+    records = read_metrics(trained.run_directory / "metrics.jsonl")
+    rows = [r for r in records if r.split == "validation"]
+    assert [r.step for r in rows] == [0, 0, 3, 3, 4, 4]
+    selected = [r.metrics for r in rows if r.step == step]
+    assert trained.aggregate is not None
+    assert trained.aggregate.episode_count == sum(len(r.episode_ids) for r in rows if r.step == step)
+    assert trained.aggregate.step_count == sum(r.sample_count for r in rows if r.step == step)
+    for name in ("episode_return_mean", "economic_cost_mean", "normalized_constraint_violation_mean"):
+        assert getattr(trained.aggregate, name) == pytest.approx(np.mean([m[name] for m in selected]))
+    metric = "episode_return_mean" if criterion == "reward" else "economic_cost_mean"
+    aggregate = np.mean if criterion == "reward" else max
+    assert trained.validation_score == pytest.approx(np.mean([m[metric] for m in selected]))
+    assert trained.constraint_violation == pytest.approx(
+        aggregate([m["normalized_constraint_violation_mean"] for m in selected])
+    )
+    assert ("Worst-seed mean" in output) == (criterion == "constraint")
+    evaluated = run_evaluation(trained.run_directory, data_path=tmp_path / "data/profiles", evaluation_seeds=(5,), max_episodes=1)
+    test_output = capsys.readouterr().out
+    test_output.encode("cp1252")
+    assert "Test | seeds=1 | mode=independent" in test_output
+    assert "Report: " in test_output
+    for report, text in ((trained, output), (evaluated, test_output)):
+        means = report.aggregate
+        assert f"in {report.wall_time_seconds:.2f}s" in text
+        assert f"Mean episode return: {means.episode_return_mean:.6g}" in text
+        assert f"Mean economic cost: {means.economic_cost_mean:.6g}" in text
+        assert f"Mean normalized constraint violation: {means.normalized_constraint_violation_mean:.6g}" in text
 
 
 def test_validation_transfers_full_learner_only_for_checkpoints(
@@ -592,7 +683,7 @@ def test_explicit_checkpoint_resume_matches_uninterrupted_run(
 
     from sageflex.evaluation.runs import open_evaluation_runtime
 
-    with open_evaluation_runtime(RunBundle.open(resumed.run_directory)) as runtime:
+    with open_evaluation_runtime(RunBundle.open(resumed.run_directory), data_path=tmp_path / "data/profiles") as runtime:
         assert runtime.config.learning_rate == 0.001
         assert runtime.config.run_name == "interactive"
         assert runtime.environment.all_device_instances[0].battery_capacity == 12.0
@@ -643,7 +734,7 @@ def test_explicit_checkpoint_resume_matches_uninterrupted_run(
 
     config_path.unlink()
     evaluation = run_evaluation(
-        uninterrupted.run_directory,
+        uninterrupted.run_directory, data_path=tmp_path / "data/profiles",
         evaluation_seeds=(5,),
         max_episodes=1,
     )

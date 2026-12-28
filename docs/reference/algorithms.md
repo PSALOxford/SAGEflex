@@ -34,7 +34,7 @@ This fragment selects the algorithm. For a complete example, see
 
 Project-local algorithms follow the same convention, for example
 `from algorithms.maddpg import MADDPG`. The object type and extension contract remain
-`AlgorithmDefinition`; see {doc}`../custom-algorithm`.
+`AlgorithmDefinition`; see {doc}`../how-to/add-algorithm`.
 
 | Name | Actions | Learning signal | Constraint method |
 | --- | --- | --- | --- |
@@ -367,12 +367,6 @@ entropy term in the optimization objective still excludes rejected rows.
 zero with a rejection fraction of one means no usable gradient was available,
 not that the physical objective was flat or the policy had zero variance.
 
-The numerical evidence pages compare the implicit VJP with finite differences,
-readable unrolled equations, and independent forward equations at representative
-operating points. They validate implementations but are not runtime topology
-allowlists or formal guarantees over every operating point. See
-{doc}`../architecture/certifications/distnet-implicit-action-v1`.
-
 Configuration defaults and field documentation are generated in
 {doc}`configuration`. For primal-dual training on a distribution network,
 select `PRDL_GRADMAP`, `PRDL_GRADMA` or `PRDL_IPPO` as the algorithm.
@@ -381,7 +375,7 @@ select `PRDL_GRADMAP`, `PRDL_GRADMA` or `PRDL_IPPO` as the algorithm.
 
 Use {doc}`configuration` for source-derived fields and defaults,
 {doc}`../training` for update budgets and checkpoint selection, and
-{doc}`../how-to/maddpg` to implement a project-local learner.
+{doc}`../how-to/add-algorithm` to implement a project-local learner.
 Numerical and policy results retain their full protocol in
 {doc}`../reproducibility/index`.
 
@@ -427,8 +421,8 @@ ICML 2018, PMLR 80, pp. 4295–4304.
 
 Lowe, R., et al. (2017).
 [Multi-Agent Actor-Critic for Mixed Cooperative-Competitive Environments](https://proceedings.neurips.cc/paper/2017/hash/68a9750337a418a86fe06c1991a1d64c-Abstract.html).
-NeurIPS 2017. The project-local implementation and its adaptations are described
-in {doc}`../how-to/maddpg`; MADDPG is not a built-in algorithm.
+NeurIPS 2017. The {doc}`EV charging project <../tutorials/4_customisation>`
+implements MADDPG in `algorithms/maddpg.py`.
 
 (gradmap-paper)=
 ### GradMA and GradMAP
@@ -441,7 +435,5 @@ arXiv:2604.24549v2. Section III defines GradMA; Section IV defines GradMAP.
 :maxdepth: 1
 :hidden:
 
-../custom-algorithm
 ../how-to/add-algorithm
-../how-to/maddpg
 ```

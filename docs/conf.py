@@ -25,10 +25,9 @@ extensions = [
 
 exclude_patterns = [
     "_build", "**.ipynb_checkpoints", "_static/**/*.md",
-    # Publish only the numbered notebook series under tutorials/.
-    "how-to/*.ipynb",
-    # Keep maintainer checklists and design history in the repository.
-    "releasing.md", "architecture-roadmap.md", "architecture/adr/**",
+    # Tutorial 1 can create local profiles and a separate HEDGE checkout.
+    "tutorials/data/**", "tutorials/hedge/**",
+    "releasing.md",
 ]
 
 html_theme = "pydata_sphinx_theme"

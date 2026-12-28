@@ -1,7 +1,6 @@
 # Command-line interface
 
-All commands below are implemented by the installed `sageflex` executable.
-Run `uv run sageflex COMMAND --help` for the parser's current syntax.
+Run `sageflex COMMAND --help` for the options available to each command.
 
 ## Research projects
 
@@ -106,8 +105,7 @@ sageflex download clnr-data
 sageflex download distnet
 sageflex download policy_gallery
 sageflex download cs4_ieee8500_single_device_20261116
-sageflex init-data [--config CONFIG]
-sageflex verify-data PATH [--config CONFIG]
+sageflex verify-data [ROOT] [--config CONFIG] [--dt HOURS] [--independent-segment-hours HOURS]
 ```
 
 Run `sageflex download DATASET` from within the project that will use it.
@@ -121,13 +119,17 @@ The command verifies the download and installs the profiles in
 | `policy_gallery` | CS3 training and evaluation |
 | `cs4_ieee8500_single_device_20261116` | CS4 training and evaluation with the resampled population |
 
-`init-data` is interactive. With `--config`, the environment's agent, device,
-and network profile schemas define the questions. A relative `data_path`
-selects a folder under the project's `data/` directory. An absolute path
-selects that location directly. Without a config, the terminal
-asks for the destination and intended schemas. `verify-data` validates the
-package and writes its content-bound certificate; `--config` is required when
-the package uses project-local schemas.
+`verify-data` checks `train/` and all sibling evaluation folders under
+`ROOT` (default `data/`). Only `train/` is required. For 15-minute samples
+in independent daily blocks, run
+
+```shell
+sageflex verify-data data --dt 0.25 --independent-segment-hours 24
+```
+
+Pass `--config conf/maddpg.py` to use the configuration's `dt` and custom
+schemas. Existing manifests record the time step. Each folder gets its own
+`verification.json`. See [Prepare datasets](../how-to/manage-data.md).
 
 ## Train and resume
 
@@ -152,17 +154,18 @@ Scientific configuration cannot be overridden. See
 ## Evaluate
 
 ```text
-sageflex evaluate RUN_DIR \
+sageflex evaluate RUN_DIR --data-path PATH \
   [--seeds SEED [SEED ...]] \
   [--mode {independent,chronological_carry}] \
-  [--max-episodes N] [--data-path PATH] [--stochastic] [--strict-source]
+  [--max-episodes N] [--stochastic] [--strict-source]
 ```
 
 The default is deterministic action selection with independent episode resets.
 `chronological_carry` is only for state-carry experiments whose time-series
-contract permits it. `--data-path` relocates the recorded dataset; it does not
-replace its verified content identity. `--max-episodes` must be positive.
-Use `--strict-source` to require identical package contents. By default,
+contract permits it. `--data-path` selects a verified dataset.
+Use a name relative to `data/` or an absolute path. The evaluator uses the
+normalization saved during training. `--max-episodes` must be positive.
+Use `--strict-source` to require identical SAGEflex source code. By default,
 a package-only change produces a warning if the selected implementations
 and scientific inputs match. See [source compatibility](compatibility.md).
 
@@ -183,7 +186,7 @@ traces use population summaries.
 ## Sweep and tracking
 
 ```text
-sageflex sweep SPEC [--name NAME] [--no-final-evaluation]
+sageflex sweep SPEC [--name NAME] (--data-path PATH | --no-final-evaluation)
 ```
 
 `SPEC` defines one `SweepSpec` named `sweep`. Use `--name experiment_1` to write

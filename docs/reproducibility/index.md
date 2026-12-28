@@ -7,18 +7,16 @@ on all 24 transmission and 48 distribution networks with fully converged
 results. Geometric mean speedups are **1.55×** and **1.26×**, respectively,
 on an NVIDIA RTX PRO 5000 Blackwell.
 
-[Compare the solvers](power-flow-solvers.md) ·
-[Power flow and gradient timings on three GPUs](sparse-solver-timings.md) ·
-[Check network coverage](network-coverage.md)
+[Compare the solvers](power-flow-solvers.md)
 
 ## Training throughput
 
-With ten parallel environments, Trainer JIT achieves 14.38×, 1.61× and
-1.35× the throughput of Host bridge in HEMS, DistNetEnv and TransDistNetEnv,
+With ten parallel environments, Trainer JIT achieves 14.23×, 1.59× and
+1.34× the throughput of Host bridge in HEMS, DistNetEnv and TransDistNetEnv,
 respectively. SAGEflex defaults to Update JIT, allowing logging after each
 update.
 
-At 3,000 agents, SAGEflex achieves 817.5×, 788.1× and 625.9× the throughput
+At 3,000 agents, SAGEflex achieves 818.9×, 788.6× and 626.3× the throughput
 of EPyMARL with 100 persistent CPU workers on the IEEE 14-bus, IEEE 118-bus
 and 2,224-bus GB networks, respectively. CPU throughput includes startup time
 and steps from partial rollouts. GPU timing starts after warmup.
@@ -59,12 +57,7 @@ lists the inputs and commands for each case study. Use each project’s
 :maxdepth: 1
 
 power-flow-solvers
-sparse-solver-timings
-network-coverage
 policy-gallery
 methodology
 hardware-variation
-joint-constraints
-coupled-gradmap
-multiple-feeders
 ```

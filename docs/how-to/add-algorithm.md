@@ -30,24 +30,18 @@ neural batches with the static indices in `sageflex.agents.batching`.
 Inference policies still accept public `TimeStep` dictionaries. See the
 {ref}`numerical training interface <numerical-training-interface>`.
 
-## Complete MADDPG example
+## MADDPG in the EV charging project
 
-Create a project with `sageflex init my-project`. Save
-{download}`maddpg.py <../../demonstration_projects/ev_charging/algorithms/maddpg.py>` in
-`my-project/algorithms/` and
-{download}`hems_maddpg.py <../tutorials/examples/hems_maddpg.py>` in
-`my-project/conf/`. The config uses `from algorithms.maddpg import MADDPG`.
+Follow {doc}`../tutorials/4_customisation` to train the two charging agents.
+The project defines the learner and policy in
+{download}`algorithms/maddpg.py <../../demonstration_projects/ev_charging/algorithms/maddpg.py>`.
+The last definition connects them to the training and evaluation APIs.
 
-```shell
-cd my-project
-uv run sageflex init-data --config conf/hems_maddpg.py
-uv run sageflex verify-data data/tutorial_maddpg_24h --config conf/hems_maddpg.py
-uv run sageflex train conf/hems_maddpg.py
+```{literalinclude} ../../demonstration_projects/ev_charging/algorithms/maddpg.py
+:language: python
+:start-at: MADDPG = AlgorithmDefinition(
 ```
 
-Test the real boundaries: one eager update, one jitted update, policy artifact
-round-trip, exact checkpoint resume, and common evaluator action shapes. Avoid
-testing every private helper.
-
-See {doc}`../how-to/maddpg` for the equations and walkthrough, and
-{doc}`../custom-algorithm` for the provisional interface details.
+The experiment selects this definition in `conf/maddpg.py`. When changing
+the learner, check that an exported policy reproduces the same actions
+and that resuming a checkpoint preserves the next update.

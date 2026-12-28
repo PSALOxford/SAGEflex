@@ -2,17 +2,19 @@
 
 Choose any notebook and run it in a fresh kernel with
 [SAGEflex](../installation.md#choose-a-backend) and Jupyter installed.
+The second part of Tutorial 1 also needs [HEDGE](https://github.com/floracharbo/hedge).
 Each notebook includes the results of a full run. You can download one
 from its page or get all 16 in a single ZIP.
 
-Start in any empty folder. The notebooks use the installed examples,
-prepare their own inputs and write outputs locally. For a project with
+Start in any empty folder. The notebooks prepare their inputs and write
+outputs locally. For a project with
 custom Python modules, follow the [EV charging guide](4_customisation.md).
 
 ## 1. Prepare data
 
-[Plot and verify the default data and HEDGE profiles](1_dataset.ipynb).
-Create a package with `sageflex.init_data()`. Inspect the time axis, units and source IDs. Read the report from `sageflex.verify_data()`. Convert a household profile from interval energy to power and check it against the source.
+[Plot and verify the default dataset](1_dataset.ipynb). Then
+[generate household profiles with HEDGE](1_dataset.ipynb#generate-household-profiles-with-hedge)
+and use them in SAGEflex.
 
 ## 2. Train a policy
 
@@ -20,7 +22,7 @@ Select an environment and a learner. Each notebook prepares its data, trains a p
 
 The saved GIFs use the first test day with a nominal reset. Each frame shows
 one hour. Compare the tariff with mean battery SOC and either total PCC
-power at home or the node voltage range and peak line loading on the
+power in HEMS or the node voltage range and peak line loading on the
 network. Coupled networks report Tx and Dx separately.
 
 The final cell calls [sageflex.animate_run](../evaluation.md#animate-a-saved-policy).
@@ -51,8 +53,10 @@ and run `python distnet_rollout.py` to generate the animation in `results/`.
 
 ## 3. Tune hyperparameters
 
-[Set up a MAPPO sweep on the feeder](3_tuning_distnet_mappo.ipynb).
-Edit the learning rates and batch sizes in one cell. Compare all four combinations at a fixed number of samples per update.
+[Tune MAPPO on the IEEE 13-bus distribution network](3_tuning_distnet_mappo.ipynb).
+Compare 18 combinations of learning rate, minibatch size and entropy
+coefficient. One sweep selects the settings on validation days and
+evaluates the final policy on test days.
 
 ## 4. Build your own project
 

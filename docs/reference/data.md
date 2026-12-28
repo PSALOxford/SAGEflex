@@ -1,60 +1,68 @@
 # Data and manifest format
 
-The default episode provider reads a profile package prepared by
-`sageflex init-data`. Run `sageflex verify-data` to check the source files and
-write a certificate for their contents and schemas.
+Place training and validation profiles in `data/train/`. Use sibling
+folders such as `data/winter/` and `data/summer/` for evaluation.
+`sageflex verify-data data --dt 0.25` checks them all. The training folder
+is required. Each non-hidden directory alongside `train/` is an evaluation
+dataset. For a separate dataset collection, pass its own root, for example
+`sageflex verify-data data/charging --config conf/maddpg.py`.
 
-`verify-data --config` reads component schemas from the config. Its certificate
-records that the package passed the content and schema checks. It does not
-guarantee compatibility with every experiment. Training also checks `dt`,
-horizon boundaries, and assignment capacity. For example, a valid 15-minute package is not compatible
-with `dt=0.5`, and one tariff trajectory cannot serve two `unique` agents.
+`dt` is the time step in hours, as in a training configuration. Use
+`--config` to read it from the configuration and include custom signals,
+such as vehicle arrival and departure times in the [EV charging project](../tutorials/4_customisation.md).
+If `train/manifest.json` already records the interval, you can omit `dt`.
+All folders must have the same interval. Their lengths and numbers of
+sources may differ. Training also checks episode boundaries and assignment
+capacity.
 
 The closest project containing the config owns its `data/` directory.
-Both `data_path="three_sites"` and `data_path="data/three_sites"` refer to
-`data/three_sites` in that project. Nested projects keep separate copies.
+Both `data_path="train"` and `data_path="data/train"` refer to
+`data/train` in that project. Nested projects keep separate copies.
 Python configurations can also point to an existing verified package with an
-absolute `str` or `pathlib.Path`. Keep profiles available for evaluation and
-checkpoint resume. A custom episode provider may supply its own data source.
+absolute `str` or `pathlib.Path`. Keep the training profiles for checkpoint resume and the
+evaluation profiles for replay. A custom episode provider may supply its own data source.
 
 ## Installed examples
 
 The installed library keeps read-only datasets under
-`sageflex/examples/datasets/`. The `sageflex.data` module prepares, verifies
+`sageflex/examples/datasets/`. The `sageflex.data` module verifies
 and loads profile packages. Network models live in `sageflex/networks/cases/`.
 
 ```python
 from sageflex.examples import datasets
 
 profiles = datasets.realistic_default()
-archive = datasets.hedge()
 ```
 
-The default profiles include 20 households. The standalone
-[dataset tutorial](../tutorials/1_dataset.ipynb) reads a four-home HEDGE
-sample. The training notebooks generate a separate synthetic three-site
-profile package under `data/three_sites/`. You can inspect and reuse these
-profiles without downloading a demonstration project.
+The [dataset tutorial](../tutorials/1_dataset.ipynb) uses the bundled
+profiles for 20 households. The training notebooks generate a separate
+pair of three-site packages under `data/three_sites/train/` and `data/three_sites/test/`.
+
+The second part of Tutorial 1 shows how to
+[generate demand and PV profiles with HEDGE](../tutorials/1_dataset.ipynb#generate-household-profiles-with-hedge).
 
 ## Package layout
 
 ```text
-data/<package>/
-├── manifest.json
-├── data-plan.json
-├── verification.json
-├── agent.csv
-└── <one CSV for each selected device or network group>
+data/
+├── train/
+│   ├── manifest.json
+│   ├── verification.json
+│   ├── agent.csv
+│   └── demand.csv
+├── winter/
+└── summer/
 ```
 
+Each folder has its own manifest and certificate. For standard [CSV names](../how-to/dataset-authoring.md), verification infers the mapping.
 Use forward slashes for nested profile paths in the manifest, such as
 `profiles/demand.csv`. The certificate uses the same path on every platform.
 Keep CSV paths inside the dataset and omit parent components (`..`).
 For a symbolic link within the dataset, the certificate records the name
 in the manifest and hashes the target contents. Verify again after
 changing a link.
-If an older Windows certificate contains backslashes, run `sageflex verify-data`
-again before sharing the dataset. Let the command generate the certificate.
+The Python and CLI interfaces take hours. The manifest stores the same
+durations in seconds, so `dt=0.25` is recorded as `interval_seconds: 900`.
 
 ## Manifest schema 0.3.0
 
@@ -86,11 +94,8 @@ integer source coordinate increment; it does not set the physical timestep.
 
 `independent_segment_seconds` is optional. Set it when the rows are a sequence
 of independently reset source segments rather than one continuous trajectory.
-`init-data` then resamples each segment separately and requires the requested
-episode duration to divide one segment, so it cannot interpolate or construct
-an episode across a segment boundary. A materialized package keeps this field,
-and the runtime provider repeats the check if a later experiment reuses the
-package with a different episode length. Chronological state carry also cannot
+Episode duration must divide the duration of a segment.
+Chronological state carry also cannot
 cross these boundaries, even when adjacent segments have consecutive time
 indices. Carry within a segment is allowed. Omit the field only for a genuinely
 continuous source timeline.
@@ -162,19 +167,16 @@ a second whitelist.
   remains fixed across all episodes; SAGEflex does **not** resample an ID at
   every episode.
 
-Agent, device, and network owners may use different modes. Bundled defaults may
-be mixed with custom groups, but their limited unique IDs and episodes can
-force sharing or chronological repetition; `init-data` reports those tradeoffs.
+Agent, device, and network owners may use different modes.
 
-The current realistic default contains 365 complete daily profiles at
-15-minute resolution. Its unique capacities are 20 residential demand profiles
-and one regional profile for each of tariff, solar, and outdoor temperature.
-It is a non-contemporaneous composite. The residential profiles are
+The bundled example covers 365 days at 15-minute resolution. It combines
+20 residential demand profiles with one regional profile each for tariffs,
+solar generation and outdoor temperature. The series come from different
+years. The residential profiles are
 chronologically ordered but omit six incomplete source dates, so they are for
 independently reset daily episodes rather than chronological state carry. Its
-manifest declares 86,400-second independent segments; `init-data` therefore
-accepts episode durations that divide 24 hours and rejects episodes that would
-join separate source days. Some source files also have non-Apache,
+manifest declares 86,400-second independent segments. Use episode durations
+that divide 24 hours. Some source files also have non-Apache,
 non-commercial data terms. Exact provenance and licensing ship beside the
 bundled files; use custom data when those assumptions or terms do not fit a
 study.
@@ -247,23 +249,39 @@ Compact source arrays are `float32 (P_group, T_total)`. Provider batches are
 `float32 (B, P_group, T_episode)`. Build-time read-only maps select exact target
 rows without copying a universally padded physical state.
 
-Train/validation/test membership is chronological and independent of seeds.
+Choose the training and evaluation packages separately. Each directory has
+its own manifest, profiles and verification record. Choose any name for each evaluation folder.
+
+```python
+config.data_path = "train"
+config.validation_fraction = 0.2
+training = sageflex.train(config)
+winter = sageflex.evaluate(training.run_directory, data_path="winter")
+summer = sageflex.evaluate(training.run_directory, data_path="summer")
+```
+
+Training reserves the last `floor(validation_fraction * episode_count)`
+complete episodes for validation. A seed cannot change membership.
+Evaluation uses all complete episodes in the named package in chronological
+order by default. Passing `data_path="train"` scores the whole training
+package, including validation episodes. This is an in-sample diagnostic.
+Keep data used to assess generalisation separate from training and tuning.
+
 Only complete training episodes may change iteration order. Runtime
 normalization and learned preprocessing are fit on training episodes only. A
 dataset author may separately create a unitless shape library with a recorded
 source calibration; that fixed, declared source transform is part of the
 dataset identity rather than train-fitted preprocessing. Preserving the
 source's physical scale also requires the corresponding static scale in the
-experiment config. For the full authoring workflow, interpolation rules, and
-verification diagnostics, see
+experiment config. For CSV preparation and verification, see
 {doc}`../how-to/dataset-authoring`.
 
 ## Runtime checks and caching
 
 `verify-data` checks the whole package, including CSV layout, time axes,
-physical ranges and the data plan. The default provider reads the manifest
+and physical ranges. The default provider reads the manifest
 once and checks the configured schemas, interval and episode boundaries.
-It streams the manifest, data plan and required CSV files through SHA-256
+It streams the manifest and required CSV files through SHA-256
 and compares the hashes with the certificate. Unused CSV groups are left to
 `verify-data`. Editing a file without changing its size or timestamp still
 invalidates its certificate for that input.

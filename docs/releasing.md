@@ -17,7 +17,8 @@ power flow example outside the checkout. It has read-only repository access.
 
 ## Verify the candidate
 
-From a clean checkout of the intended release commit, run:
+Set `HEDGE_DIR` to the HEDGE checkout prepared in
+[Tutorial 1](tutorials/1_dataset.ipynb). From a clean release checkout, run
 
 ```bash
 bash ci/check_pr_build.sh --full
@@ -42,8 +43,7 @@ of the site. The site substitutes `~/` for home directories in historical
 JSON downloads. Check the numerical fields against the original records.
 Audit Git history separately before changing repository visibility.
 
-Keep the four-home HEDGE example bundled for Tutorial 1. Offer the extended
-CLNR profiles as a separate optional download.
+Offer the extended CLNR profiles as a separate optional download.
 
 ## Build the CLNR archive
 

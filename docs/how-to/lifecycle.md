@@ -24,7 +24,7 @@ algorithm identity. Completed runs are immutable and reject resume.
 ## Evaluate the selected policy
 
 ```shell
-uv run sageflex evaluate results/runs/<run-id> --seeds 1001 1002 1003
+uv run sageflex evaluate results/runs/<run-id> --data-path winter --seeds 1001 1002 1003
 ```
 
 Use `--stochastic` only when action sampling is part of the declared protocol.

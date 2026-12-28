@@ -11,9 +11,9 @@ if not __package__:
 
 import numpy as np
 import sageflex
-from conf.config import fleet_sample_arrays
+from conf.config import PAPER_PROFILES, fleet_sample_arrays
 
-PAPER_RECORDS = ROOT / "results/anchor/59fb7be"
+PAPER_RECORDS = ROOT / "results/anchor"
 
 
 def plot_paper(output, records=PAPER_RECORDS):
@@ -45,6 +45,8 @@ if __name__ == "__main__":
     )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--config", type=Path, help="Supply a training config. The paper uses conf/config_isambard_gh200x4.py.")
+    parser.add_argument("--test-data-path", default=f"{PAPER_PROFILES}/test",
+                        help="Evaluation profiles relative to the project data directory.")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--run", type=Path)
     source.add_argument("--anchor", action="store_true", help="Redraw the saved paper measurements with --stage plot.")
@@ -92,12 +94,8 @@ if __name__ == "__main__":
         elif stage == "evaluate":
             from scripts.held_out_metrics import evaluate_run
 
-            evaluate_run(args.run, args.output / "evaluation")
+            evaluate_run(args.run, args.output / "evaluation", data_path=args.test_data_path)
         else:
-            from sageflex.algorithm_tools.artifacts import RunBundle
-            from sageflex.evaluation.runs import open_evaluation_runtime
             from scripts.learning_curves import measure_paired_training
 
-            bundle = RunBundle.open(args.run)
-            with open_evaluation_runtime(bundle) as runtime:
-                measure_paired_training(runtime, bundle, args.output / "baseline")
+            measure_paired_training(args.run, args.output / "baseline")

@@ -10,19 +10,27 @@ where that policy changes power.
 
 ## Evaluate a saved policy
 
-Pass the run directory from [training](reference/train.rst) to
-`sageflex.evaluate(training.run_directory)`, or use the command line:
+Pass the run directory and a verified dataset. Relative names start under
+the project's `data/` directory. An absolute path works too.
 
-```bash
-sageflex evaluate results/runs/<run>
+```python
+winter = sageflex.evaluate(training.run_directory, data_path="winter")
+summer = sageflex.evaluate(training.run_directory, data_path="summer")
 ```
 
-SAGEflex loads the recorded effective configuration, split and normalization
-identity. It checks the environment, shapes, algorithm and selected
-implementations before applying the policy named by `selection.json`.
-If only the package digest differs, evaluation warns and records the current
-source in `evaluation.json`. To require the training package contents, call
-`sageflex.evaluate(training.run_directory, strict_source=True)` or add
+```bash
+sageflex evaluate results/runs/<run> --data-path winter
+```
+
+Evaluation uses the selected policy and the normalization fitted during
+training. It reads the requested dataset independently of the training
+files. Each report records the evaluated dataset and episode IDs. You can
+pass the training package for an in-sample check.
+
+When the installed SAGEflex source differs, evaluation warns and records
+the current source in `evaluation.json`. To require identical SAGEflex code,
+call
+`sageflex.evaluate(training.run_directory, data_path="winter", strict_source=True)` or add
 `--strict-source` to the command. See [source compatibility](reference/compatibility.md).
 
 ## Independent held-out evaluation
@@ -31,7 +39,7 @@ The default protocol resets environment physical state for every held-out
 episode:
 
 ```bash
-sageflex evaluate results/runs/<run> --mode independent
+sageflex evaluate results/runs/<run> --data-path winter --mode independent
 ```
 
 Use this mode when each test episode starts from reset state. Split membership
@@ -63,7 +71,7 @@ Evaluate the same test episodes with several independent action/environment RNG
 streams:
 
 ```bash
-sageflex evaluate results/runs/<run> --seeds 101 202 303
+sageflex evaluate results/runs/<run> --data-path winter --seeds 101 202 303
 ```
 
 If `--seeds` is omitted, evaluation uses the `evaluation_seed` recorded in the
@@ -71,7 +79,7 @@ run config. Seeds must be unique non-negative integers. Deterministic policy
 actions are the default; opt into policy sampling explicitly:
 
 ```bash
-sageflex evaluate results/runs/<run> --seeds 101 202 303 --stochastic
+sageflex evaluate results/runs/<run> --data-path winter --seeds 101 202 303 --stochastic
 ```
 
 The `protocol_id` identifies the selected policy, mode, deterministic/stochastic
@@ -127,7 +135,7 @@ also records the cross-seed aggregate.
 For a quick smoke check, limit the number of test episodes per seed:
 
 ```bash
-sageflex evaluate results/runs/<run> --max-episodes 2
+sageflex evaluate results/runs/<run> --data-path winter --max-episodes 2
 ```
 
 In both modes this is an upper limit: a shorter test split is evaluated once,
@@ -142,18 +150,31 @@ The Python API is equivalent:
 import sageflex
 
 result = sageflex.evaluate(
-    "results/runs/<run>",
+    "results/runs/<run>", data_path="winter",
     evaluation_seeds=(101, 202, 303),
     mode="independent",
     deterministic=True,
 )
+print(result.aggregate.episode_return_mean)
 print(result.aggregate.economic_cost_mean)
+print(result.aggregate.normalized_constraint_violation_mean)
+print(result.wall_time_seconds)
 ```
+
+The completion summary shows these test means, the evaluation settings and the
+report path. For primal-dual policies, `episode_return_mean` is `None` and the
+summary omits it. Compare these means with `training.aggregate` for the selected
+policy when validation was enabled. Both results expose `episode_count` and
+`step_count` under `aggregate`. Counts include all seeds.
+
+`result.wall_time_seconds` measures policy evaluation, excluding run loading
+and report writing. `training.wall_time_seconds` measures the current training
+segment including validation.
 
 ## Custom baselines from a saved run
 
 Open the saved configuration and dataset through the same path used by
-`sageflex.evaluate`. This keeps the recorded splits and checks compatibility.
+`sageflex.evaluate`. Use the same evaluation data and training normalization for both policies.
 
 ```python
 import jax.numpy as jnp
@@ -166,7 +187,7 @@ def record_cost(previous, current, time_step, actions, telemetry):
     return {"cost": time_step.costs.raw_agent.sum() + time_step.costs.raw_global_extra}
 
 bundle = RunBundle.open("results/runs/<run>")
-with open_evaluation_runtime(bundle) as runtime:
+with open_evaluation_runtime(bundle, data_path="winter") as runtime:
     env = runtime.environment
     policy = FixedPolicy(
         jnp.zeros(env.num_action_components, dtype=jnp.float32),
@@ -188,7 +209,7 @@ The runtime closes its profile provider when the context exits.
 
 ## Nominal resets and compact records
 
-`sageflex.evaluate(run, nominal_reset=True)` uses the environment's nominal
+`sageflex.evaluate(run, data_path="winter", nominal_reset=True)` uses the environment's nominal
 physical initial state. The default, `False`, retains the environment's usual
 reset behavior. The saved evaluation protocol records this choice. It is
 separate from `mode="chronological_carry"`, which carries physical state after
@@ -256,7 +277,7 @@ each interval. The SOC and temperature markers show the state at its end.
 The faint curves show the rest of the recorded day. Set `peak_hours=(16, 19)`
 to shade an interval on the price, heat pump and temperature plots.
 
-- **Total PCC power** sums signed power at the shared home connection.
+- **Total PCC power** is the net import or export across all meters at the shared PCC.
   Import is positive. Export is negative.
 - **Total heat pump power**, **Total generator output** and **Total solar output**
   sum the corresponding devices at each step. Generation is positive.
@@ -322,7 +343,7 @@ First evaluate the selected policy, then choose one seed and test episode from
 that report:
 
 ```bash
-sageflex evaluate results/runs/<run> --seeds 1001 1002 1003
+sageflex evaluate results/runs/<run> --data-path winter --seeds 1001 1002 1003
 sageflex plot-dispatch results/runs/<run> --seed 1001 --episode 0
 ```
 
@@ -426,7 +447,7 @@ Use chronological carry only when the dataset split is a real adjacent time
 sequence and the research question requires physical state continuity:
 
 ```bash
-sageflex evaluate results/runs/<run> --mode chronological_carry
+sageflex evaluate results/runs/<run> --data-path winter --mode chronological_carry
 ```
 
 Before carrying state, SAGEflex checks every adjacent pair for these conditions:
@@ -446,9 +467,7 @@ Any source-block gap, split wraparound, timestamp gap, changed manifest step,
 or declared independent-segment crossing raises an error. Consecutive integer
 time indices do not make independent days a continuous physical trajectory.
 Use `independent` for those days, or select a carry window within one segment.
-Built-in proportional splitting produces contiguous temporal
-train/validation/test ranges, but imported explicit split artifacts are still
-revalidated before state is carried. The mode carries only the environment's
+The mode carries only the environment's
 declared physical-state arrays. Policy episode state is still prepared/reset at
 every boundary according to its own protocol. Use `independent` unless the
 research question specifically requires physical state continuity.
@@ -463,11 +482,12 @@ policy directly. Standard algorithms report the fixed-penalty return even when
 validation ranked policies by constraint violation and cost. Primal-dual
 algorithms report cost and violations without a fixed-penalty return.
 
-The default `selection_strategy="final"` names the final training policy
-without validation or a feasibility tolerance. Only evaluation opens test data.
+The default `selection_strategy="final"` always names the last training policy.
+Optional {doc}`validation monitoring <training>` reports its score without
+ranking checkpoints. Only evaluation opens test data.
 
-Training runtimes may access train/validation; evaluation runtimes may access
-train/test. Normalization always comes from the recorded training episode IDs.
+Training reads the training and validation episodes. Evaluation reads the
+selected package and uses the normalization saved with the policy.
 
 ## Reproducing a report elsewhere
 
@@ -476,24 +496,14 @@ Copying only a `.msgpack` file is insufficient. Evaluation requires:
 1. the complete run directory;
 2. the identified compatible source checkout/package, including any recorded
    tracked patch;
-3. the available dataset whose portable content identity matches
-   `dataset.json`.
+3. the dataset recorded in the evaluation report.
 
 Evaluation verifies and loads the run's `config.py`. It imports custom
 implementations from your project. Keep these modules available even if you
 move the original configuration or start a new notebook session.
-Use compatible package code and relocate a missing dataset with `--data-path`.
-
-```bash
-sageflex evaluate results/runs/<run> --data-path /datasets/my_profiles
-```
-
-The override changes only where the data is found. Its manifest and portable
-content fingerprint must still match `dataset.json`. Run metadata records the
-exact training, split, and default evaluation seeds separately.
-
-The Python equivalent is
-`sageflex.evaluate("results/runs/<run>", data_path="/datasets/my_profiles")`.
+To replay an evaluation after moving its profiles, supply the new path to
+`plot_dispatch`. The contents must match the dataset recorded in the latest
+evaluation report.
 
 ## Plotting function reference
 

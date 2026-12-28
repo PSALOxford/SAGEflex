@@ -31,7 +31,6 @@ config = dict(
     training_updates=1,
     ppo_epochs=1,
     num_minibatches=1,
-    test_fraction=2 / 8,
     constraint_penalties={
         "soc_step": 50.0,
         "soc_end": 50.0,

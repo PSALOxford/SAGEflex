@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from itertools import islice
 import time
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import jax
 import jax.numpy as jnp
@@ -28,6 +28,9 @@ from sageflex.algorithm_tools.rollout import (
 from sageflex.data.scenario import EpisodeBatchWithMetadata, EpisodeMetadata
 from sageflex.env_tools.interface import SAGEflexEnv
 from sageflex.evaluation.rollouts import scan_policy_episode
+
+if TYPE_CHECKING:
+    from sageflex.evaluation.validation import ValidationSelection
 
 
 EvaluationMode = Literal["independent", "chronological_carry"]
@@ -913,6 +916,19 @@ def evaluate_policy(
         aggregate=_aggregate_episodes(tuple(all_episode_evaluations)),
         wall_time_seconds=float(time.perf_counter() - start_time),
     )
+
+
+def format_policy_metrics(aggregate: AggregateEvaluation | ValidationSelection) -> str:
+    """Format the same per-episode means for validation and test reports."""
+    lines = []
+    if aggregate.episode_return_mean is not None:
+        lines.append(f"Mean episode return: {aggregate.episode_return_mean:.6g}")
+    lines.append(f"Mean economic cost: {aggregate.economic_cost_mean:.6g}")
+    lines.append(
+        "Mean normalized constraint violation: "
+        f"{aggregate.normalized_constraint_violation_mean:.6g}"
+    )
+    return "\n".join(lines)
 
 
 def aggregate_metrics(aggregate: AggregateEvaluation) -> dict[str, float]:

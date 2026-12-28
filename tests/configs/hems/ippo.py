@@ -5,8 +5,6 @@ from sageflex.envs import HEMS
 
 
 config = dict(
-    # Required subpath below project data/. Examples: "hems" or
-    # "case-studies/hems". Run `sageflex init-data --config <this file>`.
     data_path="hems",
     algorithm=IPPO,
     environment=HEMS,
@@ -40,7 +38,6 @@ config = dict(
     num_minibatches=1,
     validation_interval_chunks=5,
     validation_fraction=2 / 8,
-    test_fraction=2 / 8,
     constraint_penalties={
         "soc_step": 50.0,
         "soc_end": 50.0,
@@ -145,12 +142,11 @@ config = dict(
 )
 
 # Quick editing guide -------------------------------------------------------
-# data_path: "hems" -> <repository>/data/hems
-#            "case-studies/hems" -> <repository>/data/case-studies/hems
+# data_path: "hems" -> <project>/data/hems
 # action_type: "continuous" or "discrete"; discrete also uses discrete_action_bins.
 # assignment: "shared", "unique", or "sample_with_replacement" per group.
 # data_storage: "auto", "memory", or "disk".
 # selection_strategy: "validation" selects the best checkpoint; "final" uses
-# the last checkpoint and requires validation_fraction=0 and validation_seeds=().
+# the last checkpoint. Use validation_fraction=0 for a fit on all training data.
 # tracking_mode: "disabled", "offline", or "online". Offline/online also
-# require tracking_entity. The algorithm name automatically selects "soft".
+# require tracking_entity.

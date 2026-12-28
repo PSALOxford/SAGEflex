@@ -123,11 +123,11 @@ def test_sweep_stays_in_the_project_that_owns_its_base_config(tmp_path):
     )
     for output in (nested / "results/runs/search", tmp_path / "external"):
         with pytest.raises(ValueError, match="same project"):
-            sweep(spec, output_directory=output)
+            sweep(spec, output_directory=output, final_evaluation=False)
         assert not output.exists()
     spec.write_text(spec.read_text().replace("../base.py", "../../results/runs/other/conf/base.py"))
     with pytest.raises(ValueError, match="same project"):
-        sweep(spec)
+        sweep(spec, final_evaluation=False)
 
 
 def test_notebook_sweep_replays_edited_nested_device_settings(tmp_path, monkeypatch):
@@ -151,7 +151,9 @@ def test_notebook_sweep_replays_edited_nested_device_settings(tmp_path, monkeypa
         train_seeds=(13,), seed_aggregation="mean", candidate_count=1,
         sampler_seed=0, execution="sequential",
     )
-    selected = sageflex.sweep(spec, output_directory=tmp_path / "sweep")
+    with pytest.raises(ValueError, match="data_path"):
+        sageflex.sweep(spec, output_directory=tmp_path / "sweep")
+    selected = sageflex.sweep(spec, data_path="three_sites/test", output_directory=tmp_path / "sweep")
     initial = sageflex.load_config(tmp_path / "sweep/config.py")
     child, = (tmp_path / "sweep/runs").glob("*/config.py")
     assert initial.agent_configs[1]["devices"][0]["capacity"] == 1200.0
@@ -410,7 +412,8 @@ def _write_preflight_config(
     *,
     helper_module: str | None = None,
 ) -> Path:
-    from sageflex.data.setup import initialise_data_package
+    import pandas as pd
+    from sageflex.examples.datasets import realistic_default
     from sageflex.data.verification import verify_data_package
 
     del dataset
@@ -420,13 +423,11 @@ def _write_preflight_config(
         encoding="utf-8",
     )
     dataset = root / "data" / "profiles"
-    answers = iter(("24", "15", "8", "no"))
-    initialise_data_package(
-        dataset,
-        input_fn=lambda _: next(answers),
-        print_fn=lambda _: None,
-    )
-    verify_data_package(dataset, print_fn=lambda _: None)
+    dataset.mkdir(parents=True, exist_ok=True)
+    for group in ("agent", "demand", "solar"):
+        frame = pd.read_csv(realistic_default() / f"{group}.csv", nrows=8 * 96)
+        frame.to_csv(dataset / f"{group}.csv", index=False)
+    verify_data_package(dataset, interval_seconds=900, print_fn=lambda _: None)
     path = root / "sweep_base.py"
     lines = [
         BASE_CONFIG.read_text(encoding="utf-8").rstrip(),
@@ -532,7 +533,6 @@ def _write_locked_final_fixture(
                     "split_episode_ids": {
                         "train": [0, 1, 2, 3, 4],
                         "validation": [5],
-                        "test": [6, 7],
                     },
                 }
             }
@@ -579,7 +579,6 @@ def _initialize_failed_sweep(
             {
                 "train": [0, 1, 2, 3, 4],
                 "validation": [5],
-                "test": [6, 7],
             },
             0.25,
             "validation",
@@ -590,7 +589,6 @@ def _initialize_failed_sweep(
             {
                 "train": [0, 1, 2, 3, 4, 5],
                 "validation": [],
-                "test": [6, 7],
             },
             0.0,
             "final",
@@ -668,7 +666,6 @@ def test_final_adapter_opens_test_only_after_locked_selection(
                     "split_episode_ids": {
                         "train": [0, 1, 2, 3, 4],
                         "validation": [5],
-                        "test": [6, 7],
                     },
                 }
             }
@@ -682,11 +679,13 @@ def test_final_adapter_opens_test_only_after_locked_selection(
     calls = []
     evaluation_module = ModuleType("sageflex.evaluation.runs")
 
-    def evaluate(run_directory):
+    def evaluate(run_directory, *, data_path):
+        assert data_path == "winter"
         selection = json.loads((sweep / "selection.json").read_text())
         assert selection["locked"] is True
         assert len(final_split_calls) == 2
         calls.append(Path(run_directory))
+        (run_directory / "evaluation.json").write_text(json.dumps({"evaluation_id": "winter"}))
         return SimpleNamespace(
             aggregate=SimpleNamespace(
                 episode_count=2,
@@ -766,6 +765,7 @@ def test_final_adapter_opens_test_only_after_locked_selection(
             "overrides": overrides,
             "sweep_id": "sweep-1",
         },
+        data_path="winter",
     )
 
     expected_runs = [
@@ -789,3 +789,4 @@ def test_final_adapter_opens_test_only_after_locked_selection(
     assert report["final_fit"]["split_episode_ids"] == final_split_calls[0]
     assert report["aggregate"]["run_count"] == 2
     assert report["runs"][0]["economic_cost_mean"] == 3.5
+    assert Path(report["runs"][0]["evaluation_report"]) == expected_runs[0] / "evaluations/winter.json"

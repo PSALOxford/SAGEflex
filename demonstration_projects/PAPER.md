@@ -4,8 +4,11 @@
 
 Run `sageflex init paper --demos`. In any of the five paper projects, open
 `visualisation/plot.ipynb` and select **Run All**. The notebook reads the
-paper measurements from `results/anchor/59fb7be/` and writes the figures to
+paper measurements from `results/anchor/` and writes the figures to
 `results/figures/`. No training or dataset download is required.
+
+Each project's `results/anchor/metadata.json` records the commit used for
+the measurements. CS1 records the EPyMARL CPU baseline separately.
 
 ## Run new experiments
 
@@ -41,9 +44,18 @@ CS4. The plotting notebooks can use saved measurements without it.
 
 ## Prepare offline archives
 
-To prepare versioned archives locally, run
-`uv run python ci/package_benchmarks.py /path/to/verified/profiles` first.
-Then run `uv run python ci/package_demos.py dist/demos --include-inputs`.
+Keep the verified CS1 `distnet/` package in `profiles/`. Split the original
+CS3 and CS4 packages once, preserving the final 31 days for evaluation.
+For CS4 the packager generates the 8,500 per-meter PV traces before
+verification. Only the resulting traces enter the project.
+
+```shell
+uv run python ci/package_benchmarks.py originals/policy_gallery --split-paper-data profiles/policy_gallery
+uv run python ci/package_benchmarks.py originals/cs4_ieee8500_single_device_20261116 --split-paper-data profiles/cs4_ieee8500_single_device_20261116
+uv run python ci/package_benchmarks.py profiles
+uv run python ci/package_demos.py dist/demos --include-inputs
+```
+
 This verifies the profile hashes and writes each ZIP and checksum locally.
 Omit `--include-inputs` to leave paper profiles out. Check redistribution
 rights before sharing the inputs. See the
@@ -52,7 +64,7 @@ for offline setup.
 
 To package one optional dataset separately, run
 `uv run python ci/package_benchmarks.py --dataset /path/to/verified/profiles`
-with the folder containing its `verification.json`. The command checks the
+with the verified package or the parent of its `train/` and `test/` packages. The command checks the
 file hashes and creates `sageflex-profiles-<folder>-<version>.zip` and a
 SHA-256 sidecar. Use the dataset names in the table below as the folder
 names. Put each pair alongside the demo archives for `sageflex download`.

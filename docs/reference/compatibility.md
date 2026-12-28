@@ -11,14 +11,15 @@ policy dependency, the runner records its digest in
 `metadata.json` under `details.validation_project_files`. Both evaluation
 and checkpoint resume use these records.
 
-Ordinary evaluation checks the scientific configuration, data, normalization,
-environment, shapes, selected implementations and policy. A change confined to
+Evaluation checks the saved configuration, training normalization, environment,
+policy shapes and selected implementations. It verifies the requested dataset
+separately and records its identity in the evaluation report. A change confined to
 the package digest, such as editing a plotting function, emits a warning.
 The evaluation report records the executing source. Matching entry points
 alone cannot establish that all their dependencies are equivalent.
 
-Use `sageflex.evaluate(run, strict_source=True)` or
-`sageflex evaluate RUN_DIR --strict-source` to require the recorded package
+Use `sageflex.evaluate(run, data_path="test", strict_source=True)` or
+`sageflex evaluate RUN_DIR --data-path test --strict-source` to require the recorded package
 contents too. Checkpoint resume always uses this stricter comparison because
 the learner continues with saved optimizer and rollout state. An editable
 installation and a wheel can match when they contain the same package files.
@@ -149,7 +150,7 @@ implicit VJP; solver reports and convergence semantics are unchanged.
 | `constraint_lrs` | `dual_learning_rates` |
 | `constraint_regime` / `constraint_mode` | `AlgorithmDefinition.primal_dual` for training and `selection_criterion` for validation |
 | `transmission_num_iterations` | `transmission_max_iterations` |
-| `test_prop` / `validation_prop` | `test_fraction` / `validation_fraction` |
+| `validation_prop` | `validation_fraction` |
 | `split_seed` | `training_episode_order_seed` |
 | `anneal_lr` | `anneal_learning_rate` |
 | `clip_eps` | `clip_epsilon` |

@@ -41,8 +41,6 @@ and their ``.sha256`` files.
 Prepare data
 ------------
 
-.. autofunction:: sageflex.init_data
-
 .. autofunction:: sageflex.verify_data
 
 Load and build

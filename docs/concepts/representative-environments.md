@@ -1,7 +1,9 @@
 # Representative environments
 
-SAGEflex provides a common interface for local sites, individual distribution
-networks and coupled transmission and distribution networks.
+SAGEflex provides a common interface for environments that span local sites,
+individual distribution networks and coupled transmission and distribution
+networks. The three built-in environments differ in how the network couples
+the agents' decisions.
 
 :::{figure} /_static/paper/grid-scales.svg
 :class: sf-paper
@@ -17,8 +19,8 @@ Three scales of grid-edge coordination in SAGEflex. Lines connect buses
 HEMS (home energy management system) coordinates devices behind a shared
 point of common coupling (PCC). The only coupling among agents comes from
 the shared PCC import and export limits. The same formulation applies to
-electric vehicle charging stations and commercial buildings when the internal
-network state can be neglected.
+sites such as homes, electric vehicle charging stations and commercial
+buildings when the internal network state can be neglected.
 
 [Train GradMAP with a shared PCC](../tutorials/2_04_training_hems_gradmap.ipynb)
 
@@ -28,6 +30,9 @@ DistNetEnv connects sites along a local distribution network. It solves
 unbalanced three-phase AC power flow for the voltages at each node and the
 flows over each line. The default network constraints are the upper and
 lower voltage limits at each node.
+
+The [EV charging project](../tutorials/4_customisation.md) extends DistNetEnv
+with a shared import limit for two charging sites.
 
 [Train GradMAP on a distribution network](../tutorials/2_08_training_distnet_gradmap.ipynb)
 
@@ -47,8 +52,8 @@ unbalanced distribution networks.
 
 ## Battery dispatch
 
-The three environments illustrate how network constraints lead to different
-dispatch patterns for three batteries.
+In this experiment, three agents each control one battery. The network
+constraints lead to different dispatch patterns across the three environments.
 
 :::{figure} /_static/paper/battery-dispatch.png
 :class: sf-paper
@@ -79,8 +84,7 @@ shading shows where a limit is exceeded.
 :maxdepth: 1
 
 Coordination problem <scientific-semantics>
-Software architecture <mental-model>
+Software architecture <architecture>
 Compiled execution <jax-execution>
 Sparse AC power flow <sparse-power-flow>
-Profile data <profiles>
 ```

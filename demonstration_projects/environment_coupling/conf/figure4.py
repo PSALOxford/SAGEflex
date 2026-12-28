@@ -1,6 +1,5 @@
 """Three sites with a shared tariff, one feeder or three coupled feeders."""
 
-import json
 from pathlib import Path
 
 import numpy as np
@@ -108,7 +107,7 @@ def experiment(environment, constrained=True, *, algorithm=GRADMAP):
             transmission_current=60000.0 if constrained else 0.0,
         )
     settings = dict(
-        data_path="coupling_illustration",
+        data_path="coupling_illustration/train",
         algorithm=algorithm,
         environment=env_class,
         network_name=network,
@@ -129,8 +128,7 @@ def experiment(environment, constrained=True, *, algorithm=GRADMAP):
         validation_interval_chunks=50,
         selection_strategy="validation",
         validation_seeds=(101,),
-        validation_fraction=0.25,
-        test_fraction=0.25,
+        validation_fraction=1 / 3,
         evaluation_batch_size=3,
         tracking_mode="disabled",
         runs_directory="results/runs",
@@ -155,36 +153,32 @@ def experiment(environment, constrained=True, *, algorithm=GRADMAP):
 
 def prepare(destination=Path("data/coupling_illustration"), *, print_fn=print):
     # Days share a daily template. Held-out days are not a generalization test.
-    answers = iter(("24", "60", "12", "yes", "yes", "1,2", "no", "1,2", "no", "1"))
-    sageflex.init_data(destination, input_fn=lambda prompt: next(answers), print_fn=print_fn)
-    manifest = json.loads((destination / "manifest.json").read_text())
-    hour = np.tile(np.arange(24), 12)
-    day_scale = np.repeat(
-        [0.96, 0.98, 1.0, 0.99, 0.97, 1.0, 0.98, 1.0, 0.96, 0.97, 0.99, 1.0], 24
-    )
-    demand = (
-        0.45
-        + 0.25 * np.exp(-(((hour - 8) / 2.5) ** 2))
-        + 0.5 * np.exp(-(((hour - 19) / 3.0) ** 2))
-    ) * day_scale
-    solar = np.maximum(np.sin(np.pi * (hour - 6) / 12), 0) ** 2 * day_scale
-    price = np.select(
-        [hour < 6, (hour >= 17) & (hour < 21)], [0.08, 0.40], default=0.18
-    )
-    signals = {
-        "agent": {"import_price": price, "export_price": price * 0.5},
-        "demand": {"demand": demand},
-        "solar": {"solar": solar},
-        "distribution_demand": {"demand": demand},
-        "transmission_demand": {"demand": demand},
-    }
-    for name, group in manifest["groups"].items():
-        columns = {group["id_column"]: "illustration", "time_idx": np.arange(len(hour))}
-        columns.update(
-            {
-                column: signals[name][signal]
-                for signal, column in group["signals"].items()
-            }
+    scales = [0.96, 0.98, 1.0, 0.99, 0.97, 1.0, 0.98, 1.0, 0.96, 0.97, 0.99, 1.0]
+    for name, days in (("train", scales[:9]), ("test", scales[9:])):
+        folder = destination / name
+        folder.mkdir(parents=True)
+        hour = np.tile(np.arange(24), len(days))
+        day_scale = np.repeat(days, 24)
+        demand = (
+            0.45
+            + 0.25 * np.exp(-(((hour - 8) / 2.5) ** 2))
+            + 0.5 * np.exp(-(((hour - 19) / 3.0) ** 2))
+        ) * day_scale
+        solar = np.maximum(np.sin(np.pi * (hour - 6) / 12), 0) ** 2 * day_scale
+        price = np.select(
+            [hour < 6, (hour >= 17) & (hour < 21)], [0.08, 0.40], default=0.18
         )
-        pd.DataFrame(columns).to_csv(destination / group["file"], index=False)
-    sageflex.verify_data(destination, print_fn=print_fn)
+        time = np.arange(len(hour))
+        pd.DataFrame({
+            "agent_id": "illustration", "time_idx": time,
+            "import_price__GBP_per_kWh": price, "export_price__GBP_per_kWh": price * 0.5,
+        }).to_csv(folder / "agent.csv", index=False)
+        for group, values in (("demand", demand), ("solar", solar)):
+            pd.DataFrame({
+                "device_id": "illustration", "time_idx": time, f"{group}__unitless": values,
+            }).to_csv(folder / f"{group}.csv", index=False)
+        for network in ("distribution", "transmission"):
+            pd.DataFrame({
+                "network_profile_id": "illustration", "time_idx": time, "demand__unitless": demand,
+            }).to_csv(folder / f"{network}_demand.csv", index=False)
+    sageflex.verify_data(destination, dt=1.0, print_fn=print_fn)

@@ -18,10 +18,27 @@ uv run --project "$REPO_ROOT" python "$REPO_ROOT/docs/quickstart.py"
 run_cli() {
     uv run --project "$REPO_ROOT" sageflex "$@"
 }
+mkdir cli
+cd cli
 config=ippo_smoke_2node.py
 cp "$REPO_ROOT/tests/configs/hems/$config" .
-printf '24\n15\n8\nno\n' | run_cli init-data --config "$config"
-run_cli verify-data data/hems --config "$config"
+echo 'config["data_path"] = "train"' >> "$config"
+uv run --project "$REPO_ROOT" python - <<'PY'
+from pathlib import Path
+
+import pandas as pd
+from sageflex.examples.datasets import realistic_default
+
+for path in realistic_default().glob("*.csv"):
+    frame = pd.read_csv(path)
+    for name, start, stop in (("train", 0, 6), ("winter", 6, 7), ("summer", 7, 8)):
+        folder = Path("data") / name
+        folder.mkdir(parents=True, exist_ok=True)
+        frame[(frame.time_idx >= start*96) & (frame.time_idx < stop*96)].to_csv(
+            folder / path.name, index=False,
+        )
+PY
+run_cli verify-data data --dt 0.25 --independent-segment-hours 24 --config "$config"
 
 training_output="$(run_cli train "$config")"
 printf '%s\n' "$training_output"
@@ -35,7 +52,7 @@ if [[ -z "$run_directory" || ! -d "$run_directory" ]]; then
     exit 1
 fi
 
-run_cli evaluate "$run_directory" \
+run_cli evaluate "$run_directory" --data-path winter \
     --seeds 1001 \
     --max-episodes 1
 run_cli plot-dispatch "$run_directory" \
@@ -43,6 +60,6 @@ run_cli plot-dispatch "$run_directory" \
     --episode 0
 
 run_cli --help >/dev/null
-for command in init-data verify-data train evaluate plot-dispatch sweep; do
+for command in verify-data train evaluate plot-dispatch sweep; do
     run_cli "$command" --help >/dev/null
 done

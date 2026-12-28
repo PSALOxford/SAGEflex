@@ -57,9 +57,9 @@ We increased the number of timed calls to 90 for IEEE123 at batch size 1
 and to 150 for 79 of 288 JAX-native GPU timings. We selected forward and
 joint timings separately (32 forward and 47 joint).
 
-Download the {download}`timing selection <../../demonstration_projects/case_study_2/results/anchor/59fb7be/timing-selection.csv>`,
-{download}`forward measurements <../../demonstration_projects/case_study_2/results/anchor/59fb7be/forward.csv>` and
-{download}`joint measurements <../../demonstration_projects/case_study_2/results/anchor/59fb7be/joint.csv>`.
+Download the {download}`timing selection <../../demonstration_projects/case_study_2/results/anchor/timing-selection.csv>`,
+{download}`forward measurements <../../demonstration_projects/case_study_2/results/anchor/forward.csv>` and
+{download}`joint measurements <../../demonstration_projects/case_study_2/results/anchor/joint.csv>`.
 Times are in milliseconds per instance. To compare the sparse JAX solver,
 match `native_direct_gpu` in the forward file with `native_gpu` in the joint
 file. In the forward file, `native_gpu` identifies GMRES or dense Z.
@@ -91,7 +91,7 @@ The [CS2 accuracy command](https://github.com/PSALOxford/SAGEflex/tree/main/demo
 compares complex phasors, wrapped angles and magnitudes with independent
 references. The magnitude acceptance threshold is `2e-5` p.u.
 
-The {download}`GPU voltage checks <../../demonstration_projects/case_study_2/results/anchor/59fb7be/phasors.csv>`
+The {download}`GPU voltage checks <../../demonstration_projects/case_study_2/results/anchor/phasors.csv>`
 cover 100 scenarios on each of 27 transmission and 48 distribution
 networks. Both solvers converged on the same 7,418 of 7,500 scenarios.
 We also solved the first scenario separately at batch size 1.
@@ -120,5 +120,4 @@ If all rows in a training chunk are rejected, the learner has no usable
 environment gradient for that chunk. Training continues with a warning.
 Check the saved metrics before interpreting the learning curves.
 
-See the [solver options](../reference/networks.md) or download the
-{download}`GradMAP example with cuDSS <gradmap_cudss.py>` for a coupled network.
+See the [solver options](../reference/networks.md).

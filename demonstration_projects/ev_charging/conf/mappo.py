@@ -11,7 +11,7 @@ config = dict(
     algorithm=MAPPO, environment=ChargingEnv, network_name="ieee13",
     environment_options=dict(environment_parameters=EnvironmentParameters(capacity_scale=1.0)),
     hours=24, dt=1.0, action_type="continuous",
-    data_path="data/charging",
+    data_path="data/charging/train",
     profile_assignments=dict(
         assignment=dict(
             agents="shared", devices=dict(demand="shared", charger="unique"),
@@ -32,7 +32,7 @@ config = dict(
     num_parallel_envs=256, steps_per_environment_per_update=24,
     training_updates=400, updates_per_chunk=5, validation_interval_chunks=4,
     selection_strategy="validation", validation_seeds=(101,),
-    validation_fraction=0.25, test_fraction=0.25,
+    validation_fraction=1 / 3,
     runs_directory=os.getenv("SAGEFLEX_TUTORIAL_OUTPUT_ROOT", "results/runs"),
 )
 if os.getenv("SAGEFLEX_TUTORIAL_MODE") == "ci":

@@ -11,11 +11,15 @@ import sageflex
 def prepare_profiles(config, *, print_fn=print):
     daily = pd.read_csv(Path(__file__).with_name("profiles.csv"))
     scales = [0.80, 0.90, 1.00, 0.85, 0.95, 0.90, 0.86, 0.98, 0.92, 0.84, 0.94, 0.99]
-    # Use one tariff, one building profile, two EV schedules and one feeder profile.
-    answers = iter([
-        "24", "60", str(len(scales)), "yes", "yes", "1,4", "no", "1", "no", "1:1,2:1,3:2,4:1",
-    ])
-    destination = sageflex.init_data(config=config, input_fn=lambda prompt: next(answers), print_fn=print_fn)
+    train = Path(config.data_path).resolve()
+    for folder, start, stop in ((train, 0, 9), (train.parent / "test", 9, 12)):
+        folder.mkdir(parents=True)
+        _write_profiles(folder, daily, scales[start:stop], start, stop)
+    sageflex.verify_data(train.parent, config=config, dt=1.0, print_fn=print_fn)
+    return train
+
+
+def _write_profiles(destination, daily, scales, start, stop):
     time = np.arange(len(daily) * len(scales))
     price = np.tile(daily.price_GBP_per_kWh, len(scales))
     pd.DataFrame({
@@ -32,13 +36,13 @@ def prepare_profiles(config, *, print_fn=print):
         }).to_csv(destination / f"{group}.csv", index=False)
 
     sessions = pd.read_csv(Path(__file__).with_name("ev_scenarios.csv"))
+    sessions = sessions.loc[(sessions.day > start) & (sessions.day <= stop)]
     hourly = sessions.loc[sessions.index.repeat(24)].reset_index(drop=True)
     pd.DataFrame({
         "device_id": hourly.device_id,
-        "time_idx": 24 * (hourly.day - 1) + np.arange(len(hourly)) % 24,
+        "time_idx": 24 * (hourly.day - start - 1) + np.arange(len(hourly)) % 24,
         "arrival__h": hourly.arrival_h,
         "departure__h": hourly.departure_h,
         "init_soc__unitless": hourly.init_soc,
         "end_soc_requirement__unitless": hourly.end_soc_requirement,
     }).to_csv(destination / "charger.csv", index=False)
-    return destination

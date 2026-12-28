@@ -23,16 +23,18 @@
   <a href="demonstration_projects/PAPER.md">Paper experiments</a>
 </p>
 
-SAGEflex is an accelerator-agnostic platform built on open-source JAX for
-coordinating flexible grid-edge devices. It combines multi-agent learning
+SAGEflex is an accelerator-agnostic platform for grid-edge flexibility
+coordination. Built on open-source JAX, it combines multi-agent learning
 with differentiable AC power flow.
 
 ## Key features
 
 ### Three scales of grid-edge coordination
 
-SAGEflex provides a common interface for local sites, individual distribution
-networks and coupled transmission and distribution networks.
+SAGEflex provides a common interface for environments that span local sites,
+individual distribution networks and coupled transmission and distribution
+networks. Each agent controls one or more devices. At a charging station,
+for example, several agents can schedule charging under a shared import limit.
 
 <p align="center">
   <img src="docs/_static/paper/grid-scales.svg" width="540" alt="Devices share a site connection. Sites share a distribution network. Distribution networks share a transmission network.">
@@ -41,15 +43,16 @@ networks and coupled transmission and distribution networks.
 | Environment | What couples the agents? |
 | --- | --- |
 | `HEMS` | Import and export limits at a shared point of common coupling (PCC). |
-| `DistNetEnv` | Distribution network constraints (voltage can be the main issue). |
-| `TransDistNetEnv` | Distribution network constraints and shared transmission line flow and voltage limits. |
+| `DistNetEnv` | Node voltage limits along a distribution network. |
+| `TransDistNetEnv` | Distribution and transmission voltage limits and transmission line flow limits. |
 
-[Compare battery dispatch with and without the grid penalty for constraint violation at different scales](docs/concepts/representative-environments.md#battery-dispatch).
+[Compare battery dispatch across scales](docs/concepts/representative-environments.md#battery-dispatch)
+or [define a device, environment and learning algorithm](docs/tutorials/4_customisation.md).
 
 ### End-to-end GPU JIT
 
 Jointly compiling simulation and learning increases GPU throughput by up to
-**14×**. With 3,000 agents, SAGEflex achieves **625.9–817.5×** the throughput
+**14.2×**. With 3,000 agents, SAGEflex achieves **626.3–818.9×** the throughput
 of EPyMARL with 100 persistent CPU workers.
 [Training throughput](docs/reproducibility/index.md#training-throughput)
 
@@ -135,8 +138,20 @@ from sageflex.examples import three_site_dispatch
 
 config = three_site_dispatch(HEMS, IPPO, training_updates=2, num_parallel_envs=4)
 training = sageflex.train(config)
-sageflex.evaluate(training.run_directory)
+sageflex.evaluate(training.run_directory, data_path="three_sites/test")
 ```
+
+### Verify your own data
+
+Put training and validation profiles in `data/train/`. Put each evaluation
+dataset in a sibling folder such as `data/winter/`. Verify all folders
+with one command. The time step `dt` is in hours.
+
+```shell
+sageflex verify-data data --dt 0.25
+```
+
+[Prepare the CSV files](docs/how-to/manage-data.md) · [Data format](docs/reference/data.md)
 
 ### Start a research project
 
@@ -186,9 +201,9 @@ animation = sageflex.animate_run("results/runs/<run>", save_path="dispatch.gif")
 
 ## Tutorials
 
-1. [Plot and verify the default dataset and HEDGE profiles](docs/tutorials/1_dataset.ipynb).
+1. [Plot and verify the default dataset and generate profiles with HEDGE](docs/tutorials/1_dataset.ipynb).
 2. [Train IPPO, MAPPO, QMIX or GradMAP](docs/tutorials/index.md#2-train-a-policy) and [compare parameter sharing strategies](docs/tutorials/2_09_training_distnet_mappo_heterogeneous.ipynb).
-3. [Tune MAPPO learning rates and batch sizes](docs/tutorials/3_tuning_distnet_mappo.ipynb).
+3. [Tune MAPPO's learning rate, minibatch size and entropy coefficient](docs/tutorials/3_tuning_distnet_mappo.ipynb).
 4. [Build an EV charging experiment with MADDPG](docs/tutorials/4_customisation.md) in the [EV charging project](demonstration_projects/ev_charging/README.md).
 5. [Batch power flows and gradients for distribution and transmission grids](docs/tutorials/5_standalone_power_flow.ipynb).
 

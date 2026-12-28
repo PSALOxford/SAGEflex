@@ -1,8 +1,9 @@
 # Environments
 
-Each agent controls devices behind a meter. A transition advances device
-physics, sums meter powers, solves the network and returns the next
-state and learning signals.
+In the built-in environments, each agent manages one or more devices.
+The network couples their decisions through shared operating limits.
+You can [define an environment](../how-to/add-environment.md) with
+different network models or constraints.
 
 [Compare battery dispatch](../concepts/representative-environments.md#battery-dispatch) ·
 [Reset and step](environment-contract.md) · [Device equations](devices.md)
@@ -74,11 +75,12 @@ changes of physical unit.
 ## HEMS
 
 Purpose
-: Fast aggregate coordination studies without voltage or power-flow detail.
+: Coordinate devices that share a grid connection, for example at a home,
+  a commercial building or an EV charging station.
 
 Physics
-: The copper plate sums import-positive meter injections. It reports a unit
-  voltage and always converges for finite validated inputs.
+: The copper plate sums meter powers, with import positive. It neglects
+  internal voltage drops and line flows and reports a voltage of 1 p.u.
 
 Constraint
 : Import violation is `relu(P_pcc - P_import_max)`; reverse-flow violation is
@@ -88,9 +90,6 @@ Important parameters
 : `pcc_import_limit` and `pcc_export_limit` are kW before
   `capacity_scale`; voltage/line fields exist for the common interface but do
   not create HEMS power-flow physics.
-
-Limitation
-: Homes have no feeder location or voltage coupling.
 
 ### HEMS parameters
 
@@ -145,8 +144,8 @@ Limitation
 ## TransDistNetEnv
 
 Purpose
-: Study how grid-edge flexibility propagates through a feeder into a larger
-  transmission network.
+: Coordinate devices across distribution networks that share a transmission
+  network.
 
 Coupling
 : Each distribution feeder is solved independently first. Its slack **active power** is
@@ -250,9 +249,8 @@ mode, `transmission_line_current_A` and `transmission_line_loading` are
 the worst two-ended current loading. The topology animation renders the
 transmission mesh and all configured distribution feeders.
 
-Use {doc}`../reproducibility/joint-constraints` for the current five-feeder
-validation example, or the smaller {download}`three-feeder configuration <../reproducibility/prdl_gradmap_three_feeders.py>`
-with {doc}`../reproducibility/multiple-feeders`. This model still has no
+See {doc}`../tutorials/2_13_training_transdistnet_gradmap` for a coupled
+dispatch example. This model has no
 transmission-to-feeder voltage feedback, generator reactive limits, dedicated
 shield, or formal feasibility guarantee.
 
@@ -286,10 +284,7 @@ The shared constructor parameters and callable methods are in
 environment-contract
 devices
 networks
-../custom-environment
-../custom-network-block
 ../how-to/add-device
 ../how-to/add-environment
-../how-to/custom-hems
 ../how-to/add-network
 ```

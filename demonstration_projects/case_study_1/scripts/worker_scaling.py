@@ -484,24 +484,7 @@ def prepare_inputs(destination: Path, episode_count: int, case_name: str) -> Non
         "time_axis": {"column": "time_idx", "step": 1, "interval_seconds": 900},
         "groups": groups,
     }
-    plan = {
-        "schema_version": "1.0.0",
-        "episode_hours": 24,
-        "episode_steps": EPISODE_STEPS,
-        "episode_count": episode_count,
-        "interval_minutes": 15,
-        "groups": {
-            name: {
-                "origin": "user",
-                "requested_source_count": 1,
-                "required_steps_per_source": episode_count * EPISODE_STEPS,
-            }
-            for name in groups
-        },
-        "warnings": [],
-    }
     (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    (destination / "data-plan.json").write_text(json.dumps(plan, indent=2) + "\n")
     verify_data_package(destination, print_fn=lambda message: None)
 
     network = getattr(networks, case_name)()
@@ -1585,8 +1568,7 @@ if os.environ.get("CS1_WORKER") != "epymarl":
             activation="relu",
             anneal_learning_rate=False,
             tracking_mode="disabled",
-            test_fraction=0.25,
-            validation_fraction=0.0,
+            validation_fraction=0.25,
             constraint_penalties={
                 "soc_step": 50.0,
                 "soc_end": 50.0,

@@ -24,7 +24,7 @@ uv run --locked --extra benchmarks --extra notebooks jupyter lab visualisation/p
 ```
 
 Select **Run All**. The notebook reads the paper measurements from
-`results/anchor/59fb7be/` and writes figures to `results/figures/`
+`results/anchor/` and writes figures to `results/figures/`
 and tables to `results/tables/`.
 To plot your own run, set `USE_ANCHOR = False` and select the run under
 `results/runs/`.
@@ -155,14 +155,15 @@ Next, compare each native JAX GPU median with PR 128. In the rerun,
 We repeated the selected 32 forward and 47 joint measurements for native
 JAX and cuDSS, plus both gpusim2grid backends for the 23 selected
 transmission forward measurements. We paired the earlier benchmark with
-revision `59fb7be` on the same RTX PRO 5000 Blackwell. Each of five sets
+the revision in [metadata.json](results/anchor/metadata.json) on the same
+RTX PRO 5000 Blackwell. Each of five sets
 used six warmups and 30 timed calls per version in alternating order.
 Use the median of the 150 new calls for the current version in place of
 the screening median. Keep the original medians for unselected cases.
 
-[Timing selection](results/anchor/59fb7be/timing-selection.csv) lists the
-screening times and final call counts. [Forward](results/anchor/59fb7be/forward.csv)
-and [joint](results/anchor/59fb7be/joint.csv) timings are in ms per instance.
+[Timing selection](results/anchor/timing-selection.csv) lists the
+screening times and final call counts. [Forward](results/anchor/forward.csv)
+and [joint](results/anchor/joint.csv) timings are in ms per instance.
 The plotting files store batch times in seconds for forward solves and
 milliseconds for joint solves.
 
@@ -188,7 +189,7 @@ uses only matched rows with no differences. If there are none,
 `pr-summary.csv` contains only the column headings.
 
 The paper uses fresh CPU measurements. To fill missing CPU timings from
-the paper, pass `--reference-catalogue results/anchor/59fb7be/comparison.json`
+the paper, pass `--reference-catalogue results/anchor/comparison.json`
 to the plot stage. New measurements take precedence.
 
 `compare_pr` checks the order, intervals, inputs and convergence against

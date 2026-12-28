@@ -274,15 +274,7 @@ def build_portable_dataset_identity(
     """Hash source bytes without including their local paths or timestamps."""
     digest = hashlib.sha256()
     digest.update(b"sageflex-profile-dataset-v1\0")
-    plan_path = dataset_root / "data-plan.json"
-    if not plan_path.is_file():
-        raise FileNotFoundError(
-            f"Profile data was not created by init-data: missing {plan_path}."
-        )
-    required_files = [
-        ("manifest", dataset_root / MANIFEST_FILENAME),
-        ("data-plan", plan_path),
-    ]
+    required_files = [("manifest", dataset_root / MANIFEST_FILENAME)]
     required_files.extend(
         (group_name, manifest["groups"][group_name]["path"])
         for group_name in sorted(

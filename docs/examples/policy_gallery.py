@@ -64,15 +64,19 @@ def export(run, destination):
     bundle = RunBundle.open(run)
     dataset = json.loads((run / "dataset.json").read_text())["dataset"]
     splits = dataset["split_episode_ids"]
-    with open_evaluation_runtime(bundle) as trained:
+    with open_evaluation_runtime(bundle, data_path="gallery/test") as trained:
+        statistics = trained.episode_provider.get_normalization_stats("train")
+        test_path = trained.episode_provider.dataset_root
+        test_digest = trained.episode_provider.dataset_identity.content_sha256
+        splits.update(trained.episode_provider.dataset_splits)
         policy, _, digest = load_selected_policy(bundle, trained)
         case, config = replay_config(trained.config)
 
     with sageflex.build_experiment(
         config,
         purpose="evaluation",
-        data_path=dataset["local_path"],
-        saved_split_episode_ids=splits,
+        data_path=test_path,
+        normalization_stats=statistics,
     ) as runtime:
         env = runtime.environment
         rollout = next(
@@ -116,7 +120,7 @@ def export(run, destination):
         run=run.name,
         episode_index=EPISODE,
         evaluation_seed=SEED,
-        day=splits["test"][EPISODE],
+        day=len(splits["train"]) + len(splits["validation"]) + EPISODE,
         deterministic=True,
         peakHours=[16, 19],
         scenario=SCENARIOS[case],
@@ -124,6 +128,7 @@ def export(run, destination):
         selection=json.loads((run / "selection.json").read_text()),
         dataset={
             "content_digest": dataset["content_digest"],
+            "test_digest": test_digest,
             "split_sizes": {k: len(v) for k, v in splits.items()},
         },
         training_windows=[

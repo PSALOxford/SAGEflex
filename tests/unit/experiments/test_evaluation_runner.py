@@ -92,7 +92,9 @@ def _result(
         per_seed=(seed_result,),
         aggregate=SimpleNamespace(
             episode_count=len(episodes),
+            episode_return_mean=-1.5,
             economic_cost_mean=1.0,
+            normalized_constraint_violation_mean=0.05,
         ),
         wall_time_seconds=0.5,
     )
@@ -105,21 +107,10 @@ def _prepare_evaluation_shell(
     run_directory = tmp_path / "run"
     run_directory.mkdir()
     (run_directory / "policy").write_bytes(b"fixture-policy-v1")
-    (run_directory / "dataset.json").write_text(
-        json.dumps(
-            {
-                "dataset": {
-                    "local_path": "/local/data",
-                    "split_episode_ids": {
-                        "train": [0],
-                        "validation": [],
-                        "test": [1, 2],
-                    },
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
+    (run_directory / "metadata.json").write_text('{"normalization":{"parameters":{}}}')
+    dataset = dict(release_id="test", content_digest="profiles", portable=True,
+                   split_episode_ids={"test": [1, 2]}, local_path="/local/data")
+    monkeypatch.setattr(evaluation, "dataset_provenance", lambda p: SimpleNamespace(to_document=lambda: dataset))
     (run_directory / "tracking.json").write_text(
         json.dumps(
             {
@@ -152,7 +143,7 @@ def _prepare_evaluation_shell(
         algorithm_definition=algorithm,
         environment_metadata=object(),
         environment=object(),
-        episode_provider=object(),
+        episode_provider=SimpleNamespace(get_normalization_stats=lambda split: {}),
     )
 
     @contextmanager
@@ -224,7 +215,7 @@ def test_metric_publication_failure_propagates_and_closes_tracking(
     )
 
     with pytest.raises(RuntimeError, match="metric publication failed"):
-        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+        evaluation.run_evaluation(run_directory, data_path="profiles", evaluation_seeds=(3,))
 
     assert tracker.finished
 
@@ -241,57 +232,33 @@ def test_rollout_failure_propagates_before_tracking_exists(
     monkeypatch.setattr(evaluation, "evaluate_policy", fail_rollout)
 
     with pytest.raises(RuntimeError, match="rollout failed"):
-        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+        evaluation.run_evaluation(run_directory, data_path="profiles", evaluation_seeds=(3,))
 
     assert not tracker.finished
 
 
-def test_compatibility_rejects_shape_fingerprint_drift(monkeypatch) -> None:
-    def identity(shape_fingerprint: str) -> SimpleNamespace:
-        return SimpleNamespace(
-            algorithm="toy",
-            environment_fingerprint="environment",
-            shape_fingerprint=shape_fingerprint,
-            source_fingerprint="source",
-            dataset_fingerprint="dataset",
-            normalization_fingerprint="normalization",
-            config_fingerprint="config",
-        )
-
-    bundle = SimpleNamespace(identity=identity("stored-shape"), path=Path("run"))
+def test_compatibility_rejects_observation_shape_drift(monkeypatch) -> None:
+    identity = SimpleNamespace(
+        algorithm="toy", environment_fingerprint="stored-observation-shape",
+        source_fingerprint="source", config_fingerprint=saved_run.fingerprint_json({}),
+    )
     runtime = SimpleNamespace(
-        environment_metadata=object(),
-        environment=object(),
-        episode_provider=object(),
-        algorithm_definition=SimpleNamespace(name="toy", capabilities=object()),
-        config=SimpleNamespace(num_parallel_envs=8, _loaded_source_hashes={}),
-        config_path=None,
+        environment_metadata=object(), environment=object(),
+        algorithm_definition=SimpleNamespace(name="toy"),
+        config=SimpleNamespace(_loaded_source_hashes={}), config_path=None,
     )
     monkeypatch.setattr(provenance, "collect_runtime_callables", lambda runtime: {})
-    monkeypatch.setattr(
-        provenance,
-        "capture_source_provenance",
-        lambda *args, **kwargs: (object(), None),
-    )
-    monkeypatch.setattr(provenance, "environment_document", lambda *args: {})
-    monkeypatch.setattr(provenance, "shape_document", lambda *args: {})
-    monkeypatch.setattr(
-        provenance, "normalization_provenance", lambda scenarios: object()
-    )
-    monkeypatch.setattr(provenance, "resolved_config_document", lambda config: {})
-    monkeypatch.setattr(provenance, "dataset_provenance", lambda scenarios: object())
-    monkeypatch.setattr(
-        saved_run,
-        "build_run_identity",
-        lambda *args: identity("current-shape"),
-    )
-
-    with pytest.raises(ValueError, match="shape_fingerprint"):
-        saved_run.verify_run_compatibility(bundle, runtime)
+    monkeypatch.setattr(provenance, "capture_source_provenance",
+                        lambda *args, **kwargs: (SimpleNamespace(to_document=lambda: {}), None))
+    monkeypatch.setattr(provenance, "environment_document", lambda *args: {"observation_specs": [8]})
+    monkeypatch.setattr(saved_run, "resolved_config_document", lambda config: {})
+    monkeypatch.setattr(saved_run, "execution_source_fingerprint", lambda source: "source")
+    with pytest.raises(ValueError, match="environment_fingerprint"):
+        saved_run.verify_run_compatibility(SimpleNamespace(identity=identity), runtime)
 
 
 def test_metric_records_preserve_each_seed_operation_duration(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, capsys
 ) -> None:
     run_directory, _, _, current_result = _prepare_evaluation_shell(
         tmp_path, monkeypatch
@@ -313,20 +280,27 @@ def test_metric_records_preserve_each_seed_operation_duration(
     )
     current_result[0] = SimpleNamespace(
         mode="independent",
-        primal_dual=False,
+        primal_dual=True,
         deterministic=True,
         information_set="current_observation",
         evaluation_seeds=(3, 7),
         per_seed=seed_results,
         aggregate=SimpleNamespace(
             episode_count=2,
+            episode_return_mean=None,
             economic_cost_mean=1.0,
+            normalized_constraint_violation_mean=0.05,
         ),
         wall_time_seconds=1.5,
     )
 
-    evaluation.run_evaluation(run_directory, evaluation_seeds=(3, 7))
+    evaluation.run_evaluation(run_directory, data_path="profiles", evaluation_seeds=(3, 7))
 
+    output = capsys.readouterr().out
+    output.encode("cp1252")
+    assert "Mean episode return" not in output
+    assert "Mean economic cost: 1" in output
+    assert "Mean normalized constraint violation: 0.05" in output
     records = read_metrics(run_directory / "metrics.jsonl")
     assert {record.seed: record.wall_time_seconds for record in records} == {
         3: 0.2,
@@ -355,7 +329,7 @@ def test_distinct_protocols_coexist_and_same_protocol_is_idempotent(
     evaluation_ids = []
     for result, options in requests:
         current_result[0] = result
-        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,), **options)
+        evaluation.run_evaluation(run_directory, data_path="profiles", evaluation_seeds=(3,), **options)
         evaluation_ids.append(bundle.details["last_evaluation"]["evaluation_id"])
 
     assert len(set(evaluation_ids)) == 4
@@ -370,7 +344,7 @@ def test_distinct_protocols_coexist_and_same_protocol_is_idempotent(
     immutable_bytes = immutable_report.read_bytes()
     current_result[0] = requests[0][0]
     current_result[0].wall_time_seconds = 9.0
-    evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+    evaluation.run_evaluation(run_directory, data_path="profiles", evaluation_seeds=(3,))
     assert len(tuple((run_directory / "evaluations").glob("*.json"))) == 4
     assert len(read_metrics(run_directory / "metrics.jsonl")) == 4
     assert immutable_report.read_bytes() == immutable_bytes
@@ -392,7 +366,7 @@ def test_policy_bytes_are_part_of_evaluation_identity(tmp_path, monkeypatch) -> 
     run_directory, bundle, _, _ = _prepare_evaluation_shell(tmp_path, monkeypatch)
     policy = run_directory / "policy"
 
-    evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+    evaluation.run_evaluation(run_directory, data_path="profiles", evaluation_seeds=(3,))
     first_id = bundle.details["last_evaluation"]["evaluation_id"]
     first_report = json.loads((run_directory / "evaluation.json").read_text())
     assert (
@@ -402,12 +376,12 @@ def test_policy_bytes_are_part_of_evaluation_identity(tmp_path, monkeypatch) -> 
 
     policy.write_bytes(b"fixture-policy-v2")
     with pytest.raises(ValueError, match="recorded training artifact"):
-        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+        evaluation.run_evaluation(run_directory, data_path="profiles", evaluation_seeds=(3,))
     (run_directory / "selection.json").write_text(json.dumps({
         "run_identity": "local-run",
         "policy": "policy", "policy_sha256": hashlib.sha256(b"fixture-policy-v2").hexdigest(),
     }))
-    evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+    evaluation.run_evaluation(run_directory, data_path="profiles", evaluation_seeds=(3,))
     second_id = bundle.details["last_evaluation"]["evaluation_id"]
 
     assert second_id != first_id
@@ -430,7 +404,7 @@ def test_policy_change_during_rollout_prevents_publication(
     monkeypatch.setattr(evaluation, "evaluate_policy", mutate_policy_during_rollout)
 
     with pytest.raises(ValueError, match="changed while evaluation was running"):
-        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+        evaluation.run_evaluation(run_directory, data_path="profiles", evaluation_seeds=(3,))
 
     assert not (run_directory / "evaluation.json").exists()
     assert not (run_directory / "metrics.jsonl").exists()
@@ -446,7 +420,7 @@ def test_evaluation_preserves_distinct_executions_of_the_same_protocol(
     run_directory, _, _, current_result = _prepare_evaluation_shell(
         tmp_path, monkeypatch
     )
-    evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+    evaluation.run_evaluation(run_directory, data_path="profiles", evaluation_seeds=(3,))
     original_report = json.loads((run_directory / "evaluation.json").read_text())
     original_path = (
         run_directory / "evaluations" / f"{original_report['evaluation_id']}.json"
@@ -461,7 +435,7 @@ def test_evaluation_preserves_distinct_executions_of_the_same_protocol(
             lambda: {"jax": {"backend": "gpu"}},
         )
 
-    evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+    evaluation.run_evaluation(run_directory, data_path="profiles", evaluation_seeds=(3,))
     new_report = json.loads((run_directory / "evaluation.json").read_text())
     assert new_report["protocol_id"] == original_report["protocol_id"]
     assert new_report["evaluation_id"] != original_report["evaluation_id"]

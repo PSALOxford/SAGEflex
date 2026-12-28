@@ -69,6 +69,7 @@ from sageflex.algorithm_tools.tracking import (
     create_experiment_tracker,
 )
 from sageflex.evaluation import validation
+from sageflex.evaluation.policy import format_policy_metrics
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,7 +110,7 @@ class TrainingRun:
     sample_count: int
     chunk_count: int
     last_metrics: np.ndarray
-    best_validation: validation.ValidationSelection | None
+    selected_validation: validation.ValidationSelection | None
     last_checkpoint_update: int
     created_bundle: bool
     resumed: bool
@@ -272,6 +273,12 @@ def _prepare_training_run(
 ) -> TrainingRun:
     """Initialize or restore one seed and create its ordinary run bundle."""
     config = runtime.config
+    if config.selection_strategy == "validation" and (
+        config.validation_fraction <= 0 or not config.validation_seeds
+    ):
+        raise ValueError(
+            "Validation selection requires a positive validation_fraction and validation_seeds."
+        )
     # Training runtimes build a learner; evaluation runtimes do not enter here.
     learner = cast(Learner, runtime.learner)
     episode_batch_size = learner.episode_batch_size or config.num_parallel_envs
@@ -406,7 +413,7 @@ def _prepare_training_run(
             if saved_training_metrics is None
             else saved_training_metrics
         ),
-        best_validation=best_validation,
+        selected_validation=best_validation,
         last_checkpoint_update=completed_updates,
         created_bundle=resume_bundle is None,
         resumed=resume_bundle is not None,
@@ -417,6 +424,19 @@ def _prepare_training_run(
         previous_end_to_end_seconds=previous_end_to_end_seconds,
     )
     return run
+
+
+def _validation_due(run: TrainingRun) -> bool:
+    config = run.runtime.config
+    return (
+        config.validation_fraction > 0
+        and bool(config.validation_seeds)
+        and (
+            run.completed_updates == 0
+            or run.completed_updates == run.learner.total_updates
+            or run.chunk_count % config.validation_interval_chunks == 0
+        )
+    )
 
 
 def start_training_run(
@@ -449,25 +469,22 @@ def start_training_run(
         )
     # Tracking setup is outside the successful training segment.
     run.training_start = time.perf_counter()
-    if config.selection_strategy == "validation":
-        metrics_path = bundle.path / "metrics.jsonl"
-        validation_records = read_metrics(metrics_path) if metrics_path.exists() else ()
-        resumed_boundary = run.resumed and (
-            run.chunk_count % config.validation_interval_chunks == 0
-            or run.completed_updates == learner.total_updates
-        )
-        validation_due = (
-            run.completed_updates == 0 or resumed_boundary
-        ) and not validation.validation_records_for_step(
-            validation_records,
+    if not _validation_due(run):
+        return
+    if run.resumed:
+        records = validation.validation_records_for_step(
+            read_metrics(bundle.path / "metrics.jsonl"),
             run.completed_updates,
             config.selection_criterion,
             config.validation_seeds,
         )
-    else:
-        validation_due = False
-    if validation_due:
-        _validate_training_run(run)
+        if records:
+            if config.selection_strategy == "final":
+                run.selected_validation = validation.selection_from_records(
+                    records, config.selection_criterion, config.feasibility_tolerance
+                )
+            return
+    _validate_training_run(run)
 
 
 def _finish_training_run(run: TrainingRun) -> TrainingResult:
@@ -479,6 +496,22 @@ def _finish_training_run(run: TrainingRun) -> TrainingResult:
         f"{run.completed_updates}/{learner.total_updates} updates in "
         f"{segment_seconds:.2f}s"
     )
+    selected = run.selected_validation
+    selected_step = selected.step if selected is not None else run.completed_updates
+    print(f"Selected policy: update {selected_step} ({run.runtime.config.selection_strategy})")
+    if selected is not None:
+        print(
+            f"Validation | seeds={len(run.runtime.config.validation_seeds)} | "
+            f"episodes={selected.episode_count} | criterion={selected.selection_criterion}"
+        )
+        print(format_policy_metrics(selected))
+        if selected.selection_criterion == "constraint":
+            print(
+                "Worst-seed mean normalized constraint violation: "
+                f"{selected.normalized_constraint_violation_worst_seed:.6g}"
+            )
+        if selected.feasible is not None:
+            print(f"Feasible: {selected.feasible}")
     if run.all_gradients_rejected_warning_shown:
         print(
             "WARNING: This run segment includes updates with no usable "
@@ -493,6 +526,9 @@ def _finish_training_run(run: TrainingRun) -> TrainingResult:
         completed_updates=run.completed_updates,
         metric_summary=_named_metrics(learner.metric_names, run.last_metrics),
         interrupted=False,
+        selected_step=selected_step,
+        aggregate=selected,
+        wall_time_seconds=segment_seconds,
     )
 
 
@@ -518,7 +554,7 @@ def _validate_training_run(run: TrainingRun) -> None:
         if files.keys() - bundle.project_files.keys():
             bundle.project_files.update(files)
             bundle.update_details({"validation_project_files": bundle.project_files})
-    run.best_validation = validation.publish_validation(
+    run.selected_validation = validation.publish_validation(
         runtime,
         learner,
         run.learner_state,
@@ -526,7 +562,7 @@ def _validate_training_run(run: TrainingRun) -> None:
         run.tracker,
         validation_result,
         run.completed_updates,
-        run.best_validation,
+        run.selected_validation,
     )
 
 
@@ -633,7 +669,7 @@ def _finalize_training(run: TrainingRun) -> float:
                 "run_identity": bundle.identity.fingerprint,
             },
         )
-    elif run.best_validation is None:
+    elif run.selected_validation is None:
         raise RuntimeError("Validation selection completed without a selected policy.")
 
     segment_seconds = time.perf_counter() - run.training_start
@@ -670,11 +706,11 @@ def _finalize_training(run: TrainingRun) -> float:
         ),
         "selection": (
             validation.validation_selection_document(
-                run.best_validation,
+                run.selected_validation,
                 config.validation_seeds,
                 policy=None,
             )
-            if run.best_validation is not None
+            if config.selection_strategy == "validation" and run.selected_validation is not None
             else {
                 "split": "train",
                 "strategy": "final",
@@ -1220,11 +1256,7 @@ def record_training_chunk(
             host_state,
             checkpoint_due,
         )
-        config = run.runtime.config
-        if config.selection_strategy == "validation" and (
-            run.chunk_count % config.validation_interval_chunks == 0
-            or run.completed_updates == run.learner.total_updates
-        ):
+        if _validation_due(run):
             _validate_training_run(run)
         print_metrics(
             f"Training seed={config.seed}",

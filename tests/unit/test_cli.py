@@ -47,7 +47,7 @@ assert not loaded, loaded
     assert result.returncode == 0, result.stderr
     assert "sageflex train" not in result.stderr
     assert (
-        "{init,download,init-data,verify-data,train,evaluate,plot-dispatch,sweep}"
+        "{init,download,verify-data,train,evaluate,plot-dispatch,sweep}"
         in result.stdout
     )
 
@@ -104,7 +104,8 @@ def test_init_includes_paper_timings_used_by_the_plot_notebook(tmp_path):
 
     project = tmp_path / "power-flow"
     cli.main(["init", str(project), "--demo", "case_study_2"])
-    anchor = project / "results/anchor/59fb7be"
+    anchor = project / "results/anchor"
+    assert json.loads((anchor / "metadata.json").read_text())["source_commit"]
     with (anchor / "forward.csv").open() as stream:
         published = {
             (row["network"], int(row["batch"]), row["method"]): float(row["ms_per_instance"])
@@ -224,6 +225,7 @@ def test_evaluate_command_forwards_public_options(monkeypatch):
         [
             "evaluate",
             "runs/example",
+            "--data-path", "winter",
             "--seeds",
             "3",
             "7",
@@ -245,7 +247,7 @@ def test_evaluate_command_forwards_public_options(monkeypatch):
                 "deterministic": False,
                 "max_episodes": 2,
                 "strict_source": True,
-                "data_path": None,
+                "data_path": "winter",
             },
         )
     ]
@@ -319,7 +321,7 @@ def test_sweep_command_calls_the_standard_experiment_adapter(monkeypatch, tmp_pa
             str(spec),
             {
                 "output_directory": tmp_path / "results/runs/example",
-                "final_evaluation": False,
+                "final_evaluation": False, "data_path": None,
             },
         )
     ]
@@ -368,11 +370,11 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
     sageflex.train(config)
     sageflex.evaluate(
         "runs/example",
-        evaluation_seeds=(4,),
+        data_path="winter", evaluation_seeds=(4,),
         max_episodes=2,
     )
     sageflex.plot_dispatch("runs/example", evaluation_seed=4, episode_index=1)
-    sageflex.sweep("conf/sweep.py", output_directory="sweeps/example")
+    sageflex.sweep("conf/sweep.py", data_path="winter", output_directory="sweeps/example")
 
     assert calls == [
         (
@@ -390,7 +392,7 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
                 "nominal_reset": False,
                 "strict_source": False,
                 "max_episodes": 2,
-                "data_path": None,
+                "data_path": "winter",
             },
         ),
         (
@@ -408,7 +410,7 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
             "conf/sweep.py",
             {
                 "output_directory": "sweeps/example",
-                "final_evaluation": True,
+                "final_evaluation": True, "data_path": "winter",
             },
         ),
     ]

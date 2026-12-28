@@ -104,9 +104,8 @@ class BaseTrainingConfig:
     selection_strategy: Literal["final", "validation"] = "final"
     """Explicit policy-selection strategy: ``"validation"`` or ``"final"``.
 
-    ``"validation"`` evaluates
-    update zero and later validation boundaries, while ``"final"`` deliberately
-    publishes the last training policy without reserving validation data.
+    ``"validation"`` ranks checkpoints on held-out episodes. ``"final"`` always
+    publishes the last policy, even when validation monitoring is enabled.
     """
 
     selection_criterion: SelectionCriterion | None = None
@@ -119,7 +118,8 @@ class BaseTrainingConfig:
     validation_seeds: tuple[int, ...] = ()
     """Environment RNG seeds used to evaluate the same validation timeline.
 
-    The selection rule aggregates the resulting metrics, not the seed values.
+    Set these seeds and a positive ``validation_fraction`` to monitor validation
+    at update zero, at the configured interval and at the last update.
     """
 
     feasibility_tolerance: float | None = None
@@ -128,11 +128,8 @@ class BaseTrainingConfig:
     log_each_update: bool = False
     """Allow per-update host metrics for interactive debugging only."""
 
-    test_fraction: float = 0.2
-    """Fraction of episodes held out for evaluation."""
-
     validation_fraction: float = 0.0
-    """Fraction of episodes held out for validation."""
+    """Fraction of complete episodes reserved at the end of the training dataset."""
 
     environment: type[Any] | None = None
     """Environment class for the experiment.
@@ -171,7 +168,7 @@ class BaseTrainingConfig:
     """Optional factory called by ``build_episode_provider``.
 
     Receives the config and keyword arguments ``purpose``, ``config_path``,
-    ``data_path`` and ``saved_split_episode_ids``. The run snapshot
+    ``data_path``, ``saved_split_episode_ids`` and ``normalization_stats``. The run snapshot
     preserves this factory for resume and evaluation. ``None`` uses Grain.
     """
 
@@ -226,12 +223,14 @@ class BaseTrainingConfig:
         """Apply the algorithm default and check the requested validation ranking."""
         if self.selection_criterion is None:
             self.selection_criterion = "constraint" if self.primal_dual else "reward"
-        if self.selection_strategy == "final":
-            return
-        if self.selection_strategy != "validation":
+        if self.selection_strategy not in ("final", "validation"):
             raise ValueError("selection_strategy must be 'final' or 'validation'.")
+        if self.selection_strategy == "final" and not (
+            self.validation_fraction > 0 and self.validation_seeds
+        ):
+            return
         if self.selection_criterion == "constraint":
-            if self.feasibility_tolerance is None:
+            if self.selection_strategy == "validation" and self.feasibility_tolerance is None:
                 raise ValueError("Constraint selection requires feasibility_tolerance.")
         elif self.selection_criterion != "reward":
             raise ValueError("selection_criterion must be 'reward' or 'constraint'.")

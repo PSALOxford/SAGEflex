@@ -47,7 +47,7 @@ def test_device_bins_and_nonzero_day_records_match_full_replay():
         np.testing.assert_array_equal(counts, expected_counts)
     config = replace(load_config("tests/configs/hems/ippo_smoke_2node.py"), environment=EarlyEndHEMS,
                      action_type="continuous")
-    with build_experiment(config, purpose="evaluation") as runtime:
+    with build_experiment(config, purpose="evaluation", data_path=config.data_path) as runtime:
         env = runtime.environment
         policy = EpisodeAwarePolicy(tuple((name, env.action_spaces[name].shape) for name in env.agents))
         nominal = env.initial_state_arrays(use_random_perturbation=False)
@@ -97,7 +97,7 @@ class EpisodeAwarePolicy:
 def test_compact_and_full_recorders_preserve_policy_physics_and_random_keys(supplied_keys):
     config_path = Path(__file__).resolve().parents[3] / 'tests/configs/hems/ippo_smoke_2node.py'
     config = replace(load_config(config_path), environment=EarlyEndHEMS, action_type='continuous')
-    with build_experiment(config, purpose='evaluation') as runtime:
+    with build_experiment(config, purpose="evaluation", data_path=config.data_path) as runtime:
         env = runtime.environment
         episode = runtime.episode_provider.get_episode(split='test', index=0)
         policy = EpisodeAwarePolicy(tuple((name, env.action_spaces[name].shape) for name in env.agents))
@@ -146,7 +146,7 @@ def test_policy_rollout_iterator_matches_individual_replay_without_repeated_epis
         load_config(config_path), environment=EarlyEndHEMS, action_type="continuous",
     )
     requested = (1, 0, 1)
-    with build_experiment(config, purpose="evaluation") as runtime:
+    with build_experiment(config, purpose="evaluation", data_path=config.data_path) as runtime:
         env = cast(EarlyEndHEMS, runtime.environment)
         policy = EpisodeAwarePolicy(tuple(
             (agent, env.action_spaces[agent].shape) for agent in env.agents

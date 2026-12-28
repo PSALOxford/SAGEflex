@@ -35,8 +35,4 @@ Constraint penalties, device-local clipping and primal-dual updates are not
 formal safety guarantees. Report measured violations with their physical
 meaning and experiment protocol.
 
-## Maintenance records
-
-Accepted design decisions remain in `docs/architecture/adr/` in the source
-repository. Historical proposals are not descriptions of current availability.
 For development checks, see {doc}`contributing`.

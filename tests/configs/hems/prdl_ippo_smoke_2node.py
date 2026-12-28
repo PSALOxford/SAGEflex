@@ -34,7 +34,6 @@ config = dict(
     policy_updates_per_dual_update=1,
     ppo_epochs=1,
     num_minibatches=1,
-    test_fraction=2 / 8,
     dual_learning_rates={
         "soc_step": 1.0,
         "soc_end": 1.0,

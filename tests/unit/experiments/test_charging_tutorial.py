@@ -81,23 +81,23 @@ def test_maddpg_replays_the_edited_config_with_project_modules(tmp_path):
     assert saved.algorithm.name == "tutorial_maddpg"
     assert saved.agent_configs[0]["devices"][0]["capacity"] == 80.0
 
-    with open_evaluation_runtime(RunBundle.open(run)) as runtime:
+    with open_evaluation_runtime(RunBundle.open(run), data_path=project / "data/charging/test") as runtime:
         env = runtime.environment
         assert type(env).__name__ == "ChargingEnv"
         assert runtime.config.algorithm_name == config.algorithm_name
         profiles = runtime.episode_provider.get_episode_profiles(0, split="test")
         state, _ = env.reset(jax.random.key(42), slice_episode_step(profiles, 0))
         np.testing.assert_allclose(state.stored_energy_kWh[env.controllable_indices], [20, 21])
-    assert sageflex.evaluate(run).aggregate.episode_count > 0
+    assert sageflex.evaluate(run, data_path=project / "data/charging/test").aggregate.episode_count > 0
 
     policy_scale.write_text("SCALE = 0.0\n")
     with pytest.raises(ValueError, match="algorithms/policy_scale.py"):
-        sageflex.evaluate(run, strict_source=True)
+        sageflex.evaluate(run, data_path=project / "data/charging/test", strict_source=True)
     policy_scale.write_text("SCALE = 1.0\n")
     constants.write_text("POWER_SCALE = 2.0\n")
     with pytest.raises(ValueError, match="devices/constants.py"):
-        sageflex.evaluate(run)
+        sageflex.evaluate(run, data_path=project / "data/charging/test")
     constants.write_text("POWER_SCALE = 1.0\n")
     device.write_text(device.read_text() + "\nPOWER_SCALE = 2.0\n")
     with pytest.raises(ValueError, match="source_fingerprint"):
-        sageflex.evaluate(run)
+        sageflex.evaluate(run, data_path=project / "data/charging/test")

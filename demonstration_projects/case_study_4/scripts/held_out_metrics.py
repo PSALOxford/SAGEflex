@@ -62,13 +62,17 @@ def write_table(scores, failures, output):
     return path
 
 
-def evaluate_run(run, output, days=(8, 17, 25)):
+def evaluate_run(run, output, *, data_path, days=(8, 17, 25)):
     """Use nominal independent resets for both policies on every held-out day."""
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     bundle = RunBundle.open(run)
     scores, failures, arrays = {}, {}, {}
-    with open_evaluation_runtime(bundle) as runtime:
+    with open_evaluation_runtime(bundle, data_path=data_path) as runtime:
+        dataset = dict(
+            path=str(data_path),
+            content_sha256=runtime.episode_provider.dataset_identity.content_sha256,
+        )
         config, env = runtime.config, runtime.environment
         solver = config.environment_options["environment_parameters"].distribution_linear_solver
         policy, policy_path, policy_sha = load_selected_policy(bundle, runtime)
@@ -110,6 +114,7 @@ def evaluate_run(run, output, days=(8, 17, 25)):
             write_json_document(
                 output / f"{name.lower()}-evaluation.json",
                 dict(
+                    dataset=dataset,
                     evaluation=asdict(evaluated),
                     nominal_reset=True,
                     policy=str(policy_path) if name == "GradMAP" else "zero controls",
@@ -135,6 +140,7 @@ def evaluate_run(run, output, days=(8, 17, 25)):
                 for key in ("phase_voltage_min", "phase_voltage_max"):
                     arrays[f"day{day}_{name}_{key}"] = records[key]
     metrics = dict(
+        dataset=dataset,
         test_scores=scores,
         network_failures=failures,
         training_solver=solver,
