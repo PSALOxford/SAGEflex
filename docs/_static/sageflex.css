@@ -405,20 +405,9 @@ html {
 
 figure:has(.sf-topology) {
   grid-area: 1 / 2 / 3;
-  width: min(100%, 24.5rem);
+  width: min(100%, 30rem);
   justify-self: center;
   align-self: center;
-}
-
-/* Frame the radial network here. Open the figure to see the feeder inset. */
-a.sf-topology {
-  aspect-ratio: 1;
-  overflow: hidden;
-}
-
-img.sf-topology {
-  transform: scale(1.26) translate(0, -5.5%);
-  transform-origin: 58% 0;
 }
 
 .bd-article:has(.sf-intro) > section > section {
@@ -677,10 +666,6 @@ figure:has(.sf-topology) figcaption a.reference:hover {
   text-decoration: underline;
 }
 
-html[data-theme="dark"] a.sf-topology {
-  border-radius: 50%;
-}
-
 .bd-article figure:has(.sf-paper) figcaption p {
   padding: 0.75rem 0 0;
   border-top: 1px solid var(--sf-rule);
@@ -782,7 +767,6 @@ html[data-theme="dark"] a.sf-topology {
 
   figure:has(.sf-topology) {
     grid-area: auto;
-    max-width: 22rem;
     margin-inline: auto;
   }
 
