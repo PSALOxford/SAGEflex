@@ -8,7 +8,8 @@ dataset. For a separate dataset collection, pass its own root, for example
 `sageflex verify-data data/charging --config conf/maddpg.py`.
 
 `dt` is the time step in hours, as in a training configuration. Use
-`--config` to read it from the configuration and include custom schemas.
+`--config` to read it from the configuration and include custom signals,
+such as vehicle arrival and departure times in the [EV charging project](../tutorials/4_customisation.md).
 If `train/manifest.json` already records the interval, you can omit `dt`.
 All folders must have the same interval. Their lengths and numbers of
 sources may differ. Training also checks episode boundaries and assignment
@@ -168,10 +169,10 @@ a second whitelist.
 
 Agent, device, and network owners may use different modes.
 
-The current realistic default contains 365 complete daily profiles at
-15-minute resolution. Its unique capacities are 20 residential demand profiles
-and one regional profile for each of tariff, solar, and outdoor temperature.
-It is a non-contemporaneous composite. The residential profiles are
+The bundled example covers 365 days at 15-minute resolution. It combines
+20 residential demand profiles with one regional profile each for tariffs,
+solar generation and outdoor temperature. The series come from different
+years. The residential profiles are
 chronologically ordered but omit six incomplete source dates, so they are for
 independently reset daily episodes rather than chronological state carry. Its
 manifest declares 86,400-second independent segments. Use episode durations

@@ -23,16 +23,18 @@
   <a href="demonstration_projects/PAPER.md">Paper experiments</a>
 </p>
 
-SAGEflex is an accelerator-agnostic platform built on open-source JAX for
-coordinating flexible grid-edge devices. It combines multi-agent learning
+SAGEflex is an accelerator-agnostic platform for grid-edge flexibility
+coordination. Built on open-source JAX, it combines multi-agent learning
 with differentiable AC power flow.
 
 ## Key features
 
 ### Three scales of grid-edge coordination
 
-SAGEflex provides a common interface for local sites, individual distribution
-networks and coupled transmission and distribution networks.
+SAGEflex provides a common interface for environments that span local sites,
+individual distribution networks and coupled transmission and distribution
+networks. Each agent controls one or more devices. At a charging station,
+for example, several agents can schedule charging under a shared import limit.
 
 <p align="center">
   <img src="docs/_static/paper/grid-scales.svg" width="540" alt="Devices share a site connection. Sites share a distribution network. Distribution networks share a transmission network.">
@@ -41,10 +43,11 @@ networks and coupled transmission and distribution networks.
 | Environment | What couples the agents? |
 | --- | --- |
 | `HEMS` | Import and export limits at a shared point of common coupling (PCC). |
-| `DistNetEnv` | Distribution network constraints (voltage can be the main issue). |
-| `TransDistNetEnv` | Distribution network constraints and shared transmission line flow and voltage limits. |
+| `DistNetEnv` | Node voltage limits along a distribution network. |
+| `TransDistNetEnv` | Distribution and transmission voltage limits and, optionally, transmission line flow limits. |
 
-[Compare battery dispatch with and without the grid penalty for constraint violation at different scales](docs/concepts/representative-environments.md#battery-dispatch).
+[Compare battery dispatch across scales](docs/concepts/representative-environments.md#battery-dispatch)
+or [define a device, environment and learning algorithm](docs/tutorials/4_customisation.md).
 
 ### End-to-end GPU JIT
 

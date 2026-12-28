@@ -1,7 +1,7 @@
 # Prepare training and evaluation data
 
 Use pandas to split the [bundled profiles](../reference/data.md) by day.
-Keep the same time range for every household, tariff and weather series.
+Use the same time range for all demand, generation, tariff and weather profiles.
 Here the first 300 days go into `data/train`. We reserve the remaining
 65 days for two separate evaluations.
 

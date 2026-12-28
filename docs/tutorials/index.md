@@ -22,7 +22,7 @@ Select an environment and a learner. Each notebook prepares its data, trains a p
 
 The saved GIFs use the first test day with a nominal reset. Each frame shows
 one hour. Compare the tariff with mean battery SOC and either total PCC
-power at home or the node voltage range and peak line loading on the
+power in HEMS or the node voltage range and peak line loading on the
 network. Coupled networks report Tx and Dx separately.
 
 The final cell calls [sageflex.animate_run](../evaluation.md#animate-a-saved-policy).

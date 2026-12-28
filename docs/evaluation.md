@@ -277,7 +277,7 @@ each interval. The SOC and temperature markers show the state at its end.
 The faint curves show the rest of the recorded day. Set `peak_hours=(16, 19)`
 to shade an interval on the price, heat pump and temperature plots.
 
-- **Total PCC power** sums signed power at the shared home connection.
+- **Total PCC power** is the net import or export across all meters at the shared PCC.
   Import is positive. Export is negative.
 - **Total heat pump power**, **Total generator output** and **Total solar output**
   sum the corresponding devices at each step. Generation is positive.

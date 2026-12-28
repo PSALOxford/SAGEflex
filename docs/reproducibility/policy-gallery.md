@@ -11,7 +11,7 @@ dispatch near operating limits. They do not estimate typical savings.
 
 ## Read the charts
 
-- **Total** sums the indicated devices or homes at each time step.
+- **Total** sums the power readings of the indicated devices or meters at each step.
   Positive PCC power means import. Generator and solar output are positive
   when producing power.
 - **Mean battery SOC** is total stored energy divided by total installed
@@ -30,7 +30,7 @@ dispatch near operating limits. They do not estimate typical savings.
 
 ## HEMS
 
-Three homes share a single point of common coupling (PCC). Each device
+In this example, three homes share a point of common coupling (PCC). Each device
 icon shows its own power. The combined PCC power ranges from −10.8 to
 12.8 kW, crossing the modelled −8 and +10 kW limits. The replay keeps
 both excursions visible.
