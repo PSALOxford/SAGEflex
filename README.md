@@ -44,7 +44,7 @@ for example, several agents can schedule charging under a shared import limit.
 | --- | --- |
 | `HEMS` | Import and export limits at a shared point of common coupling (PCC). |
 | `DistNetEnv` | Node voltage limits along a distribution network. |
-| `TransDistNetEnv` | Distribution and transmission voltage limits and, optionally, transmission line flow limits. |
+| `TransDistNetEnv` | Distribution and transmission voltage limits and transmission line flow limits. |
 
 [Compare battery dispatch across scales](docs/concepts/representative-environments.md#battery-dispatch)
 or [define a device, environment and learning algorithm](docs/tutorials/4_customisation.md).
