@@ -28,7 +28,7 @@ uv run --locked --extra benchmarks --extra notebooks jupyter lab visualisation/p
 ```
 
 Select **Run All**. The notebook reads the paper measurements from
-`results/anchor/59fb7be/` and writes figures to `results/figures/`
+`results/anchor/` and writes figures to `results/figures/`
 and tables to `results/tables/`. The paper runs used different net demand
 normalisation, so retraining can give different results.
 To plot your own run, set `USE_ANCHOR = False` and select the run under
@@ -126,5 +126,5 @@ The held-out evaluator uses one GPU. These workers
 change neither the physical networks nor the recorded episode/key pairing.
 
 For a new Slurm run, set `RECORDS` in the notebook to the job's output
-directory. To plot the [paper measurements](results/anchor/59fb7be/) from
+directory. To plot the [paper measurements](results/anchor/) from
 the command line, run `python -m scripts.run --stage plot --anchor --output results/figures`.

@@ -13,7 +13,7 @@ import numpy as np
 import sageflex
 from conf.config import PAPER_PROFILES, fleet_sample_arrays
 
-PAPER_RECORDS = ROOT / "results/anchor/59fb7be"
+PAPER_RECORDS = ROOT / "results/anchor"
 
 
 def plot_paper(output, records=PAPER_RECORDS):

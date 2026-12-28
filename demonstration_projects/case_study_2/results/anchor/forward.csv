@@ -1,0 +1,1159 @@
+network,kind,nodes,batch,method,solver,converged,ms_per_instance
+bmatrixVal,distribution,6,1,reference_1,OpenDSS,1,0.2966802567243576
+bmatrixVal,distribution,6,1,reference_100,OpenDSS,1,0.7076002657413483
+bmatrixVal,distribution,6,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.523526
+bmatrixVal,distribution,6,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,0.779501
+bmatrixVal,distribution,6,1,native_gpu,SAGEflex native Z GPU,1,0.36017969250679016
+bmatrixVal,distribution,6,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,0.12995116412639618
+bmatrixVal,distribution,6,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,0.14940090477466583
+bmatrixVal,distribution,6,100,reference_1,OpenDSS,100,0.0188344344496727
+bmatrixVal,distribution,6,100,reference_100,OpenDSS,100,0.03948930650949478
+bmatrixVal,distribution,6,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.004277215
+bmatrixVal,distribution,6,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.005802460000000001
+bmatrixVal,distribution,6,100,native_gpu,SAGEflex native Z GPU,100,0.004875417798757553
+bmatrixVal,distribution,6,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.003157537430524826
+bmatrixVal,distribution,6,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.003283396363258362
+4Bus-DY-Bal,distribution,9,1,reference_1,OpenDSS,1,0.3696270287036896
+4Bus-DY-Bal,distribution,9,1,reference_100,OpenDSS,1,0.4874803125858307
+4Bus-DY-Bal,distribution,9,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.7405615
+4Bus-DY-Bal,distribution,9,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.217968
+4Bus-DY-Bal,distribution,9,1,native_gpu,SAGEflex native Z GPU,1,0.5913004279136658
+4Bus-DY-Bal,distribution,9,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,0.15829876065254211
+4Bus-DY-Bal,distribution,9,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,0.2932697534561157
+4Bus-DY-Bal,distribution,9,100,reference_1,OpenDSS,100,0.04382127895951271
+4Bus-DY-Bal,distribution,9,100,reference_100,OpenDSS,100,0.04218177869915962
+4Bus-DY-Bal,distribution,9,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.00730987
+4Bus-DY-Bal,distribution,9,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.01496344
+4Bus-DY-Bal,distribution,9,100,native_gpu,SAGEflex native Z GPU,100,0.008023306727409363
+4Bus-DY-Bal,distribution,9,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.009998194873332977
+4Bus-DY-Bal,distribution,9,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.006313398480415344
+4Bus-YY-Bal,distribution,9,1,reference_1,OpenDSS,1,0.43709948658943176
+4Bus-YY-Bal,distribution,9,1,reference_100,OpenDSS,1,0.519702211022377
+4Bus-YY-Bal,distribution,9,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.6396665
+4Bus-YY-Bal,distribution,9,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.060582
+4Bus-YY-Bal,distribution,9,1,native_gpu,SAGEflex native Z GPU,1,0.5977097898721695
+4Bus-YY-Bal,distribution,9,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,0.11267885565757751
+4Bus-YY-Bal,distribution,9,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,0.2825595438480377
+4Bus-YY-Bal,distribution,9,100,reference_1,OpenDSS,100,0.04365498200058937
+4Bus-YY-Bal,distribution,9,100,reference_100,OpenDSS,100,0.04202239215373993
+4Bus-YY-Bal,distribution,9,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.007870015000000001
+4Bus-YY-Bal,distribution,9,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.01581439
+4Bus-YY-Bal,distribution,9,100,native_gpu,SAGEflex native Z GPU,100,0.007473193109035492
+4Bus-YY-Bal,distribution,9,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.004410725086927414
+4Bus-YY-Bal,distribution,9,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.0059209950268268585
+4Bus-YY-Bal-xfmr,distribution,9,1,reference_1,OpenDSS,1,0.42957067489624023
+4Bus-YY-Bal-xfmr,distribution,9,1,reference_100,OpenDSS,1,0.8293520659208298
+4Bus-YY-Bal-xfmr,distribution,9,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.733886
+4Bus-YY-Bal-xfmr,distribution,9,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.306823
+4Bus-YY-Bal-xfmr,distribution,9,1,native_gpu,SAGEflex native Z GPU,1,0.6648600101470947
+4Bus-YY-Bal-xfmr,distribution,9,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,0.14224834740161896
+4Bus-YY-Bal-xfmr,distribution,9,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,0.219639390707016
+4Bus-YY-Bal-xfmr,distribution,9,100,reference_1,OpenDSS,100,0.0464969128370285
+4Bus-YY-Bal-xfmr,distribution,9,100,reference_100,OpenDSS,100,0.040568504482507706
+4Bus-YY-Bal-xfmr,distribution,9,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.00799797
+4Bus-YY-Bal-xfmr,distribution,9,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.016240535
+4Bus-YY-Bal-xfmr,distribution,9,100,native_gpu,SAGEflex native Z GPU,100,0.008728597313165665
+4Bus-YY-Bal-xfmr,distribution,9,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.005271304398775101
+4Bus-YY-Bal-xfmr,distribution,9,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.0070740096271038055
+ieee13,distribution,36,1,reference_1,OpenDSS,1,0.6003398448228836
+ieee13,distribution,36,1,reference_100,OpenDSS,1,0.5618296563625336
+ieee13,distribution,36,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.5961315
+ieee13,distribution,36,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.192358
+ieee13,distribution,36,1,native_gpu,SAGEflex native Z GPU,1,0.5592796951532364
+ieee13,distribution,36,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,0.23587234318256378
+ieee13,distribution,36,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,0.5115214735269547
+ieee13,distribution,36,100,reference_1,OpenDSS,100,0.10364633053541183
+ieee13,distribution,36,100,reference_100,OpenDSS,100,0.043796878308057785
+ieee13,distribution,36,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.012815475
+ieee13,distribution,36,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.019122295
+ieee13,distribution,36,100,native_gpu,SAGEflex native Z GPU,100,0.011923927813768387
+ieee13,distribution,36,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.014760717749595642
+ieee13,distribution,36,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.037136487662792206
+13BusOxEmf,distribution,39,1,reference_1,OpenDSS,1,0.5315504968166351
+13BusOxEmf,distribution,39,1,reference_100,OpenDSS,1,1.001741737127304
+13BusOxEmf,distribution,39,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.6403815
+13BusOxEmf,distribution,39,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.2109975
+13BusOxEmf,distribution,39,1,native_gpu,SAGEflex native Z GPU,1,0.5365330725908279
+13BusOxEmf,distribution,39,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,0.24569034576416016
+13BusOxEmf,distribution,39,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,0.6116405129432678
+13BusOxEmf,distribution,39,100,reference_1,OpenDSS,100,0.1163911446928978
+13BusOxEmf,distribution,39,100,reference_100,OpenDSS,100,0.04624219611287117
+13BusOxEmf,distribution,39,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.013164125
+13BusOxEmf,distribution,39,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.018967095
+13BusOxEmf,distribution,39,100,native_gpu,SAGEflex native Z GPU,100,0.011766832321882248
+13BusOxEmf,distribution,39,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.04717797040939331
+13BusOxEmf,distribution,39,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.046471692621707916
+13BusXfmr,distribution,45,1,reference_1,OpenDSS,1,0.49570202827453613
+13BusXfmr,distribution,45,1,reference_100,OpenDSS,1,0.6979312747716904
+13BusXfmr,distribution,45,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.716121
+13BusXfmr,distribution,45,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.423143
+13BusXfmr,distribution,45,1,native_gpu,SAGEflex native Z GPU,1,0.5835928022861481
+13BusXfmr,distribution,45,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,0.14590099453926086
+13BusXfmr,distribution,45,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,0.29798969626426697
+13BusXfmr,distribution,45,100,reference_1,OpenDSS,100,0.11856185272336006
+13BusXfmr,distribution,45,100,reference_100,OpenDSS,100,0.040306877344846725
+13BusXfmr,distribution,45,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.013963064999999998
+13BusXfmr,distribution,45,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.02184834
+13BusXfmr,distribution,45,100,native_gpu,SAGEflex native Z GPU,100,0.011504404246807098
+13BusXfmr,distribution,45,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.056084729731082916
+13BusXfmr,distribution,45,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.037901680916547775
+ieee123,distribution,375,1,reference_1,OpenDSS,1,0.8385926485061646
+ieee123,distribution,375,1,reference_100,OpenDSS,1,1.4622919261455536
+ieee123,distribution,375,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.549953
+ieee123,distribution,375,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.9708490000000003
+ieee123,distribution,375,1,native_gpu,SAGEflex native Z GPU,1,1.1942926794290543
+ieee123,distribution,375,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,0.86178258061409
+ieee123,distribution,375,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,1.1260826140642166
+ieee123,distribution,375,100,reference_1,OpenDSS,100,0.5383971519768238
+ieee123,distribution,375,100,reference_100,OpenDSS,100,0.06830675527453423
+ieee123,distribution,375,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.02654556
+ieee123,distribution,375,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.03368632
+ieee123,distribution,375,100,native_gpu,SAGEflex native Z GPU,100,0.026714149862527847
+ieee123,distribution,375,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.2796073257923126
+ieee123,distribution,375,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.48831623047590256
+eulv_reduced,distribution,378,1,reference_1,OpenDSS,1,0.7959716022014618
+eulv_reduced,distribution,378,1,reference_100,OpenDSS,1,0.9151920676231384
+eulv_reduced,distribution,378,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.050457
+eulv_reduced,distribution,378,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.353838
+eulv_reduced,distribution,378,1,native_gpu,SAGEflex native Z GPU,1,0.7929801940917969
+eulv_reduced,distribution,378,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,0.4966016858816147
+eulv_reduced,distribution,378,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,0.7808320224285126
+eulv_reduced,distribution,378,100,reference_1,OpenDSS,100,0.35060010850429535
+eulv_reduced,distribution,378,100,reference_100,OpenDSS,100,0.055417511612176895
+eulv_reduced,distribution,378,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.018275635
+eulv_reduced,distribution,378,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.021754444999999997
+eulv_reduced,distribution,378,100,native_gpu,SAGEflex native Z GPU,100,0.01812633126974106
+eulv_reduced,distribution,378,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.20659808069467545
+eulv_reduced,distribution,378,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.45908238738775253
+n5_1,distribution,393,1,reference_1,OpenDSS,1,0.5817525088787079
+n5_1,distribution,393,1,reference_100,OpenDSS,1,0.7257033139467239
+n5_1,distribution,393,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.7279165
+n5_1,distribution,393,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,0.971337
+n5_1,distribution,393,1,native_gpu,SAGEflex native Z GPU,1,0.529387965798378
+n5_1,distribution,393,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,0.3558807075023651
+n5_1,distribution,393,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,0.6462614983320236
+n5_1,distribution,393,100,reference_1,OpenDSS,100,0.1494412124156952
+n5_1,distribution,393,100,reference_100,OpenDSS,100,0.054345112293958664
+n5_1,distribution,393,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.013259835
+n5_1,distribution,393,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.01610563
+n5_1,distribution,393,100,native_gpu,SAGEflex native Z GPU,100,0.014633536338806152
+n5_1,distribution,393,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.1428670808672905
+n5_1,distribution,393,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.2665974199771881
+n5_2,distribution,582,1,reference_1,OpenDSS,1,0.6485320627689362
+n5_2,distribution,582,1,reference_100,OpenDSS,1,0.889170914888382
+n5_2,distribution,582,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.815662
+n5_2,distribution,582,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.1073225
+n5_2,distribution,582,1,native_gpu,SAGEflex native Z GPU,1,0.600012019276619
+n5_2,distribution,582,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,0.6080921739339828
+n5_2,distribution,582,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,0.7116422057151794
+n5_2,distribution,582,100,reference_1,OpenDSS,100,0.2657662704586983
+n5_2,distribution,582,100,reference_100,OpenDSS,100,0.07003502920269966
+n5_2,distribution,582,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.01529383
+n5_2,distribution,582,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.019828494999999998
+n5_2,distribution,582,100,native_gpu,SAGEflex native Z GPU,100,0.02328416332602501
+n5_2,distribution,582,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.25459038093686104
+n5_2,distribution,582,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.33603914082050323
+n4_3,distribution,795,1,reference_1,OpenDSS,1,0.8362308144569397
+n4_3,distribution,795,1,reference_100,OpenDSS,1,0.9670518338680267
+n4_3,distribution,795,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.9195515
+n4_3,distribution,795,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.1314775
+n4_3,distribution,795,1,native_gpu,SAGEflex native Z GPU,1,0.6258003413677216
+n4_3,distribution,795,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,1.5717018395662308
+n4_3,distribution,795,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,1.9425246864557266
+n4_3,distribution,795,100,reference_1,OpenDSS,100,0.3383035212755203
+n4_3,distribution,795,100,reference_100,OpenDSS,100,0.06377553567290306
+n4_3,distribution,795,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.019181685
+n4_3,distribution,795,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.02258114
+n4_3,distribution,795,100,native_gpu,SAGEflex native Z GPU,100,0.034516993910074234
+n4_3,distribution,795,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.339107159525156
+n4_3,distribution,795,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.6205105222761631
+n2_5,distribution,927,1,reference_1,OpenDSS,1,0.7456410676240921
+n2_5,distribution,927,1,reference_100,OpenDSS,1,0.9539928287267685
+n2_5,distribution,927,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.9165965
+n2_5,distribution,927,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.246888
+n2_5,distribution,927,1,native_gpu,SAGEflex native Z GPU,1,0.7267799228429794
+n2_5,distribution,927,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,0.7833912968635559
+n2_5,distribution,927,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,1.8610432744026184
+n2_5,distribution,927,100,reference_1,OpenDSS,100,0.3989044390618801
+n2_5,distribution,927,100,reference_100,OpenDSS,100,0.07964476943016052
+n2_5,distribution,927,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.017688585
+n2_5,distribution,927,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.0251044
+n2_5,distribution,927,100,native_gpu,SAGEflex native Z GPU,100,0.043917782604694366
+n2_5,distribution,927,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.3519706055521965
+n2_5,distribution,927,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.47515232115983963
+n5_7,distribution,960,1,reference_1,OpenDSS,1,0.7178988307714462
+n5_7,distribution,960,1,reference_100,OpenDSS,1,1.0368209332227707
+n5_7,distribution,960,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.844852
+n5_7,distribution,960,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.1627675
+n5_7,distribution,960,1,native_gpu,SAGEflex native Z GPU,1,0.7273126393556595
+n5_7,distribution,960,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,1.6287844628095627
+n5_7,distribution,960,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,1.386743038892746
+n5_7,distribution,960,100,reference_1,OpenDSS,100,0.4203895479440689
+n5_7,distribution,960,100,reference_100,OpenDSS,100,0.08734488859772682
+n5_7,distribution,960,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.018120185
+n5_7,distribution,960,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.0250861
+n5_7,distribution,960,100,native_gpu,SAGEflex native Z GPU,100,0.04536280408501625
+n5_7,distribution,960,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.4775439575314522
+n5_7,distribution,960,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.5117386020720005
+n3_5,distribution,1020,1,reference_1,OpenDSS,1,0.9055919945240021
+n3_5,distribution,1020,1,reference_100,OpenDSS,1,1.0837111622095108
+n3_5,distribution,1020,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.078577
+n3_5,distribution,1020,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.3130475
+n3_5,distribution,1020,1,native_gpu,SAGEflex native Z GPU,1,0.8447412401437759
+n3_5,distribution,1020,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,1.99178047478199
+n3_5,distribution,1020,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,2.3418646305799484
+n3_5,distribution,1020,100,reference_1,OpenDSS,100,0.42864758521318436
+n3_5,distribution,1020,100,reference_100,OpenDSS,100,0.0965995155274868
+n3_5,distribution,1020,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.022277844999999998
+n3_5,distribution,1020,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.02581645
+n3_5,distribution,1020,100,native_gpu,SAGEflex native Z GPU,100,0.0511196069419384
+n3_5,distribution,1020,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.39913587272167206
+n3_5,distribution,1020,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.8488431759178638
+n5_6,distribution,1044,1,reference_1,OpenDSS,1,0.8630026131868362
+n5_6,distribution,1044,1,reference_100,OpenDSS,1,1.6243159770965576
+n5_6,distribution,1044,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.996202
+n5_6,distribution,1044,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.2070725
+n5_6,distribution,1044,1,native_gpu,SAGEflex native Z GPU,1,0.7221605628728867
+n5_6,distribution,1044,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,1.9595958292484283
+n5_6,distribution,1044,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,1.3814214617013931
+n5_6,distribution,1044,100,reference_1,OpenDSS,100,0.4408838227391243
+n5_6,distribution,1044,100,reference_100,OpenDSS,100,0.09084846824407578
+n5_6,distribution,1044,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.023878595
+n5_6,distribution,1044,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.02737195
+n5_6,distribution,1044,100,native_gpu,SAGEflex native Z GPU,100,0.06014913320541382
+n5_6,distribution,1044,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.5708503350615501
+n5_6,distribution,1044,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,1.0656801983714104
+n4_1,distribution,1125,1,reference_1,OpenDSS,1,0.9423717856407166
+n4_1,distribution,1125,1,reference_100,OpenDSS,1,1.6319137066602707
+n4_1,distribution,1125,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.980867
+n4_1,distribution,1125,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.1830225
+n4_1,distribution,1125,1,native_gpu,SAGEflex native Z GPU,1,0.7883533835411072
+n4_1,distribution,1125,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,2.210404723882675
+n4_1,distribution,1125,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,2.069743350148201
+n4_1,distribution,1125,100,reference_1,OpenDSS,100,0.4734206758439541
+n4_1,distribution,1125,100,reference_100,OpenDSS,100,0.10354669764637947
+n4_1,distribution,1125,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.020630235
+n4_1,distribution,1125,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.02445374
+n4_1,distribution,1125,100,native_gpu,SAGEflex native Z GPU,100,0.05811931565403938
+n4_1,distribution,1125,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.5223138257861137
+n4_1,distribution,1125,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,1.002240888774395
+n10_1,distribution,1149,1,reference_1,OpenDSS,1,0.6817691028118134
+n10_1,distribution,1149,1,reference_100,OpenDSS,1,1.218041405081749
+n10_1,distribution,1149,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.943977
+n10_1,distribution,1149,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,0.9855319999999999
+n10_1,distribution,1149,1,native_gpu,SAGEflex native Z GPU,1,0.6981994956731796
+n10_1,distribution,1149,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,1.8936451524496078
+n10_1,distribution,1149,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,1.0972227901220322
+n10_1,distribution,1149,100,reference_1,OpenDSS,100,0.4194892756640911
+n10_1,distribution,1149,100,reference_100,OpenDSS,100,0.11064574122428894
+n10_1,distribution,1149,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.02074473
+n10_1,distribution,1149,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.02084519
+n10_1,distribution,1149,100,native_gpu,SAGEflex native Z GPU,100,0.048510804772377014
+n10_1,distribution,1149,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.44346779584884644
+n10_1,distribution,1149,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.7058915868401527
+n4_2,distribution,1176,1,reference_1,OpenDSS,1,0.9397920221090317
+n4_2,distribution,1176,1,reference_100,OpenDSS,1,1.1381935328245163
+n4_2,distribution,1176,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.9694265
+n4_2,distribution,1176,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.1955525
+n4_2,distribution,1176,1,native_gpu,SAGEflex native Z GPU,1,0.7285997271537781
+n4_2,distribution,1176,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,0.9610000997781754
+n4_2,distribution,1176,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,4.0062591433525085
+n4_2,distribution,1176,100,reference_1,OpenDSS,100,0.4899788089096546
+n4_2,distribution,1176,100,reference_100,OpenDSS,100,0.09478898718953133
+n4_2,distribution,1176,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.02405005
+n4_2,distribution,1176,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.025970200000000002
+n4_2,distribution,1176,100,native_gpu,SAGEflex native Z GPU,100,0.061540231108665466
+n4_2,distribution,1176,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.5748102255165577
+n4_2,distribution,1176,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,1.0935448855161667
+n4_6,distribution,1197,1,reference_1,OpenDSS,1,0.9568110108375549
+n4_6,distribution,1197,1,reference_100,OpenDSS,1,1.2458451092243195
+n4_6,distribution,1197,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.131552
+n4_6,distribution,1197,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.3290225
+n4_6,distribution,1197,1,native_gpu,SAGEflex native Z GPU,1,0.8148811757564545
+n4_6,distribution,1197,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,2.6723556220531464
+n4_6,distribution,1197,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,5.127768963575363
+n4_6,distribution,1197,100,reference_1,OpenDSS,100,0.5468659475445747
+n4_6,distribution,1197,100,reference_100,OpenDSS,100,0.07876269519329071
+n4_6,distribution,1197,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.02811715
+n4_6,distribution,1197,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.028507104999999998
+n4_6,distribution,1197,100,native_gpu,SAGEflex native Z GPU,100,0.07553964853286743
+n4_6,distribution,1197,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.5653749220073223
+n4_6,distribution,1197,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,1.0814535431563854
+n10_3,distribution,1206,1,reference_1,OpenDSS,1,0.8613821119070053
+n10_3,distribution,1206,1,reference_100,OpenDSS,1,1.0997317731380463
+n10_3,distribution,1206,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.9970870000000001
+n10_3,distribution,1206,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.164372
+n10_3,distribution,1206,1,native_gpu,SAGEflex native Z GPU,1,0.7140319794416428
+n10_3,distribution,1206,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,2.310466021299362
+n10_3,distribution,1206,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,2.1903961896896362
+n10_3,distribution,1206,100,reference_1,OpenDSS,100,0.46221718192100525
+n10_3,distribution,1206,100,reference_100,OpenDSS,100,0.08218526840209961
+n10_3,distribution,1206,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.022669795000000003
+n10_3,distribution,1206,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.02456435
+n10_3,distribution,1206,100,native_gpu,SAGEflex native Z GPU,100,0.06506681442260742
+n10_3,distribution,1206,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.5397680774331093
+n10_3,distribution,1206,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,1.0379602573812008
+n4_5,distribution,1221,1,reference_1,OpenDSS,1,0.9441636502742767
+n4_5,distribution,1221,1,reference_100,OpenDSS,1,1.0673832148313522
+n4_5,distribution,1221,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.926596
+n4_5,distribution,1221,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.150342
+n4_5,distribution,1221,1,native_gpu,SAGEflex native Z GPU,1,0.7365886121988297
+n4_5,distribution,1221,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,1.8530245870351791
+n4_5,distribution,1221,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,1.9061621278524399
+n4_5,distribution,1221,100,reference_1,OpenDSS,100,0.49724843353033066
+n4_5,distribution,1221,100,reference_100,OpenDSS,100,0.07298506796360016
+n4_5,distribution,1221,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.02253754
+n4_5,distribution,1221,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.025244
+n4_5,distribution,1221,100,native_gpu,SAGEflex native Z GPU,100,0.06618604063987732
+n4_5,distribution,1221,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.5442419089376926
+n4_5,distribution,1221,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.9745473228394985
+n10_5,distribution,1353,1,reference_1,OpenDSS,1,0.8790325373411179
+n10_5,distribution,1353,1,reference_100,OpenDSS,1,1.5604235231876373
+n10_5,distribution,1353,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.137692
+n10_5,distribution,1353,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.3786625
+n10_5,distribution,1353,1,native_gpu,SAGEflex native Z GPU,1,0.906212255358696
+n10_5,distribution,1353,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,1.7794221639633179
+n10_5,distribution,1353,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,2.1133534610271454
+n10_5,distribution,1353,100,reference_1,OpenDSS,100,0.44918064028024673
+n10_5,distribution,1353,100,reference_100,OpenDSS,100,0.09875830262899399
+n10_5,distribution,1353,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.02356329
+n10_5,distribution,1353,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.02819305
+n10_5,distribution,1353,100,native_gpu,SAGEflex native Z GPU,100,0.07940087467432022
+n10_5,distribution,1353,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.568438358604908
+n10_5,distribution,1353,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,1.2208453379571438
+n10_2,distribution,1371,1,reference_1,OpenDSS,1,0.859500840306282
+n10_2,distribution,1371,1,reference_100,OpenDSS,1,1.60297192633152
+n10_2,distribution,1371,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.9689265
+n10_2,distribution,1371,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.124087
+n10_2,distribution,1371,1,native_gpu,SAGEflex native Z GPU,1,0.7707308977842331
+n10_2,distribution,1371,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,2.2361241281032562
+n10_2,distribution,1371,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,1.8200725317001343
+n10_2,distribution,1371,100,reference_1,OpenDSS,100,0.4384937509894371
+n10_2,distribution,1371,100,reference_100,OpenDSS,100,0.1318850927054882
+n10_2,distribution,1371,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.019537735
+n10_2,distribution,1371,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.022529645
+n10_2,distribution,1371,100,native_gpu,SAGEflex native Z GPU,100,0.06626216694712639
+n10_2,distribution,1371,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.49432527273893356
+n10_2,distribution,1371,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,1.117254439741373
+n5_4,distribution,1374,1,reference_1,OpenDSS,1,1.0611321777105331
+n5_4,distribution,1374,1,reference_100,OpenDSS,1,1.8458236008882523
+n5_4,distribution,1374,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.278387
+n5_4,distribution,1374,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.5668975
+n5_4,distribution,1374,1,native_gpu,SAGEflex native Z GPU,1,1.0942630469799042
+n5_4,distribution,1374,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,1.8839742988348007
+n5_4,distribution,1374,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,2.292916178703308
+n5_4,distribution,1374,100,reference_1,OpenDSS,100,0.6147966906428337
+n5_4,distribution,1374,100,reference_100,OpenDSS,100,0.10108361020684242
+n5_4,distribution,1374,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.028497704999999998
+n5_4,distribution,1374,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.033337605
+n5_4,distribution,1374,100,native_gpu,SAGEflex native Z GPU,100,0.09623462334275246
+n5_4,distribution,1374,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.7955952174961567
+n5_4,distribution,1374,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,1.2085168063640594
+n10_6,distribution,1389,1,reference_1,OpenDSS,1,0.7833205163478851
+n10_6,distribution,1389,1,reference_100,OpenDSS,1,0.9292997419834137
+n10_6,distribution,1389,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.9263015
+n10_6,distribution,1389,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.1843825
+n10_6,distribution,1389,1,native_gpu,SAGEflex native Z GPU,1,0.8187312632799149
+n10_6,distribution,1389,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,0.9656921029090881
+n10_6,distribution,1389,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,1.5767328441143036
+n10_6,distribution,1389,100,reference_1,OpenDSS,100,0.4410150274634361
+n10_6,distribution,1389,100,reference_100,OpenDSS,100,0.07273467257618904
+n10_6,distribution,1389,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.01976143
+n10_6,distribution,1389,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.02421004
+n10_6,distribution,1389,100,native_gpu,SAGEflex native Z GPU,100,0.06782706826925278
+n10_6,distribution,1389,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.5084420368075371
+n10_6,distribution,1389,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,0.8757578395307064
+n5_8,distribution,1407,1,reference_1,OpenDSS,1,1.076284795999527
+n5_8,distribution,1407,1,reference_100,OpenDSS,1,1.8136240541934967
+n5_8,distribution,1407,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.313992
+n5_8,distribution,1407,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.715635
+n5_8,distribution,1407,1,native_gpu,SAGEflex native Z GPU,1,1.0467730462551117
+n5_8,distribution,1407,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,2.2966843098402023
+n5_8,distribution,1407,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,3.571147099137306
+n5_8,distribution,1407,100,reference_1,OpenDSS,100,0.6294680945575237
+n5_8,distribution,1407,100,reference_100,OpenDSS,100,0.09463140740990639
+n5_8,distribution,1407,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.025458440000000002
+n5_8,distribution,1407,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.033142505
+n5_8,distribution,1407,100,native_gpu,SAGEflex native Z GPU,100,0.10130442678928375
+n5_8,distribution,1407,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.6899606063961983
+n5_8,distribution,1407,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,1.5939039923250675
+n1_3,distribution,1515,1,reference_1,OpenDSS,1,1.1580213904380798
+n1_3,distribution,1515,1,reference_100,OpenDSS,1,1.570913940668106
+n1_3,distribution,1515,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.513782
+n1_3,distribution,1515,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.9605539999999997
+n1_3,distribution,1515,1,native_gpu,SAGEflex native Z GPU,1,1.1977199465036392
+n1_3,distribution,1515,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,2.7042031288146973
+n1_3,distribution,1515,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,2.588484436273575
+n1_3,distribution,1515,100,reference_1,OpenDSS,100,0.7772084325551987
+n1_3,distribution,1515,100,reference_100,OpenDSS,100,0.08840888738632202
+n1_3,distribution,1515,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.0312764
+n1_3,distribution,1515,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.039322075
+n1_3,distribution,1515,100,native_gpu,SAGEflex native Z GPU,100,0.1334519125521183
+n1_3,distribution,1515,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.9071135334670544
+n1_3,distribution,1515,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,1.524852067232132
+n1_2,distribution,1518,1,reference_1,OpenDSS,1,1.0266322642564774
+n1_2,distribution,1518,1,reference_100,OpenDSS,1,1.256292685866356
+n1_2,distribution,1518,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.269457
+n1_2,distribution,1518,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.5885425
+n1_2,distribution,1518,1,native_gpu,SAGEflex native Z GPU,1,1.0539833456277847
+n1_2,distribution,1518,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,1.2611355632543564
+n1_2,distribution,1518,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,2.463536337018013
+n1_2,distribution,1518,100,reference_1,OpenDSS,100,0.7122116722166538
+n1_2,distribution,1518,100,reference_100,OpenDSS,100,0.08310455828905106
+n1_2,distribution,1518,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.02797135
+n1_2,distribution,1518,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.035251964999999996
+n1_2,distribution,1518,100,native_gpu,SAGEflex native Z GPU,100,0.11596625670790672
+n1_2,distribution,1518,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.6946348957717419
+n1_2,distribution,1518,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,1.4007508009672165
+n10_4,distribution,1755,1,reference_1,OpenDSS,1,0.8159726858139038
+n10_4,distribution,1755,1,reference_100,OpenDSS,1,1.2256596237421036
+n10_4,distribution,1755,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,0.9656265
+n10_4,distribution,1755,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.190282
+n10_4,distribution,1755,1,native_gpu,SAGEflex native Z GPU,1,0.8223708719015121
+n10_4,distribution,1755,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,1.2578517198562622
+n10_4,distribution,1755,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,2.888772636651993
+n10_4,distribution,1755,100,reference_1,OpenDSS,100,0.5652934871613979
+n10_4,distribution,1755,100,reference_100,OpenDSS,100,0.08030647411942482
+n10_4,distribution,1755,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.02395714
+n10_4,distribution,1755,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.02757535
+n10_4,distribution,1755,100,native_gpu,SAGEflex native Z GPU,100,0.1022760197520256
+n10_4,distribution,1755,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,0.6861398927867413
+n10_4,distribution,1755,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,1.3737673684954643
+n3_4,distribution,1827,1,reference_1,OpenDSS,1,1.2373216450214386
+n3_4,distribution,1827,1,reference_100,OpenDSS,1,1.426994800567627
+n3_4,distribution,1827,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.297912
+n3_4,distribution,1827,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.619738
+n3_4,distribution,1827,1,native_gpu,SAGEflex native Z GPU,1,1.2103617191314697
+n3_4,distribution,1827,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,3.0704475939273834
+n3_4,distribution,1827,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,6.27162866294384
+n3_4,distribution,1827,100,reference_1,OpenDSS,100,0.862526036798954
+n3_4,distribution,1827,100,reference_100,OpenDSS,100,0.1174241490662098
+n3_4,distribution,1827,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.038096055
+n3_4,distribution,1827,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.041052080000000005
+n3_4,distribution,1827,100,native_gpu,SAGEflex native Z GPU,100,0.19986823201179504
+n3_4,distribution,1827,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,1.0094426199793816
+n3_4,distribution,1827,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,2.007076721638441
+n3_6,distribution,1920,1,reference_1,OpenDSS,1,1.1844020336866379
+n3_6,distribution,1920,1,reference_100,OpenDSS,1,1.4501530677080154
+n3_6,distribution,1920,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.123857
+n3_6,distribution,1920,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.4200525
+n3_6,distribution,1920,1,native_gpu,SAGEflex native Z GPU,1,1.0457038879394531
+n3_6,distribution,1920,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,2.7205143123865128
+n3_6,distribution,1920,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,2.7523543685674667
+n3_6,distribution,1920,100,reference_1,OpenDSS,100,0.8195017091929913
+n3_6,distribution,1920,100,reference_100,OpenDSS,100,0.10128138586878777
+n3_6,distribution,1920,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.036651159999999995
+n3_6,distribution,1920,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.040986520000000005
+n3_6,distribution,1920,100,native_gpu,SAGEflex native Z GPU,100,0.17678342759609222
+n3_6,distribution,1920,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,1.3733259588479996
+n3_6,distribution,1920,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,1.6065634228289127
+eulv,distribution,2721,1,reference_1,OpenDSS,1,1.9453316926956177
+eulv,distribution,2721,1,reference_100,OpenDSS,1,1.939084380865097
+eulv,distribution,2721,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.4129425
+eulv,distribution,2721,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.819198
+eulv,distribution,2721,1,native_gpu,SAGEflex native Z GPU,1,1.5654843300580978
+eulv,distribution,2721,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,5.009528249502182
+eulv,distribution,2721,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,8.571811020374298
+eulv,distribution,2721,100,reference_1,OpenDSS,100,1.3761454448103905
+eulv,distribution,2721,100,reference_100,OpenDSS,100,0.10774131864309311
+eulv,distribution,2721,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.046836884999999995
+eulv,distribution,2721,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.053908245
+eulv,distribution,2721,100,native_gpu,SAGEflex native Z GPU,100,0.3971968963742256
+eulv,distribution,2721,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,1.5672246366739273
+eulv,distribution,2721,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,2.7864383161067963
+n1_1,distribution,2721,1,reference_1,OpenDSS,1,1.7555728554725647
+n1_1,distribution,2721,1,reference_100,OpenDSS,1,1.851443201303482
+n1_1,distribution,2721,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.421927
+n1_1,distribution,2721,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.8429835
+n1_1,distribution,2721,1,native_gpu,SAGEflex native Z GPU,1,1.5680640935897827
+n1_1,distribution,2721,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,5.737068131566048
+n1_1,distribution,2721,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,6.43533281981945
+n1_1,distribution,2721,100,reference_1,OpenDSS,100,1.2798703648149967
+n1_1,distribution,2721,100,reference_100,OpenDSS,100,0.12510944157838821
+n1_1,distribution,2721,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.047172790000000006
+n1_1,distribution,2721,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.054681895
+n1_1,distribution,2721,100,native_gpu,SAGEflex native Z GPU,100,0.3968932293355465
+n1_1,distribution,2721,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,1.5385539270937443
+n1_1,distribution,2721,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,2.626578602939844
+n3_2,distribution,3048,1,reference_1,OpenDSS,1,2.010095864534378
+n3_2,distribution,3048,1,reference_100,OpenDSS,1,2.19157338142395
+n3_2,distribution,3048,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.404082
+n3_2,distribution,3048,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.922753
+n3_2,distribution,3048,1,native_gpu,SAGEflex native Z GPU,1,1.7620250582695007
+n3_2,distribution,3048,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,5.579698830842972
+n3_2,distribution,3048,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,12.383932247757912
+n3_2,distribution,3048,100,reference_1,OpenDSS,100,1.5456818044185638
+n3_2,distribution,3048,100,reference_100,OpenDSS,100,0.1285221427679062
+n3_2,distribution,3048,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.05186604
+n3_2,distribution,3048,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.060202755000000004
+n3_2,distribution,3048,100,native_gpu,SAGEflex native Z GPU,100,0.4917735233902931
+n3_2,distribution,3048,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,2.051872331649065
+n3_2,distribution,3048,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,2.9215894639492035
+n5_5,distribution,3522,1,reference_1,OpenDSS,1,2.1641049534082413
+n5_5,distribution,3522,1,reference_100,OpenDSS,1,2.616584300994873
+n5_5,distribution,3522,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.9566484999999998
+n5_5,distribution,3522,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,2.483424
+n5_5,distribution,3522,1,native_gpu,SAGEflex native Z GPU,1,2.8203167021274567
+n5_5,distribution,3522,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,6.952239200472832
+n5_5,distribution,3522,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,14.109443873167038
+n5_5,distribution,3522,100,reference_1,OpenDSS,100,1.8036481738090515
+n5_5,distribution,3522,100,reference_100,OpenDSS,100,0.13520918786525726
+n5_5,distribution,3522,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.061754965
+n5_5,distribution,3522,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.07552019
+n5_5,distribution,3522,100,native_gpu,SAGEflex native Z GPU,100,0.7442304864525795
+n5_5,distribution,3522,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,2.6453139074146748
+n5_5,distribution,3522,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,4.485899806022644
+n1_4,distribution,3693,1,reference_1,OpenDSS,1,2.4054069072008133
+n1_4,distribution,3693,1,reference_100,OpenDSS,1,2.6542767882347107
+n1_4,distribution,3693,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.9574639999999999
+n1_4,distribution,3693,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,2.5095695
+n1_4,distribution,3693,1,native_gpu,SAGEflex native Z GPU,1,3.0300281941890717
+n1_4,distribution,3693,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,7.146202027797699
+n1_4,distribution,3693,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,13.58710415661335
+n1_4,distribution,3693,100,reference_1,OpenDSS,100,2.011274080723524
+n1_4,distribution,3693,100,reference_100,OpenDSS,100,0.13108400627970695
+n1_4,distribution,3693,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.065083315
+n1_4,distribution,3693,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.07780109
+n1_4,distribution,3693,100,native_gpu,SAGEflex native Z GPU,100,0.8131115324795246
+n1_4,distribution,3693,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,2.3360043577849865
+n1_4,distribution,3693,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,3.635345622897148
+n3_3,distribution,3771,1,reference_1,OpenDSS,1,2.7519650757312775
+n3_3,distribution,3771,1,reference_100,OpenDSS,1,3.6974549293518066
+n3_3,distribution,3771,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.6484925
+n3_3,distribution,3771,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,2.253124
+n3_3,distribution,3771,1,native_gpu,SAGEflex native Z GPU,1,2.8039030730724335
+n3_3,distribution,3771,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,7.504772394895554
+n3_3,distribution,3771,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,8.96567665040493
+n3_3,distribution,3771,100,reference_1,OpenDSS,100,2.2369050793349743
+n3_3,distribution,3771,100,reference_100,OpenDSS,100,0.1414659060537815
+n3_3,distribution,3771,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.06520231500000001
+n3_3,distribution,3771,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.07838024
+n3_3,distribution,3771,100,native_gpu,SAGEflex native Z GPU,100,0.8451877906918526
+n3_3,distribution,3771,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,2.3003197088837624
+n3_3,distribution,3771,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,4.2439670115709305
+n4_4,distribution,3873,1,reference_1,OpenDSS,1,2.1531954407691956
+n4_4,distribution,3873,1,reference_100,OpenDSS,1,3.268357366323471
+n4_4,distribution,3873,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.804643
+n4_4,distribution,3873,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,2.295199
+n4_4,distribution,3873,1,native_gpu,SAGEflex native Z GPU,1,2.9986463487148285
+n4_4,distribution,3873,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,7.010942324995995
+n4_4,distribution,3873,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,12.656241655349731
+n4_4,distribution,3873,100,reference_1,OpenDSS,100,1.835478339344263
+n4_4,distribution,3873,100,reference_100,OpenDSS,100,0.142938531935215
+n4_4,distribution,3873,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.059951155
+n4_4,distribution,3873,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.07180457
+n4_4,distribution,3873,100,native_gpu,SAGEflex native Z GPU,100,0.7821273617446423
+n4_4,distribution,3873,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,2.2829525358974934
+n4_4,distribution,3873,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,3.3777675591409206
+n3_1,distribution,3912,1,reference_1,OpenDSS,1,2.4527572095394135
+n3_1,distribution,3912,1,reference_100,OpenDSS,1,2.8283968567848206
+n3_1,distribution,3912,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,2.1380815
+n3_1,distribution,3912,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,2.600443
+n3_1,distribution,3912,1,native_gpu,SAGEflex native Z GPU,1,3.3508669584989548
+n3_1,distribution,3912,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,4.535937681794167
+n3_1,distribution,3912,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,16.28989912569523
+n3_1,distribution,3912,100,reference_1,OpenDSS,100,2.2019249945878983
+n3_1,distribution,3912,100,reference_100,OpenDSS,100,0.12131849303841591
+n3_1,distribution,3912,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.07084776
+n3_1,distribution,3912,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.08122704
+n3_1,distribution,3912,100,native_gpu,SAGEflex native Z GPU,100,0.907573327422142
+n3_1,distribution,3912,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,2.8971306793391705
+n3_1,distribution,3912,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,4.248245395720005
+n2_4,distribution,4815,1,reference_1,OpenDSS,1,4.015875980257988
+n2_4,distribution,4815,1,reference_100,OpenDSS,1,5.295109003782272
+n2_4,distribution,4815,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.9696755
+n2_4,distribution,4815,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,2.487527
+n2_4,distribution,4815,1,native_gpu,SAGEflex native Z GPU,1,6.204523146152496
+n2_4,distribution,4815,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,6.30011223256588
+n2_4,distribution,4815,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,20.91926895081997
+n2_4,distribution,4815,100,reference_1,OpenDSS,100,3.674924485385418
+n2_4,distribution,4815,100,reference_100,OpenDSS,100,0.172752495855093
+n2_4,distribution,4815,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.09942517499999999
+n2_4,distribution,4815,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.147091005
+n2_4,distribution,4815,100,native_gpu,SAGEflex native Z GPU,100,2.068851161748171
+n2_4,distribution,4815,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,3.913308158516884
+n2_4,distribution,4815,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,5.300242807716131
+n2_3,distribution,5043,1,reference_1,OpenDSS,1,3.259195014834404
+n2_3,distribution,5043,1,reference_100,OpenDSS,1,4.238218069076538
+n2_3,distribution,5043,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.177568
+n2_3,distribution,5043,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.798815
+n2_3,distribution,5043,1,native_gpu,SAGEflex native Z GPU,1,4.976183176040649
+n2_3,distribution,5043,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,8.12622345983982
+n2_3,distribution,5043,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,18.098602071404457
+n2_3,distribution,5043,100,reference_1,OpenDSS,100,2.8165521286427975
+n2_3,distribution,5043,100,reference_100,OpenDSS,100,0.1658373884856701
+n2_3,distribution,5043,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.07637764500000001
+n2_3,distribution,5043,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.10161556
+n2_3,distribution,5043,100,native_gpu,SAGEflex native Z GPU,100,1.5175285190343857
+n2_3,distribution,5043,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,3.0587845481932163
+n2_3,distribution,5043,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,4.466531816869974
+n2_2,distribution,6762,1,reference_1,OpenDSS,1,4.593079909682274
+n2_2,distribution,6762,1,reference_100,OpenDSS,1,6.519202142953873
+n2_2,distribution,6762,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.7336945
+n2_2,distribution,6762,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,2.1109455
+n2_2,distribution,6762,1,native_gpu,SAGEflex native Z GPU,1,9.697742760181427
+n2_2,distribution,6762,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,16.1123089492321
+n2_2,distribution,6762,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,32.27564878761768
+n2_2,distribution,6762,100,reference_1,OpenDSS,100,4.174798298627138
+n2_2,distribution,6762,100,reference_100,OpenDSS,100,0.24010932072997093
+n2_2,distribution,6762,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.11983192499999999
+n2_2,distribution,6762,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.14319344
+n2_2,distribution,6762,100,native_gpu,SAGEflex native Z GPU,100,3.0195449106395245
+n2_2,distribution,6762,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,4.780386611819267
+n2_2,distribution,6762,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,6.988593004643917
+n2_1,distribution,6861,1,reference_1,OpenDSS,1,3.8315262645483017
+n2_1,distribution,6861,1,reference_100,OpenDSS,1,5.192479118704796
+n2_1,distribution,6861,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.5368385
+n2_1,distribution,6861,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.9387995
+n2_1,distribution,6861,1,native_gpu,SAGEflex native Z GPU,1,8.874678984284401
+n2_1,distribution,6861,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,14.554165303707123
+n2_1,distribution,6861,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,17.451493069529533
+n2_1,distribution,6861,100,reference_1,OpenDSS,100,3.5822215862572193
+n2_1,distribution,6861,100,reference_100,OpenDSS,100,0.1958969607949257
+n2_1,distribution,6861,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.10121802
+n2_1,distribution,6861,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.13540844999999999
+n2_1,distribution,6861,100,native_gpu,SAGEflex native Z GPU,100,2.869692537933588
+n2_1,distribution,6861,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,4.535312429070473
+n2_1,distribution,6861,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,6.196371167898178
+ieee8500,distribution,8538,1,reference_1,OpenDSS,1,12.030772864818573
+ieee8500,distribution,8538,1,reference_100,OpenDSS,1,13.042056933045387
+ieee8500,distribution,8538,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.530613
+ieee8500,distribution,8538,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,1.6302435
+ieee8500,distribution,8538,1,native_gpu,SAGEflex native Z GPU,1,10.084092617034912
+ieee8500,distribution,8538,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,11.417131870985031
+ieee8500,distribution,8538,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,19.029155373573303
+ieee8500,distribution,8538,100,reference_1,OpenDSS,100,11.482771411538124
+ieee8500,distribution,8538,100,reference_100,OpenDSS,100,0.8205707930028439
+ieee8500,distribution,8538,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.10990817
+ieee8500,distribution,8538,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.137192025
+ieee8500,distribution,8538,100,native_gpu,SAGEflex native Z GPU,100,3.708339184522629
+ieee8500,distribution,8538,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,4.7392288595438
+ieee8500,distribution,8538,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,4.687174558639526
+n5_3,distribution,8709,1,reference_1,OpenDSS,1,6.6536422818899155
+n5_3,distribution,8709,1,reference_100,OpenDSS,1,8.195796981453896
+n5_3,distribution,8709,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,1.9809095
+n5_3,distribution,8709,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,2.493175
+n5_3,distribution,8709,1,native_gpu,SAGEflex native Z GPU,1,18.538298085331917
+n5_3,distribution,8709,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,27.200140058994293
+n5_3,distribution,8709,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,31.176060438156128
+n5_3,distribution,8709,100,reference_1,OpenDSS,100,6.276640594005585
+n5_3,distribution,8709,100,reference_100,OpenDSS,100,0.4167948104441166
+n5_3,distribution,8709,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.19117989000000002
+n5_3,distribution,8709,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,0.21508799
+n5_3,distribution,8709,100,native_gpu,SAGEflex native Z GPU,100,6.309328377246857
+n5_3,distribution,8709,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,7.608476467430592
+n5_3,distribution,8709,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,11.28497602418065
+ieee8500_multi_10,distribution,85353,1,reference_1,OpenDSS,1,168.05251874029636
+ieee8500_multi_10,distribution,85353,1,reference_100,OpenDSS,1,181.23519606888294
+ieee8500_multi_10,distribution,85353,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,4.006538
+ieee8500_multi_10,distribution,85353,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,3.573962
+ieee8500_multi_10,distribution,85353,1,native_gpu,SAGEflex native Z GPU,,
+ieee8500_multi_10,distribution,85353,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,145.1489757746458
+ieee8500_multi_10,distribution,85353,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,98.17609749734402
+ieee8500_multi_10,distribution,85353,100,reference_1,OpenDSS,100,164.00860683992505
+ieee8500_multi_10,distribution,85353,100,reference_100,OpenDSS,100,8.792618475854397
+ieee8500_multi_10,distribution,85353,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,0.9286454949999999
+ieee8500_multi_10,distribution,85353,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,1.275858195
+ieee8500_multi_10,distribution,85353,100,native_gpu,SAGEflex native Z GPU,,
+ieee8500_multi_10,distribution,85353,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,40.59581073001027
+ieee8500_multi_10,distribution,85353,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,55.671483632177114
+ieee8500_multi_100,distribution,853503,1,reference_1,OpenDSS,1,1623.3993452042341
+ieee8500_multi_100,distribution,853503,1,reference_100,OpenDSS,1,1765.040174126625
+ieee8500_multi_100,distribution,853503,1,native_direct_gpu,SAGEflex native direct GPU (impY),1,11.445188
+ieee8500_multi_100,distribution,853503,1,cudss_gpu,SAGEflex cuDSS GPU (impY),1,24.7326035
+ieee8500_multi_100,distribution,853503,1,native_gpu,SAGEflex native Z GPU,,
+ieee8500_multi_100,distribution,853503,1,cpu_direct,SAGEflex KLU direct CPU (impY),1,1116.125125437975
+ieee8500_multi_100,distribution,853503,1,native_direct_cpu,SAGEflex native direct CPU (impY),1,469.32135336101055
+ieee8500_multi_100,distribution,853503,100,reference_1,OpenDSS,100,1741.9288148544729
+ieee8500_multi_100,distribution,853503,100,reference_100,OpenDSS,100,95.99089400842786
+ieee8500_multi_100,distribution,853503,100,native_direct_gpu,SAGEflex native direct GPU (impY),100,9.838951215
+ieee8500_multi_100,distribution,853503,100,cudss_gpu,SAGEflex cuDSS GPU (impY),100,12.75002175
+ieee8500_multi_100,distribution,853503,100,native_gpu,SAGEflex native Z GPU,,
+ieee8500_multi_100,distribution,853503,100,cpu_direct,SAGEflex KLU direct CPU (impY),100,417.92165314778686
+ieee8500_multi_100,distribution,853503,100,native_direct_cpu,SAGEflex native direct CPU (impY),100,404.1375401057303
+case4gs,transmission,4,1,reference_1,pandapower,1,2.8136763721704483
+case4gs,transmission,4,1,reference_100,pandapower,1,3.1441282480955124
+case4gs,transmission,4,1,native_direct_gpu,SAGEflex native direct GPU,1,0.868856
+case4gs,transmission,4,1,cudss_gpu,SAGEflex cuDSS GPU,1,0.829742
+case4gs,transmission,4,1,sim-cudss,gpusim2grid cuDSS,1,0.7215715
+case4gs,transmission,4,1,sim-own_lu,gpusim2grid own\_lu,1,0.737851
+case4gs,transmission,4,1,native_gpu,SAGEflex native indirect GPU,1,2.2280849516391754
+case4gs,transmission,4,1,cpu_direct,SAGEflex KLU direct CPU,1,0.11813826858997345
+case4gs,transmission,4,1,native_direct_cpu,SAGEflex native direct CPU,1,0.14338083565235138
+case4gs,transmission,4,100,reference_1,pandapower,100,2.26464269682765
+case4gs,transmission,4,100,reference_100,pandapower,100,0.12366151437163353
+case4gs,transmission,4,100,native_direct_gpu,SAGEflex native direct GPU,100,0.00635771
+case4gs,transmission,4,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.008798515
+case4gs,transmission,4,100,sim-cudss,gpusim2grid cuDSS,100,0.007519059999999999
+case4gs,transmission,4,100,sim-own_lu,gpusim2grid own\_lu,100,0.007369365
+case4gs,transmission,4,100,native_gpu,SAGEflex native indirect GPU,100,0.0228179432451725
+case4gs,transmission,4,100,cpu_direct,SAGEflex KLU direct CPU,100,0.005334522575139999
+case4gs,transmission,4,100,native_direct_cpu,SAGEflex native direct CPU,100,0.005975309759378433
+case5,transmission,5,1,reference_1,pandapower,1,2.658778801560402
+case5,transmission,5,1,reference_100,pandapower,1,3.18816676735878
+case5,transmission,5,1,native_direct_gpu,SAGEflex native direct GPU,1,0.637336
+case5,transmission,5,1,cudss_gpu,SAGEflex cuDSS GPU,1,0.8433565
+case5,transmission,5,1,sim-cudss,gpusim2grid cuDSS,1,0.714386
+case5,transmission,5,1,sim-own_lu,gpusim2grid own\_lu,1,0.735492
+case5,transmission,5,1,native_gpu,SAGEflex native indirect GPU,1,2.064347267150879
+case5,transmission,5,1,cpu_direct,SAGEflex KLU direct CPU,1,0.06666034460067749
+case5,transmission,5,1,native_direct_cpu,SAGEflex native direct CPU,1,0.12745149433612823
+case5,transmission,5,100,reference_1,pandapower,100,2.2309336997568607
+case5,transmission,5,100,reference_100,pandapower,100,0.11580320075154305
+case5,transmission,5,100,native_direct_gpu,SAGEflex native direct GPU,100,0.00610671
+case5,transmission,5,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.008324465
+case5,transmission,5,100,sim-cudss,gpusim2grid cuDSS,100,0.00751896
+case5,transmission,5,100,sim-own_lu,gpusim2grid own\_lu,100,0.0075777150000000005
+case5,transmission,5,100,native_gpu,SAGEflex native indirect GPU,100,0.022380147129297256
+case5,transmission,5,100,cpu_direct,SAGEflex KLU direct CPU,100,0.0036307238042354584
+case5,transmission,5,100,native_direct_cpu,SAGEflex native direct CPU,100,0.003914013504981995
+case6ww,transmission,6,1,reference_1,pandapower,1,2.7932170778512955
+case6ww,transmission,6,1,reference_100,pandapower,1,3.780471161007881
+case6ww,transmission,6,1,native_direct_gpu,SAGEflex native direct GPU,1,0.648556
+case6ww,transmission,6,1,cudss_gpu,SAGEflex cuDSS GPU,1,0.7928215
+case6ww,transmission,6,1,sim-cudss,gpusim2grid cuDSS,1,0.7061615
+case6ww,transmission,6,1,sim-own_lu,gpusim2grid own\_lu,1,0.793986
+case6ww,transmission,6,1,native_gpu,SAGEflex native indirect GPU,1,2.8894171118736267
+case6ww,transmission,6,1,cpu_direct,SAGEflex KLU direct CPU,1,0.17944909632205963
+case6ww,transmission,6,1,native_direct_cpu,SAGEflex native direct CPU,1,0.1823902130126953
+case6ww,transmission,6,100,reference_1,pandapower,100,2.2613634169101715
+case6ww,transmission,6,100,reference_100,pandapower,100,0.11588327586650848
+case6ww,transmission,6,100,native_direct_gpu,SAGEflex native direct GPU,100,0.00614981
+case6ww,transmission,6,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.008335265
+case6ww,transmission,6,100,sim-cudss,gpusim2grid cuDSS,100,0.007446914999999999
+case6ww,transmission,6,100,sim-own_lu,gpusim2grid own\_lu,100,0.007986115
+case6ww,transmission,6,100,native_gpu,SAGEflex native indirect GPU,100,0.030768755823373795
+case6ww,transmission,6,100,cpu_direct,SAGEflex KLU direct CPU,100,0.009744130074977875
+case6ww,transmission,6,100,native_direct_cpu,SAGEflex native direct CPU,100,0.005231425166130066
+case9,transmission,9,1,reference_1,pandapower,1,3.147987648844719
+case9,transmission,9,1,reference_100,pandapower,1,3.635229542851448
+case9,transmission,9,1,native_direct_gpu,SAGEflex native direct GPU,1,0.989212
+case9,transmission,9,1,cudss_gpu,SAGEflex cuDSS GPU,1,0.998559
+case9,transmission,9,1,sim-cudss,gpusim2grid cuDSS,1,0.881167
+case9,transmission,9,1,sim-own_lu,gpusim2grid own\_lu,1,1.091767
+case9,transmission,9,1,native_gpu,SAGEflex native indirect GPU,1,5.8574918657541275
+case9,transmission,9,1,cpu_direct,SAGEflex KLU direct CPU,1,0.1453924924135208
+case9,transmission,9,1,native_direct_cpu,SAGEflex native direct CPU,1,0.10960176587104797
+case9,transmission,9,100,reference_1,pandapower,100,2.5921689346432686
+case9,transmission,9,100,reference_100,pandapower,100,0.12091828510165215
+case9,transmission,9,100,native_direct_gpu,SAGEflex native direct GPU,100,0.007624865
+case9,transmission,9,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.01165092
+case9,transmission,9,100,sim-cudss,gpusim2grid cuDSS,100,0.00952177
+case9,transmission,9,100,sim-own_lu,gpusim2grid own\_lu,100,0.01132382
+case9,transmission,9,100,native_gpu,SAGEflex native indirect GPU,100,0.06453962996602058
+case9,transmission,9,100,cpu_direct,SAGEflex KLU direct CPU,100,0.02368789166212082
+case9,transmission,9,100,native_direct_cpu,SAGEflex native direct CPU,100,0.018278751522302628
+create_cigre_network_hv,transmission,13,1,reference_1,pandapower,1,3.6589596420526505
+create_cigre_network_hv,transmission,13,1,reference_100,pandapower,1,4.353521391749382
+create_cigre_network_hv,transmission,13,1,native_direct_gpu,SAGEflex native direct GPU,1,1.1307525
+create_cigre_network_hv,transmission,13,1,cudss_gpu,SAGEflex cuDSS GPU,1,1.373068
+create_cigre_network_hv,transmission,13,1,sim-cudss,gpusim2grid cuDSS,1,1.1317325
+create_cigre_network_hv,transmission,13,1,sim-own_lu,gpusim2grid own\_lu,1,1.3662875
+create_cigre_network_hv,transmission,13,1,native_gpu,SAGEflex native indirect GPU,0,8.558446541428566
+create_cigre_network_hv,transmission,13,1,cpu_direct,SAGEflex KLU direct CPU,1,0.19249320030212402
+create_cigre_network_hv,transmission,13,1,native_direct_cpu,SAGEflex native direct CPU,1,0.19100867211818695
+create_cigre_network_hv,transmission,13,100,reference_1,pandapower,100,3.4021340496838093
+create_cigre_network_hv,transmission,13,100,reference_100,pandapower,100,0.14389364048838615
+create_cigre_network_hv,transmission,13,100,native_direct_gpu,SAGEflex native direct GPU,100,0.013671919999999999
+create_cigre_network_hv,transmission,13,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.019536085
+create_cigre_network_hv,transmission,13,100,sim-cudss,gpusim2grid cuDSS,100,0.01410903
+create_cigre_network_hv,transmission,13,100,sim-own_lu,gpusim2grid own\_lu,100,0.015519624999999999
+create_cigre_network_hv,transmission,13,100,native_gpu,SAGEflex native indirect GPU,0,0.09917860850691795
+create_cigre_network_hv,transmission,13,100,cpu_direct,SAGEflex KLU direct CPU,100,0.058409012854099274
+create_cigre_network_hv,transmission,13,100,native_direct_cpu,SAGEflex native direct CPU,100,0.07826095446944237
+case14,transmission,14,1,reference_1,pandapower,1,3.241628408432007
+case14,transmission,14,1,reference_100,pandapower,1,3.809727728366852
+case14,transmission,14,1,native_direct_gpu,SAGEflex native direct GPU,1,0.8356965
+case14,transmission,14,1,cudss_gpu,SAGEflex cuDSS GPU,1,1.002081
+case14,transmission,14,1,sim-cudss,gpusim2grid cuDSS,1,0.890277
+case14,transmission,14,1,sim-own_lu,gpusim2grid own\_lu,1,1.045837
+case14,transmission,14,1,native_gpu,SAGEflex native indirect GPU,1,8.142316713929176
+case14,transmission,14,1,cpu_direct,SAGEflex KLU direct CPU,1,0.15367195010185242
+case14,transmission,14,1,native_direct_cpu,SAGEflex native direct CPU,1,0.15241093933582306
+case14,transmission,14,100,reference_1,pandapower,100,2.7228177152574062
+case14,transmission,14,100,reference_100,pandapower,100,0.127742700278759
+case14,transmission,14,100,native_direct_gpu,SAGEflex native direct GPU,100,0.009330715
+case14,transmission,14,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.012733325
+case14,transmission,14,100,sim-cudss,gpusim2grid cuDSS,100,0.010413515
+case14,transmission,14,100,sim-own_lu,gpusim2grid own\_lu,100,0.011731275000000001
+case14,transmission,14,100,native_gpu,SAGEflex native indirect GPU,100,0.09058129042387009
+case14,transmission,14,100,cpu_direct,SAGEflex KLU direct CPU,100,0.028074979782104492
+case14,transmission,14,100,native_direct_cpu,SAGEflex native direct CPU,100,0.04554646089673042
+case24_ieee_rts,transmission,24,1,reference_1,pandapower,1,3.182467073202133
+case24_ieee_rts,transmission,24,1,reference_100,pandapower,1,4.7431327402591705
+case24_ieee_rts,transmission,24,1,native_direct_gpu,SAGEflex native direct GPU,1,0.917681
+case24_ieee_rts,transmission,24,1,cudss_gpu,SAGEflex cuDSS GPU,1,1.095128
+case24_ieee_rts,transmission,24,1,sim-cudss,gpusim2grid cuDSS,1,0.965246
+case24_ieee_rts,transmission,24,1,sim-own_lu,gpusim2grid own\_lu,1,1.369232
+case24_ieee_rts,transmission,24,1,native_gpu,SAGEflex native indirect GPU,1,10.987121611833572
+case24_ieee_rts,transmission,24,1,cpu_direct,SAGEflex KLU direct CPU,1,0.18144026398658752
+case24_ieee_rts,transmission,24,1,native_direct_cpu,SAGEflex native direct CPU,1,0.15624985098838806
+case24_ieee_rts,transmission,24,100,reference_1,pandapower,100,2.738766837865114
+case24_ieee_rts,transmission,24,100,reference_100,pandapower,100,0.11849500238895416
+case24_ieee_rts,transmission,24,100,native_direct_gpu,SAGEflex native direct GPU,100,0.01170297
+case24_ieee_rts,transmission,24,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.014706200000000001
+case24_ieee_rts,transmission,24,100,sim-cudss,gpusim2grid cuDSS,100,0.01150007
+case24_ieee_rts,transmission,24,100,sim-own_lu,gpusim2grid own\_lu,100,0.014029525000000001
+case24_ieee_rts,transmission,24,100,native_gpu,SAGEflex native indirect GPU,100,0.14249389991164207
+case24_ieee_rts,transmission,24,100,cpu_direct,SAGEflex KLU direct CPU,100,0.04266232252120972
+case24_ieee_rts,transmission,24,100,native_direct_cpu,SAGEflex native direct CPU,100,0.05095155909657478
+GBreducednetwork,transmission,29,1,reference_1,pandapower,1,3.2551679760217667
+GBreducednetwork,transmission,29,1,reference_100,pandapower,1,3.5221874713897705
+GBreducednetwork,transmission,29,1,native_direct_gpu,SAGEflex native direct GPU,1,0.886556
+GBreducednetwork,transmission,29,1,cudss_gpu,SAGEflex cuDSS GPU,1,1.099997
+GBreducednetwork,transmission,29,1,sim-cudss,gpusim2grid cuDSS,1,0.9723265
+GBreducednetwork,transmission,29,1,sim-own_lu,gpusim2grid own\_lu,1,1.304032
+GBreducednetwork,transmission,29,1,native_gpu,SAGEflex native indirect GPU,0,15.522792935371399
+GBreducednetwork,transmission,29,1,cpu_direct,SAGEflex KLU direct CPU,1,0.16955099999904633
+GBreducednetwork,transmission,29,1,native_direct_cpu,SAGEflex native direct CPU,1,0.2873223274946213
+GBreducednetwork,transmission,29,100,reference_1,pandapower,100,2.7499759383499622
+GBreducednetwork,transmission,29,100,reference_100,pandapower,100,0.1578955538570881
+GBreducednetwork,transmission,29,100,native_direct_gpu,SAGEflex native direct GPU,100,0.01190437
+GBreducednetwork,transmission,29,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.013889825
+GBreducednetwork,transmission,29,100,sim-cudss,gpusim2grid cuDSS,100,0.011457875
+GBreducednetwork,transmission,29,100,sim-own_lu,gpusim2grid own\_lu,100,0.012228270000000001
+GBreducednetwork,transmission,29,100,native_gpu,SAGEflex native indirect GPU,2,3.339695483446121
+GBreducednetwork,transmission,29,100,cpu_direct,SAGEflex KLU direct CPU,100,0.037619732320308685
+GBreducednetwork,transmission,29,100,native_direct_cpu,SAGEflex native direct CPU,100,0.05963530391454697
+case30,transmission,30,1,reference_1,pandapower,1,2.9620882123708725
+case30,transmission,30,1,reference_100,pandapower,1,3.372346982359886
+case30,transmission,30,1,native_direct_gpu,SAGEflex native direct GPU,1,0.9097165
+case30,transmission,30,1,cudss_gpu,SAGEflex cuDSS GPU,1,1.031447
+case30,transmission,30,1,sim-cudss,gpusim2grid cuDSS,1,0.844832
+case30,transmission,30,1,sim-own_lu,gpusim2grid own\_lu,1,1.063877
+case30,transmission,30,1,native_gpu,SAGEflex native indirect GPU,1,8.211946114897728
+case30,transmission,30,1,cpu_direct,SAGEflex KLU direct CPU,1,0.143321231007576
+case30,transmission,30,1,native_direct_cpu,SAGEflex native direct CPU,1,0.28099119663238525
+case30,transmission,30,100,reference_1,pandapower,100,2.4361424893140793
+case30,transmission,30,100,reference_100,pandapower,100,0.11728407815098763
+case30,transmission,30,100,native_direct_gpu,SAGEflex native direct GPU,100,0.010330824999999998
+case30,transmission,30,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.01171028
+case30,transmission,30,100,sim-cudss,gpusim2grid cuDSS,100,0.010243675
+case30,transmission,30,100,sim-own_lu,gpusim2grid own\_lu,100,0.010682425
+case30,transmission,30,100,native_gpu,SAGEflex native indirect GPU,100,0.10433761402964592
+case30,transmission,30,100,cpu_direct,SAGEflex KLU direct CPU,100,0.052047837525606155
+case30,transmission,30,100,native_direct_cpu,SAGEflex native direct CPU,100,0.07444433867931366
+case_ieee30,transmission,30,1,reference_1,pandapower,1,3.3718477934598923
+case_ieee30,transmission,30,1,reference_100,pandapower,1,3.8920603692531586
+case_ieee30,transmission,30,1,native_direct_gpu,SAGEflex native direct GPU,1,0.963027
+case_ieee30,transmission,30,1,cudss_gpu,SAGEflex cuDSS GPU,1,1.2015575
+case_ieee30,transmission,30,1,sim-cudss,gpusim2grid cuDSS,1,1.021792
+case_ieee30,transmission,30,1,sim-own_lu,gpusim2grid own\_lu,1,1.267917
+case_ieee30,transmission,30,1,native_gpu,SAGEflex native indirect GPU,1,10.791964828968048
+case_ieee30,transmission,30,1,cpu_direct,SAGEflex KLU direct CPU,1,0.19891001284122467
+case_ieee30,transmission,30,1,native_direct_cpu,SAGEflex native direct CPU,1,0.20141899585723877
+case_ieee30,transmission,30,100,reference_1,pandapower,100,2.8664742410182953
+case_ieee30,transmission,30,100,reference_100,pandapower,100,0.12470869347453117
+case_ieee30,transmission,30,100,native_direct_gpu,SAGEflex native direct GPU,100,0.01158768
+case_ieee30,transmission,30,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.01475719
+case_ieee30,transmission,30,100,sim-cudss,gpusim2grid cuDSS,100,0.01241298
+case_ieee30,transmission,30,100,sim-own_lu,gpusim2grid own\_lu,100,0.012518035
+case_ieee30,transmission,30,100,native_gpu,SAGEflex native indirect GPU,100,0.13616329059004784
+case_ieee30,transmission,30,100,cpu_direct,SAGEflex KLU direct CPU,100,0.051520150154829025
+case_ieee30,transmission,30,100,native_direct_cpu,SAGEflex native direct CPU,100,0.07194509729743004
+case33bw,transmission,33,1,reference_1,pandapower,1,3.361087292432785
+case33bw,transmission,33,1,reference_100,pandapower,1,4.679391160607338
+case33bw,transmission,33,1,native_direct_gpu,SAGEflex native direct GPU,1,1.094092
+case33bw,transmission,33,1,cudss_gpu,SAGEflex cuDSS GPU,1,1.1571085
+case33bw,transmission,33,1,sim-cudss,gpusim2grid cuDSS,1,0.978877
+case33bw,transmission,33,1,sim-own_lu,gpusim2grid own\_lu,1,1.9752335
+case33bw,transmission,33,1,native_gpu,SAGEflex native indirect GPU,1,10.853532701730728
+case33bw,transmission,33,1,cpu_direct,SAGEflex KLU direct CPU,1,0.25993213057518005
+case33bw,transmission,33,1,native_direct_cpu,SAGEflex native direct CPU,1,0.25582127273082733
+case33bw,transmission,33,100,reference_1,pandapower,100,2.5938794016838074
+case33bw,transmission,33,100,reference_100,pandapower,100,0.12327359989285469
+case33bw,transmission,33,100,native_direct_gpu,SAGEflex native direct GPU,100,0.00972211
+case33bw,transmission,33,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.014504195
+case33bw,transmission,33,100,sim-cudss,gpusim2grid cuDSS,100,0.01278182
+case33bw,transmission,33,100,sim-own_lu,gpusim2grid own\_lu,100,0.020066285000000003
+case33bw,transmission,33,100,native_gpu,SAGEflex native indirect GPU,100,0.1360343024134636
+case33bw,transmission,33,100,cpu_direct,SAGEflex KLU direct CPU,100,0.05203386768698692
+case33bw,transmission,33,100,native_direct_cpu,SAGEflex native direct CPU,100,0.11374594643712044
+case39,transmission,39,1,reference_1,pandapower,1,3.956718370318413
+case39,transmission,39,1,reference_100,pandapower,1,4.207998514175415
+case39,transmission,39,1,native_direct_gpu,SAGEflex native direct GPU,1,0.983776
+case39,transmission,39,1,cudss_gpu,SAGEflex cuDSS GPU,1,1.215912
+case39,transmission,39,1,sim-cudss,gpusim2grid cuDSS,1,1.0242215
+case39,transmission,39,1,sim-own_lu,gpusim2grid own\_lu,1,1.487993
+case39,transmission,39,1,native_gpu,SAGEflex native indirect GPU,1,11.58018410205841
+case39,transmission,39,1,cpu_direct,SAGEflex KLU direct CPU,1,0.20875968039035797
+case39,transmission,39,1,native_direct_cpu,SAGEflex native direct CPU,1,0.24464912712574005
+case39,transmission,39,100,reference_1,pandapower,100,2.879633717238903
+case39,transmission,39,100,reference_100,pandapower,100,0.13173211365938187
+case39,transmission,39,100,native_direct_gpu,SAGEflex native direct GPU,100,0.014044185
+case39,transmission,39,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.01478369
+case39,transmission,39,100,sim-cudss,gpusim2grid cuDSS,100,0.01364328
+case39,transmission,39,100,sim-own_lu,gpusim2grid own\_lu,100,0.014622835
+case39,transmission,39,100,native_gpu,SAGEflex native indirect GPU,100,0.1512943021953106
+case39,transmission,39,100,cpu_direct,SAGEflex KLU direct CPU,100,0.05897657945752144
+case39,transmission,39,100,native_direct_cpu,SAGEflex native direct CPU,100,0.13593390583992004
+case57,transmission,57,1,reference_1,pandapower,1,3.9893705397844315
+case57,transmission,57,1,reference_100,pandapower,1,4.8029497265815735
+case57,transmission,57,1,native_direct_gpu,SAGEflex native direct GPU,1,1.3638135
+case57,transmission,57,1,cudss_gpu,SAGEflex cuDSS GPU,1,1.461569
+case57,transmission,57,1,sim-cudss,gpusim2grid cuDSS,1,1.284589
+case57,transmission,57,1,sim-own_lu,gpusim2grid own\_lu,1,2.108766
+case57,transmission,57,1,native_gpu,SAGEflex native indirect GPU,1,14.281220734119415
+case57,transmission,57,1,cpu_direct,SAGEflex KLU direct CPU,1,0.1543629914522171
+case57,transmission,57,1,native_direct_cpu,SAGEflex native direct CPU,1,0.41875243186950684
+case57,transmission,57,100,reference_1,pandapower,100,3.502810522913933
+case57,transmission,57,100,reference_100,pandapower,100,0.14351991936564445
+case57,transmission,57,100,native_direct_gpu,SAGEflex native direct GPU,100,0.014913945
+case57,transmission,57,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.019347945
+case57,transmission,57,100,sim-cudss,gpusim2grid cuDSS,100,0.023952420000000002
+case57,transmission,57,100,sim-own_lu,gpusim2grid own\_lu,100,0.02147586
+case57,transmission,57,100,native_gpu,SAGEflex native indirect GPU,100,0.20683184266090393
+case57,transmission,57,100,cpu_direct,SAGEflex KLU direct CPU,100,0.10921062901616096
+case57,transmission,57,100,native_direct_cpu,SAGEflex native direct CPU,100,0.23357609286904335
+case89pegase,transmission,89,1,reference_1,pandapower,1,4.398118704557419
+case89pegase,transmission,89,1,reference_100,pandapower,1,5.078919231891632
+case89pegase,transmission,89,1,native_direct_gpu,SAGEflex native direct GPU,1,1.281197
+case89pegase,transmission,89,1,cudss_gpu,SAGEflex cuDSS GPU,1,1.6725085
+case89pegase,transmission,89,1,sim-cudss,gpusim2grid cuDSS,1,1.344908
+case89pegase,transmission,89,1,sim-own_lu,gpusim2grid own\_lu,1,2.493944
+case89pegase,transmission,89,1,native_gpu,SAGEflex native indirect GPU,0,8.84912721812725
+case89pegase,transmission,89,1,cpu_direct,SAGEflex KLU direct CPU,1,0.3621205687522888
+case89pegase,transmission,89,1,native_direct_cpu,SAGEflex native direct CPU,1,0.5675517022609711
+case89pegase,transmission,89,100,reference_1,pandapower,100,3.9150837250053883
+case89pegase,transmission,89,100,reference_100,pandapower,100,0.1882862113416195
+case89pegase,transmission,89,100,native_direct_gpu,SAGEflex native direct GPU,100,0.0196698
+case89pegase,transmission,89,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.023394110000000003
+case89pegase,transmission,89,100,sim-cudss,gpusim2grid cuDSS,100,0.02545546
+case89pegase,transmission,89,100,sim-own_lu,gpusim2grid own\_lu,100,0.026191719999999998
+case89pegase,transmission,89,100,native_gpu,SAGEflex native indirect GPU,0,0.12347036972641945
+case89pegase,transmission,89,100,cpu_direct,SAGEflex KLU direct CPU,100,0.1618862897157669
+case89pegase,transmission,89,100,native_direct_cpu,SAGEflex native direct CPU,100,0.4751742444932461
+case118,transmission,118,1,reference_1,pandapower,1,3.964219242334366
+case118,transmission,118,1,reference_100,pandapower,1,4.58415225148201
+case118,transmission,118,1,native_direct_gpu,SAGEflex native direct GPU,1,1.192348
+case118,transmission,118,1,cudss_gpu,SAGEflex cuDSS GPU,1,1.200093
+case118,transmission,118,1,sim-cudss,gpusim2grid cuDSS,1,1.092303
+case118,transmission,118,1,sim-own_lu,gpusim2grid own\_lu,1,1.75124
+case118,transmission,118,1,native_gpu,SAGEflex native indirect GPU,1,12.682456523180008
+case118,transmission,118,1,cpu_direct,SAGEflex KLU direct CPU,1,0.21652691066265106
+case118,transmission,118,1,native_direct_cpu,SAGEflex native direct CPU,1,0.41684508323669434
+case118,transmission,118,100,reference_1,pandapower,100,3.601271528750658
+case118,transmission,118,100,reference_100,pandapower,100,0.18042698502540588
+case118,transmission,118,100,native_direct_gpu,SAGEflex native direct GPU,100,0.014102085
+case118,transmission,118,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.01767554
+case118,transmission,118,100,sim-cudss,gpusim2grid cuDSS,100,0.026274964999999997
+case118,transmission,118,100,sim-own_lu,gpusim2grid own\_lu,100,0.0173731
+case118,transmission,118,100,native_gpu,SAGEflex native indirect GPU,100,0.1954939030110836
+case118,transmission,118,100,cpu_direct,SAGEflex KLU direct CPU,100,0.13011975213885307
+case118,transmission,118,100,native_direct_cpu,SAGEflex native direct CPU,100,0.2777318097651005
+case145,transmission,145,1,reference_1,pandapower,0,74.69543069601059
+case145,transmission,145,1,reference_100,pandapower,0,79.06154915690422
+case145,transmission,145,1,native_direct_gpu,SAGEflex native direct GPU,0,25.812651
+case145,transmission,145,1,cudss_gpu,SAGEflex cuDSS GPU,0,24.706393
+case145,transmission,145,1,sim-cudss,gpusim2grid cuDSS,0,21.572505
+case145,transmission,145,1,sim-own_lu,gpusim2grid own\_lu,0,50.585303
+case145,transmission,145,1,native_gpu,SAGEflex native indirect GPU,0,340.0537967681885
+case145,transmission,145,1,cpu_direct,SAGEflex KLU direct CPU,0,7.566880434751511
+case145,transmission,145,1,native_direct_cpu,SAGEflex native direct CPU,0,10.11727750301361
+case145,transmission,145,100,reference_1,pandapower,44,45.159233286976814
+case145,transmission,145,100,reference_100,pandapower,44,1.4615521766245365
+case145,transmission,145,100,native_direct_gpu,SAGEflex native direct GPU,44,0.3956055900000001
+case145,transmission,145,100,cudss_gpu,SAGEflex cuDSS GPU,44,0.46399936
+case145,transmission,145,100,sim-cudss,gpusim2grid cuDSS,44,0.6278885249999999
+case145,transmission,145,100,sim-own_lu,gpusim2grid own\_lu,44,0.5387470950000001
+case145,transmission,145,100,native_gpu,SAGEflex native indirect GPU,44,283.10170294716954
+case145,transmission,145,100,cpu_direct,SAGEflex KLU direct CPU,,
+case145,transmission,145,100,native_direct_cpu,SAGEflex native direct CPU,44,14.318489599972963
+iceland,transmission,189,1,reference_1,pandapower,1,4.704291000962257
+iceland,transmission,189,1,reference_100,pandapower,1,5.115192383527756
+iceland,transmission,189,1,native_direct_gpu,SAGEflex native direct GPU,1,1.3410585
+iceland,transmission,189,1,cudss_gpu,SAGEflex cuDSS GPU,1,1.3018785
+iceland,transmission,189,1,sim-cudss,gpusim2grid cuDSS,1,1.2360785
+iceland,transmission,189,1,sim-own_lu,gpusim2grid own\_lu,1,1.9675395
+iceland,transmission,189,1,native_gpu,SAGEflex native indirect GPU,1,14.248896390199661
+iceland,transmission,189,1,cpu_direct,SAGEflex KLU direct CPU,1,0.3628097474575043
+iceland,transmission,189,1,native_direct_cpu,SAGEflex native direct CPU,1,0.5743913352489471
+iceland,transmission,189,100,reference_1,pandapower,100,4.7399273701012135
+iceland,transmission,189,100,reference_100,pandapower,100,0.2511875331401825
+iceland,transmission,189,100,native_direct_gpu,SAGEflex native direct GPU,100,0.01917594
+iceland,transmission,189,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.02509121
+iceland,transmission,189,100,sim-cudss,gpusim2grid cuDSS,100,0.042115805
+iceland,transmission,189,100,sim-own_lu,gpusim2grid own\_lu,100,0.023343159999999998
+iceland,transmission,189,100,native_gpu,SAGEflex native indirect GPU,100,0.3031974472105503
+iceland,transmission,189,100,cpu_direct,SAGEflex KLU direct CPU,100,0.23281114175915718
+iceland,transmission,189,100,native_direct_cpu,SAGEflex native direct CPU,100,0.6885960325598717
+case_illinois200,transmission,200,1,reference_1,pandapower,1,5.89948333799839
+case_illinois200,transmission,200,1,reference_100,pandapower,1,6.466273218393326
+case_illinois200,transmission,200,1,native_direct_gpu,SAGEflex native direct GPU,1,1.4726375
+case_illinois200,transmission,200,1,cudss_gpu,SAGEflex cuDSS GPU,1,1.831625
+case_illinois200,transmission,200,1,sim-cudss,gpusim2grid cuDSS,1,1.552178
+case_illinois200,transmission,200,1,sim-own_lu,gpusim2grid own\_lu,1,2.9236405
+case_illinois200,transmission,200,1,native_gpu,SAGEflex native indirect GPU,1,17.924925312399864
+case_illinois200,transmission,200,1,cpu_direct,SAGEflex KLU direct CPU,1,0.5329027771949768
+case_illinois200,transmission,200,1,native_direct_cpu,SAGEflex native direct CPU,1,0.7430426776409149
+case_illinois200,transmission,200,100,reference_1,pandapower,100,5.465362146496773
+case_illinois200,transmission,200,100,reference_100,pandapower,100,0.2237517572939396
+case_illinois200,transmission,200,100,native_direct_gpu,SAGEflex native direct GPU,100,0.021472185
+case_illinois200,transmission,200,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.033201459999999995
+case_illinois200,transmission,200,100,sim-cudss,gpusim2grid cuDSS,100,0.048896484999999996
+case_illinois200,transmission,200,100,sim-own_lu,gpusim2grid own\_lu,100,0.0306664
+case_illinois200,transmission,200,100,native_gpu,SAGEflex native indirect GPU,100,0.31874174252152443
+case_illinois200,transmission,200,100,cpu_direct,SAGEflex KLU direct CPU,100,0.5128210596740246
+case_illinois200,transmission,200,100,native_direct_cpu,SAGEflex native direct CPU,100,0.7215375266969204
+case300,transmission,300,1,reference_1,pandapower,1,7.16201588511467
+case300,transmission,300,1,reference_100,pandapower,1,8.141687139868736
+case300,transmission,300,1,native_direct_gpu,SAGEflex native direct GPU,1,1.933384
+case300,transmission,300,1,cudss_gpu,SAGEflex cuDSS GPU,1,1.824844
+case300,transmission,300,1,sim-cudss,gpusim2grid cuDSS,1,1.594464
+case300,transmission,300,1,sim-own_lu,gpusim2grid own\_lu,1,3.714574
+case300,transmission,300,1,native_gpu,SAGEflex native indirect GPU,1,17.745496705174446
+case300,transmission,300,1,cpu_direct,SAGEflex KLU direct CPU,1,0.422939658164978
+case300,transmission,300,1,native_direct_cpu,SAGEflex native direct CPU,1,1.0770931839942932
+case300,transmission,300,100,reference_1,pandapower,99,7.803891841322184
+case300,transmission,300,100,reference_100,pandapower,99,1.404637172818184
+case300,transmission,300,100,native_direct_gpu,SAGEflex native direct GPU,99,0.42431086500000004
+case300,transmission,300,100,cudss_gpu,SAGEflex cuDSS GPU,99,0.693154265
+case300,transmission,300,100,sim-cudss,gpusim2grid cuDSS,99,1.313347545
+case300,transmission,300,100,sim-own_lu,gpusim2grid own\_lu,99,0.6949451200000002
+case300,transmission,300,100,native_gpu,SAGEflex native indirect GPU,99,82.54038559272885
+case300,transmission,300,100,cpu_direct,SAGEflex KLU direct CPU,99,11.807741206139326
+case300,transmission,300,100,native_direct_cpu,SAGEflex native direct CPU,99,21.237726472318172
+case1354pegase,transmission,1354,1,reference_1,pandapower,1,24.39979277551174
+case1354pegase,transmission,1354,1,reference_100,pandapower,1,23.25510047376156
+case1354pegase,transmission,1354,1,native_direct_gpu,SAGEflex native direct GPU,1,2.362499
+case1354pegase,transmission,1354,1,cudss_gpu,SAGEflex cuDSS GPU,1,2.557536
+case1354pegase,transmission,1354,1,sim-cudss,gpusim2grid cuDSS,1,2.0587435
+case1354pegase,transmission,1354,1,sim-own_lu,gpusim2grid own\_lu,1,5.8794905
+case1354pegase,transmission,1354,1,native_gpu,SAGEflex native indirect GPU,1,25.853224098682404
+case1354pegase,transmission,1354,1,cpu_direct,SAGEflex KLU direct CPU,1,1.420244574546814
+case1354pegase,transmission,1354,1,native_direct_cpu,SAGEflex native direct CPU,1,4.780532792210579
+case1354pegase,transmission,1354,100,reference_1,pandapower,100,21.831080242991447
+case1354pegase,transmission,1354,100,reference_100,pandapower,100,0.6383572705090046
+case1354pegase,transmission,1354,100,native_direct_gpu,SAGEflex native direct GPU,100,0.048818615
+case1354pegase,transmission,1354,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.10408735
+case1354pegase,transmission,1354,100,sim-cudss,gpusim2grid cuDSS,100,0.20740374
+case1354pegase,transmission,1354,100,sim-own_lu,gpusim2grid own\_lu,100,0.065971305
+case1354pegase,transmission,1354,100,native_gpu,SAGEflex native indirect GPU,100,2.12326068431139
+case1354pegase,transmission,1354,100,cpu_direct,SAGEflex KLU direct CPU,100,0.6830702349543571
+case1354pegase,transmission,1354,100,native_direct_cpu,SAGEflex native direct CPU,100,4.709338750690222
+GBnetwork,transmission,2224,1,reference_1,pandapower,1,32.85766951739788
+GBnetwork,transmission,2224,1,reference_100,pandapower,1,33.240340650081635
+GBnetwork,transmission,2224,1,native_direct_gpu,SAGEflex native direct GPU,1,2.3342935
+GBnetwork,transmission,2224,1,cudss_gpu,SAGEflex cuDSS GPU,1,2.588059
+GBnetwork,transmission,2224,1,sim-cudss,gpusim2grid cuDSS,1,2.129403
+GBnetwork,transmission,2224,1,sim-own_lu,gpusim2grid own\_lu,1,6.626467
+GBnetwork,transmission,2224,1,native_gpu,SAGEflex native indirect GPU,1,35.896627232432365
+GBnetwork,transmission,2224,1,cpu_direct,SAGEflex KLU direct CPU,1,2.4939831346273422
+GBnetwork,transmission,2224,1,native_direct_cpu,SAGEflex native direct CPU,1,11.839566752314568
+GBnetwork,transmission,2224,100,reference_1,pandapower,100,32.2440143302083
+GBnetwork,transmission,2224,100,reference_100,pandapower,100,0.9384856000542641
+GBnetwork,transmission,2224,100,native_direct_gpu,SAGEflex native direct GPU,100,0.062176144999999995
+GBnetwork,transmission,2224,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.15876696999999998
+GBnetwork,transmission,2224,100,sim-cudss,gpusim2grid cuDSS,100,0.24911107999999998
+GBnetwork,transmission,2224,100,sim-own_lu,gpusim2grid own\_lu,100,0.075369375
+GBnetwork,transmission,2224,100,native_gpu,SAGEflex native indirect GPU,100,4.971745312213898
+GBnetwork,transmission,2224,100,cpu_direct,SAGEflex KLU direct CPU,100,1.156887598335743
+GBnetwork,transmission,2224,100,native_direct_cpu,SAGEflex native direct CPU,100,7.635202333331108
+case2848rte,transmission,2848,1,reference_1,pandapower,1,88.15710432827473
+case2848rte,transmission,2848,1,reference_100,pandapower,1,88.73598277568817
+case2848rte,transmission,2848,1,native_direct_gpu,SAGEflex native direct GPU,1,5.128092
+case2848rte,transmission,2848,1,cudss_gpu,SAGEflex cuDSS GPU,1,5.8332435
+case2848rte,transmission,2848,1,sim-cudss,gpusim2grid cuDSS,1,4.7011385
+case2848rte,transmission,2848,1,sim-own_lu,gpusim2grid own\_lu,1,15.987218
+case2848rte,transmission,2848,1,native_gpu,SAGEflex native indirect GPU,0,26.847265660762787
+case2848rte,transmission,2848,1,cpu_direct,SAGEflex KLU direct CPU,1,8.277500048279762
+case2848rte,transmission,2848,1,native_direct_cpu,SAGEflex native direct CPU,1,35.07821634411812
+case2848rte,transmission,2848,100,reference_1,pandapower,75,281.69985676184297
+case2848rte,transmission,2848,100,reference_100,pandapower,75,12.383230868726969
+case2848rte,transmission,2848,100,native_direct_gpu,SAGEflex native direct GPU,75,26.921572005
+case2848rte,transmission,2848,100,cudss_gpu,SAGEflex cuDSS GPU,75,4.073753545000001
+case2848rte,transmission,2848,100,sim-cudss,gpusim2grid cuDSS,75,6.00750335
+case2848rte,transmission,2848,100,sim-own_lu,gpusim2grid own\_lu,75,2.0586285450000004
+case2848rte,transmission,2848,100,native_gpu,SAGEflex native indirect GPU,0,4.741191752254963
+case2848rte,transmission,2848,100,cpu_direct,SAGEflex KLU direct CPU,75,22.60874005034566
+case2848rte,transmission,2848,100,native_direct_cpu,SAGEflex native direct CPU,75,174.38548495993018
+case2869pegase,transmission,2869,1,reference_1,pandapower,1,47.19148948788643
+case2869pegase,transmission,2869,1,reference_100,pandapower,1,48.72501455247402
+case2869pegase,transmission,2869,1,native_direct_gpu,SAGEflex native direct GPU,1,2.998281
+case2869pegase,transmission,2869,1,cudss_gpu,SAGEflex cuDSS GPU,1,2.801896
+case2869pegase,transmission,2869,1,sim-cudss,gpusim2grid cuDSS,1,2.28699
+case2869pegase,transmission,2869,1,sim-own_lu,gpusim2grid own\_lu,1,11.458695
+case2869pegase,transmission,2869,1,native_gpu,SAGEflex native indirect GPU,1,51.07858404517174
+case2869pegase,transmission,2869,1,cpu_direct,SAGEflex KLU direct CPU,1,6.444253027439117
+case2869pegase,transmission,2869,1,native_direct_cpu,SAGEflex native direct CPU,1,17.77421124279499
+case2869pegase,transmission,2869,100,reference_1,pandapower,100,46.89776370301843
+case2869pegase,transmission,2869,100,reference_100,pandapower,100,1.323495414108038
+case2869pegase,transmission,2869,100,native_direct_gpu,SAGEflex native direct GPU,100,0.084135735
+case2869pegase,transmission,2869,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.23062905
+case2869pegase,transmission,2869,100,sim-cudss,gpusim2grid cuDSS,100,0.31783608499999993
+case2869pegase,transmission,2869,100,sim-own_lu,gpusim2grid own\_lu,100,0.14869107
+case2869pegase,transmission,2869,100,native_gpu,SAGEflex native indirect GPU,100,7.82725291326642
+case2869pegase,transmission,2869,100,cpu_direct,SAGEflex KLU direct CPU,100,1.5687759034335613
+case2869pegase,transmission,2869,100,native_direct_cpu,SAGEflex native direct CPU,100,11.795857883989811
+case3120sp,transmission,3120,1,reference_1,pandapower,1,60.25528535246849
+case3120sp,transmission,3120,1,reference_100,pandapower,1,60.58851070702076
+case3120sp,transmission,3120,1,native_direct_gpu,SAGEflex native direct GPU,1,3.9962614999999997
+case3120sp,transmission,3120,1,cudss_gpu,SAGEflex cuDSS GPU,1,4.085028
+case3120sp,transmission,3120,1,sim-cudss,gpusim2grid cuDSS,1,3.126811
+case3120sp,transmission,3120,1,sim-own_lu,gpusim2grid own\_lu,1,12.445132
+case3120sp,transmission,3120,1,native_gpu,SAGEflex native indirect GPU,1,71.42509520053864
+case3120sp,transmission,3120,1,cpu_direct,SAGEflex KLU direct CPU,1,4.168279469013214
+case3120sp,transmission,3120,1,native_direct_cpu,SAGEflex native direct CPU,1,46.34271562099457
+case3120sp,transmission,3120,100,reference_1,pandapower,100,57.6771155744791
+case3120sp,transmission,3120,100,reference_100,pandapower,100,1.641655769199133
+case3120sp,transmission,3120,100,native_direct_gpu,SAGEflex native direct GPU,100,0.13623985
+case3120sp,transmission,3120,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.32596579499999995
+case3120sp,transmission,3120,100,sim-cudss,gpusim2grid cuDSS,100,0.43307812
+case3120sp,transmission,3120,100,sim-own_lu,gpusim2grid own\_lu,100,0.16527785
+case3120sp,transmission,3120,100,native_gpu,SAGEflex native indirect GPU,100,12.038552016019821
+case3120sp,transmission,3120,100,cpu_direct,SAGEflex KLU direct CPU,100,1.5852672792971134
+case3120sp,transmission,3120,100,native_direct_cpu,SAGEflex native direct CPU,100,15.72823328897357
+case9241pegase,transmission,9241,1,reference_1,pandapower,1,211.95731312036514
+case9241pegase,transmission,9241,1,reference_100,pandapower,1,213.36121670901775
+case9241pegase,transmission,9241,1,native_direct_gpu,SAGEflex native direct GPU,1,6.6609435
+case9241pegase,transmission,9241,1,cudss_gpu,SAGEflex cuDSS GPU,1,6.736569
+case9241pegase,transmission,9241,1,sim-cudss,gpusim2grid cuDSS,1,5.4013965
+case9241pegase,transmission,9241,1,sim-own_lu,gpusim2grid own\_lu,1,27.3684835
+case9241pegase,transmission,9241,1,native_gpu,SAGEflex native indirect GPU,1,295.9360647946596
+case9241pegase,transmission,9241,1,cpu_direct,SAGEflex KLU direct CPU,1,15.313124284148216
+case9241pegase,transmission,9241,1,native_direct_cpu,SAGEflex native direct CPU,1,106.1830073595047
+case9241pegase,transmission,9241,100,reference_1,pandapower,100,211.59728584811091
+case9241pegase,transmission,9241,100,reference_100,pandapower,100,6.181133892387152
+case9241pegase,transmission,9241,100,native_direct_gpu,SAGEflex native direct GPU,100,0.38845277
+case9241pegase,transmission,9241,100,cudss_gpu,SAGEflex cuDSS GPU,100,0.94265264
+case9241pegase,transmission,9241,100,sim-cudss,gpusim2grid cuDSS,100,1.101463875
+case9241pegase,transmission,9241,100,sim-own_lu,gpusim2grid own\_lu,100,0.4499193
+case9241pegase,transmission,9241,100,native_gpu,SAGEflex native indirect GPU,100,88.31194169819355
+case9241pegase,transmission,9241,100,cpu_direct,SAGEflex KLU direct CPU,100,6.290830485522747
+case9241pegase,transmission,9241,100,native_direct_cpu,SAGEflex native direct CPU,100,63.5749770514667
+ACTIVSg25k,transmission,25000,1,reference_1,pandapower,1,380.85619173943996
+ACTIVSg25k,transmission,25000,1,reference_100,pandapower,1,384.6537861973047
+ACTIVSg25k,transmission,25000,1,native_direct_gpu,SAGEflex native direct GPU,1,6.34812
+ACTIVSg25k,transmission,25000,1,cudss_gpu,SAGEflex cuDSS GPU,1,7.853811
+ACTIVSg25k,transmission,25000,1,sim-cudss,gpusim2grid cuDSS,1,5.8415205
+ACTIVSg25k,transmission,25000,1,sim-own_lu,gpusim2grid own\_lu,1,47.3359555
+ACTIVSg25k,transmission,25000,1,native_gpu,SAGEflex native indirect GPU,1,1497.631497681141
+ACTIVSg25k,transmission,25000,1,cpu_direct,SAGEflex KLU direct CPU,1,38.04439678788185
+ACTIVSg25k,transmission,25000,1,native_direct_cpu,SAGEflex native direct CPU,1,134.11173783242702
+ACTIVSg25k,transmission,25000,100,reference_1,pandapower,100,377.9652987793088
+ACTIVSg25k,transmission,25000,100,reference_100,pandapower,100,11.12041287124157
+ACTIVSg25k,transmission,25000,100,native_direct_gpu,SAGEflex native direct GPU,100,0.9508470699999999
+ACTIVSg25k,transmission,25000,100,cudss_gpu,SAGEflex cuDSS GPU,100,1.9431568350000001
+ACTIVSg25k,transmission,25000,100,sim-cudss,gpusim2grid cuDSS,100,2.162293245
+ACTIVSg25k,transmission,25000,100,sim-own_lu,gpusim2grid own\_lu,100,0.8035233700000001
+ACTIVSg25k,transmission,25000,100,native_gpu,SAGEflex native indirect GPU,,
+ACTIVSg25k,transmission,25000,100,cpu_direct,SAGEflex KLU direct CPU,100,10.911536347121
+ACTIVSg25k,transmission,25000,100,native_direct_cpu,SAGEflex native direct CPU,100,69.66922173276544
+ACTIVSg70k,transmission,70000,1,reference_1,pandapower,1,1936.5256577730179
+ACTIVSg70k,transmission,70000,1,reference_100,pandapower,1,1898.9952076226473
+ACTIVSg70k,transmission,70000,1,native_direct_gpu,SAGEflex native direct GPU,1,16.697989
+ACTIVSg70k,transmission,70000,1,cudss_gpu,SAGEflex cuDSS GPU,1,22.991162
+ACTIVSg70k,transmission,70000,1,sim-cudss,gpusim2grid cuDSS,1,17.601096
+ACTIVSg70k,transmission,70000,1,sim-own_lu,gpusim2grid own\_lu,1,422.5344925
+ACTIVSg70k,transmission,70000,1,native_gpu,SAGEflex native indirect GPU,,
+ACTIVSg70k,transmission,70000,1,cpu_direct,SAGEflex KLU direct CPU,1,150.06530843675137
+ACTIVSg70k,transmission,70000,1,native_direct_cpu,SAGEflex native direct CPU,1,523.1381487101316
+ACTIVSg70k,transmission,70000,100,reference_1,pandapower,100,1885.0996004231274
+ACTIVSg70k,transmission,70000,100,reference_100,pandapower,100,58.85822270065546
+ACTIVSg70k,transmission,70000,100,native_direct_gpu,SAGEflex native direct GPU,100,4.33735699
+ACTIVSg70k,transmission,70000,100,cudss_gpu,SAGEflex cuDSS GPU,100,8.682881635
+ACTIVSg70k,transmission,70000,100,sim-cudss,gpusim2grid cuDSS,100,9.759375669999999
+ACTIVSg70k,transmission,70000,100,sim-own_lu,gpusim2grid own\_lu,100,5.4138859749999995
+ACTIVSg70k,transmission,70000,100,native_gpu,SAGEflex native indirect GPU,,
+ACTIVSg70k,transmission,70000,100,cpu_direct,SAGEflex KLU direct CPU,100,58.5474075563252
+ACTIVSg70k,transmission,70000,100,native_direct_cpu,SAGEflex native direct CPU,100,245.60476832091808

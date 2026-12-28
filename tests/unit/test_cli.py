@@ -104,7 +104,8 @@ def test_init_includes_paper_timings_used_by_the_plot_notebook(tmp_path):
 
     project = tmp_path / "power-flow"
     cli.main(["init", str(project), "--demo", "case_study_2"])
-    anchor = project / "results/anchor/59fb7be"
+    anchor = project / "results/anchor"
+    assert json.loads((anchor / "metadata.json").read_text())["source_commit"]
     with (anchor / "forward.csv").open() as stream:
         published = {
             (row["network"], int(row["batch"]), row["method"]): float(row["ms_per_instance"])

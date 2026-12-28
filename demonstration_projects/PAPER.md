@@ -7,8 +7,8 @@ Run `sageflex init paper --demos`. In any of the five paper projects, open
 paper measurements from `results/anchor/` and writes the figures to
 `results/figures/`. No training or dataset download is required.
 
-Revision `e231add` supplies the environment coupling, CS1 GPU and CS3
-measurements. The EPyMARL CPU baseline, CS2 and CS4 use `59fb7be`.
+Each project's `results/anchor/metadata.json` records the commit used for
+the measurements. CS1 records the EPyMARL CPU baseline separately.
 
 ## Run new experiments
 
