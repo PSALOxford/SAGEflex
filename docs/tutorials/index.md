@@ -18,7 +18,10 @@ and use them in SAGEflex.
 
 ## 2. Train a policy
 
-Select an environment and a learner. Each notebook prepares its data, trains a policy, selects a checkpoint on validation days and evaluates it on test days. The final cells plot the learning curves and dispatch, then replay one day as an animation.
+Select an environment and a learner from the table. Each of these twelve
+notebooks prepares its data, trains a policy, selects a checkpoint on
+validation days and evaluates it on test days. The final cells plot the
+learning curves and dispatch, then replay one day as an animation.
 
 The saved GIFs use the first test day with a nominal reset. Each frame shows
 one hour. Compare the tariff with mean battery SOC and either total PCC
@@ -45,11 +48,17 @@ The training notebooks use `sageflex.examples.three_site_dispatch` to
 prepare three sites and twelve synthetic days of demand, solar and price profiles.
 For a smaller run, use the [CPU quickstart](../quickstart.md).
 
-[Compare three MAPPO policies on the same distribution network](2_09_training_distnet_mappo_heterogeneous.ipynb). First, give each site one battery. Then split the battery at site C into two smaller batteries. Keep the total power and capacity fixed. Finally, let sites A and B share weights. Check which agents can run together and which ones use the same parameters.
-
 For a short example without training, [watch six hours of random actions](../_static/tutorials/distnet-rollout.gif)
 on IEEE13. Download {download}`distnet_rollout.py <../examples/distnet_rollout.py>`
 and run `python distnet_rollout.py` to generate the animation in `results/`.
+
+### 2.09 · Batching and parameter sharing
+
+[Train MAPPO with different observation and action dimensions](2_09_training_distnet_mappo_heterogeneous.ipynb).
+A and B each control one battery. C controls two. Batch A and B with
+independent parameters, then let them share weights. Compare parameter
+counts, training times, validation returns and test performance on the
+same four batteries.
 
 ## 3. Tune hyperparameters
 
