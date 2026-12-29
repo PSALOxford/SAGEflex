@@ -2,7 +2,7 @@
 
 **Main takeaways**
 
-- Define a custom charger and model two drivers sharing a 15 kW import limit.
+- Define a custom EV charger model and coordinate charging at two sites sharing a 15 kW import limit.
 - Train and evaluate a custom MADDPG algorithm in the
   [EV charging project](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/ev_charging).
 - Compare charging schedules, energy shortfalls at departure and hours above

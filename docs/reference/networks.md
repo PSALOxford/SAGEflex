@@ -58,11 +58,29 @@ padding. `feeder.phase_bus_indices` maps these rows to bus-table rows;
 legs retain their actual electrical identity and inherit the service
 transformer's primary phase only for phase-group reporting.
 
-The exported regulator taps and capacitors were settled at 20% native load
-and then fixed. The default standalone scale is still 1.0; select 0.2 to
-compare with the saved OpenDSS reference. Controls do not run again when
-injections change. Ten weakly induced auxiliary conductors remain in the
-solve but are excluded from nominal-voltage constraints.
+SAGEflex holds the regulator taps and capacitor states fixed at the settings
+OpenDSS obtained at 20% of the original load. Changing the load in SAGEflex
+does not trigger further control actions. Ten weakly induced auxiliary
+conductors remain in the solve but are excluded from nominal-voltage constraints.
+
+To reproduce the saved IEEE 8500 reference solution, set
+`feeder_base_load_scale=0.2` in SAGEflex (the standalone default is `1.0`).
+In OpenDSS, follow the [export procedure](https://github.com/PSALOxford/SAGEflex/blob/main/tests/benchmarks/numerics/power_flow/import_ieee8500.py).
+
+1. Compile `Master-unbal.dss`. Multiply each load's original kW and kvar
+   by 0.2, including loads with `Status=Fixed`. Keep `LoadMult=1` because
+   [fixed loads ignore the global multiplier](https://opendss.epri.com/Status.html).
+2. Run `Set MaxIterations=100 MaxControlIter=100` and `Solve`. Wait for
+   convergence and completion of all control actions. Then run
+   `Set ControlMode=Off` to retain the same tap and capacitor settings.
+3. Run `BatchEdit Load..* Vminpu=0.01 Vmaxpu=100` to keep the loads at
+   constant P and Q over the voltage range of the reference case.
+   Run `Set Tolerance=1e-10` and `Solve` again.
+
+To reproduce an IEEE 8500 scenario from Case Study 2, start from this
+20% operating point with the controls fixed. Each load has an independent
+multiplier drawn uniformly from [0.8, 1.2], applied to both P and Q.
+Use the same multipliers in both solvers.
 
 The 20%-load point passed CPU KLU and GPU cuDSS checks. At full native load,
 the frozen-control case did not converge within 200 iterations in the CPU KLU
