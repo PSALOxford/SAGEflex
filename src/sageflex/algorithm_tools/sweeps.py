@@ -15,7 +15,7 @@ import multiprocessing
 import os
 from pathlib import Path
 from statistics import mean, median, pstdev
-from typing import Any, Literal, TypeAlias, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias, cast
 
 import numpy as np
 
@@ -34,6 +34,9 @@ from .artifacts import (
     fingerprint_json,
     write_json_document,
 )
+
+if TYPE_CHECKING:
+    from sageflex.evaluation.policy import EvaluationResult
 
 SWEEP_FORMAT_VERSION = "1.1.0"
 Execution = Literal["sequential", "one-process-per-gpu"]
@@ -212,6 +215,20 @@ class ChildRunResult:
 
 
 @dataclass(frozen=True, slots=True)
+class SweepTestResult:
+    """Final evaluations by training seed and cost statistics across runs.
+
+    Each entry in ``by_seed`` is the full ``EvaluationResult`` for one trained
+    policy. ``economic_cost_mean`` and ``economic_cost_std`` give the mean and
+    population standard deviation of the per-run mean costs.
+    """
+
+    by_seed: Mapping[int, EvaluationResult]
+    economic_cost_mean: float
+    economic_cost_std: float
+
+
+@dataclass(frozen=True, slots=True)
 class SweepSelection:
     """Validation-selected candidate returned by ``sageflex.sweep``.
 
@@ -232,7 +249,9 @@ class SweepSelection:
         Feasibility across training seeds, or ``None`` for reward selection.
     final_run_directory : str or None
         First completed final-fit run directory when final fitting was requested.
-        Full per-seed results remain in the sweep files.
+    test : SweepTestResult or None
+        Test metrics for the final fits, or ``None`` if final evaluation was skipped.
+        ``test.by_seed[seed]`` is the full ``EvaluationResult`` for that training seed.
     """
 
     sweep_id: str
@@ -243,6 +262,7 @@ class SweepSelection:
     aggregate_normalized_constraint_violation: float
     feasible: bool | None
     final_run_directory: str | None
+    test: SweepTestResult | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -401,7 +421,9 @@ def _select_summary(
     return min(summaries, key=key)
 
 
-def _selection_from_document(document: Mapping[str, Any]) -> SweepSelection:
+def _selection_from_document(
+    document: Mapping[str, Any], test: SweepTestResult | None
+) -> SweepSelection:
     return SweepSelection(
         sweep_id=document["sweep_id"],
         candidate_id=document["candidate_id"],
@@ -413,6 +435,7 @@ def _selection_from_document(document: Mapping[str, Any]) -> SweepSelection:
         ),
         feasible=document["feasible"],
         final_run_directory=document.get("final_run_directory"),
+        test=test,
     )
 
 
@@ -440,7 +463,7 @@ def load_sweep_spec(path: str | Path | SweepSpec) -> SweepSpec:
 
 
 def run_sweep_file(
-    spec_path, *, output_directory=None, final_evaluation=True, data_path=None
+    spec_path, *, output_directory=None, final_evaluation=True, test_data_path=None
 ) -> SweepSelection:
     """Load a Python sweep and run it in a new output directory."""
     spec = load_sweep_spec(spec_path)
@@ -449,16 +472,18 @@ def run_sweep_file(
         source = spec.base_config_path if isinstance(spec_path, SweepSpec) else spec_path
         name = Path(source).stem if source else spec.base_config.algorithm_name
         output_directory = project_root(source) / "results/runs" / f"{timestamp}_{name}_sweep"
-    return run_sweep(output_directory, spec, final_evaluation=final_evaluation, data_path=data_path)
+    return run_sweep(
+        output_directory, spec, final_evaluation=final_evaluation, test_data_path=test_data_path
+    )
 
 
 def run_sweep(
     output_directory: str | Path, spec: SweepSpec, *, final_evaluation: bool = True,
-    data_path: str | Path | None = None,
+    test_data_path: str | Path | None = None,
 ) -> SweepSelection:
     """Train candidates, select on validation, then optionally fit and test."""
-    if final_evaluation and data_path is None:
-        raise ValueError("Supply data_path for final evaluation or set final_evaluation=False.")
+    if final_evaluation and test_data_path is None:
+        raise ValueError("Supply test_data_path for final evaluation or set final_evaluation=False.")
     if spec.selection_criterion is None:
         spec = load_sweep_spec(spec)
     if spec.base_config.selection_strategy != "validation":
@@ -512,14 +537,14 @@ def run_sweep(
         "final_run_directory": None,
     }
     write_json_document(output / "selection.json", selection)
+    test = None
     if final_evaluation:
-        selection["final_run_directory"] = str(
-            _fit_and_evaluate(output, spec, selection, data_path)
-        )
+        directory, test = _fit_and_evaluate(output, spec, selection, test_data_path)
+        selection["final_run_directory"] = str(directory)
         selection["final_status"] = "completed"
         write_json_document(output / "selection.json", selection)
     _write_compilation_report(output)
-    selected_candidate = _selection_from_document(selection)
+    selected_candidate = _selection_from_document(selection, test)
     print(
         f"Sweep completed | candidate={selected_candidate.candidate_id} | "
         f"validation={selected_candidate.aggregate_validation_value:.6g}"
@@ -694,7 +719,7 @@ def _train_seed_group(sweep_directory, spec, overrides, seeds, device):
     return tuple(results)
 
 
-def _fit_and_evaluate(output, spec, selection, data_path):
+def _fit_and_evaluate(output, spec, selection, test_data_path):
     from sageflex.algorithm_tools.training import run_seed_training
     from sageflex.evaluation.runs import run_evaluation
 
@@ -730,10 +755,12 @@ def _fit_and_evaluate(output, spec, selection, data_path):
         )
         bundles.extend(RunBundle.open(directory) for _, directory in group)
     reports = []
+    by_seed = {}
     for seed, (_, directory), bundle in zip(
         spec.train_seeds, planned, bundles, strict=True
     ):
-        evaluation = run_evaluation(directory, data_path=data_path)
+        evaluation = run_evaluation(directory, data_path=test_data_path)
+        by_seed[seed] = evaluation
         evaluation_id = _read_json(directory / "evaluation.json")["evaluation_id"]
         reports.append(
             {
@@ -746,6 +773,9 @@ def _fit_and_evaluate(output, spec, selection, data_path):
             }
         )
     costs = [report["economic_cost_mean"] for report in reports]
+    test = SweepTestResult(
+        by_seed=by_seed, economic_cost_mean=mean(costs), economic_cost_std=pstdev(costs)
+    )
     write_json_document(
         output / "final_evaluations.json",
         {
@@ -761,13 +791,13 @@ def _fit_and_evaluate(output, spec, selection, data_path):
             },
             "aggregate": {
                 "run_count": len(costs),
-                "economic_cost_mean": mean(costs),
-                "economic_cost_std": pstdev(costs),
+                "economic_cost_mean": test.economic_cost_mean,
+                "economic_cost_std": test.economic_cost_std,
             },
             "runs": reports,
         },
     )
-    return planned[0][1]
+    return planned[0][1], test
 
 
 def _write_jsonl(path, documents):

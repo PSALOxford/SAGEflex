@@ -119,14 +119,14 @@ for an in-sample check. Supply a separate dataset for held-out results.
 
 ```bash
 uv run python ci/prepare_verified_data.py docs/tutorials/examples/ippo_validation_tutorial.py
-uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py --data-path hems
+uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py --test-data-path hems
 ```
 
 The final line prints the sweep directory. To choose a name under
 `results/runs/`, run
 
 ```bash
-uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py --data-path hems \
+uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py --test-data-path hems \
   --name ippo-validation-tutorial
 ```
 
@@ -151,8 +151,9 @@ and infeasible ones by worst violation then cost. Exact ties use candidate ID.
 All declared training seeds must finish. There is no pruning callback or failed
 seed recovery. The runner propagates errors instead of changing the experiment.
 
-The controller locks `selection.json` before opening the evaluation package
-named by `--data-path` (or `sageflex.sweep(spec, data_path="winter")`).
+Training and validation use the base configuration's `data_path`.
+The controller locks `selection.json` before opening the test dataset
+specified by `--test-data-path` or `sageflex.sweep(spec, test_data_path="winter")`.
 It trains a fresh policy for each seed. The default `final_fit_data="train_only"`
 keeps the original training and validation episodes.
 
@@ -167,12 +168,26 @@ alter the already locked candidate.
 
 Each run's `dataset.json` records the episodes used for the final fit.
 Resume reuses those IDs. Evaluation reads the episodes in the specified
-`data_path` and uses the fitted normalization.
+`test_data_path` and uses the fitted normalization.
 
-`final_evaluations.json` links to each run's immutable evaluation report.
-It records the mean and population standard deviation of economic cost
-across the runs in `final_runs/`. To stop after selecting a candidate,
-without fitting or evaluating a final policy, run the following command.
+In Python, `selection.test` reports the mean and population standard deviation
+of the per-run mean costs across training seeds. Each entry in
+`selection.test.by_seed` is a full `EvaluationResult`, just like the return
+value of `sageflex.evaluate()`. The key is the **training seed**.
+Within each result, `per_seed` groups episodes by **evaluation seed**.
+
+```python
+selection = sageflex.sweep(spec, test_data_path="winter")
+print(selection.test.economic_cost_mean, selection.test.economic_cost_std)
+for training_seed, evaluation in selection.test.by_seed.items():
+    print(training_seed, evaluation.aggregate.economic_cost_mean)
+    for trial in evaluation.per_seed:
+        print(trial.seed, len(trial.episodes))
+```
+
+`final_evaluations.json` records the same cost summary and links to each run's
+evaluation report. With `final_evaluation=False`, the sweep stops after
+validation and `selection.test` is `None`. The equivalent CLI command is
 
 ```bash
 sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py \

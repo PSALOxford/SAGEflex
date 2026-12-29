@@ -1,9 +1,12 @@
 # 4 · Build an EV charging project
 
-Two drivers share a 15 kW import contract. Can both leave with enough energy
-without exceeding that limit? Build the experiment in the
-[EV charging project](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/ev_charging).
-You can change the charger, environment and learning algorithm independently.
+**Main takeaways**
+
+- Define a custom EV charger model and coordinate charging at two sites sharing a 15 kW import limit.
+- Train and evaluate a custom MADDPG algorithm in the
+  [EV charging project](https://github.com/PSALOxford/SAGEflex/tree/main/demonstration_projects/ev_charging).
+- Compare charging schedules, energy shortfalls at departure and hours above
+  the import limit with and without the import penalty.
 
 ## 1. Create your project
 

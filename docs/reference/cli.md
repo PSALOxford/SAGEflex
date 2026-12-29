@@ -186,14 +186,19 @@ traces use population summaries.
 ## Sweep and tracking
 
 ```text
-sageflex sweep SPEC [--name NAME] (--data-path PATH | --no-final-evaluation)
+sageflex sweep SPEC [--name NAME] (--test-data-path PATH | --no-final-evaluation)
 ```
 
 `SPEC` defines one `SweepSpec` named `sweep`. Use `--name experiment_1` to write
 `results/runs/experiment_1/` in the project that owns the sweep. The name
 must be a single directory name. Omit it to generate a timestamped name.
-Each sweep needs a new directory. Test evaluation happens only after validation selection unless
-`--no-final-evaluation` is supplied. W&B is an optional mirror. Use W&B's own
+Each sweep needs a new directory.
+
+Training and validation use the base configuration's `data_path`.
+`--test-data-path` supplies the test dataset for final evaluation only.
+Use `--no-final-evaluation` to stop after validation selects a candidate.
+
+W&B is an optional mirror. Use W&B's own
 tools to upload offline files; local artifacts remain authoritative.
 
 ## Exit and error behaviour

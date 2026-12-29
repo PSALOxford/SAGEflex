@@ -87,11 +87,12 @@ def test_repeated_candidates_do_not_duplicate_run_timings(
         encoding="utf-8",
     )
     output = tmp_path / "sweep-output"
-    sweep_runner.run_sweep_file(
+    selection = sweep_runner.run_sweep_file(
         sweep_file,
         output_directory=output,
         final_evaluation=False,
     )
+    assert selection.test is None
 
     report = json.loads((output / "compilation_groups.json").read_text())
     assert len(report["run_identities"]) == len(seeds)
@@ -135,6 +136,7 @@ def test_notebook_sweep_replays_edited_nested_device_settings(tmp_path, monkeypa
     from sageflex.algorithms.ippo import IPPO
     from sageflex.algorithm_tools.artifacts import RunBundle
     from sageflex.envs import HEMS
+    from sageflex.evaluation.policy import EvaluationResult
     from sageflex.evaluation.runs import open_evaluation_runtime
     from sageflex.examples import three_site_dispatch
 
@@ -151,9 +153,19 @@ def test_notebook_sweep_replays_edited_nested_device_settings(tmp_path, monkeypa
         train_seeds=(13,), seed_aggregation="mean", candidate_count=1,
         sampler_seed=0, execution="sequential",
     )
-    with pytest.raises(ValueError, match="data_path"):
+    with pytest.raises(ValueError, match="test_data_path"):
         sageflex.sweep(spec, output_directory=tmp_path / "sweep")
-    selected = sageflex.sweep(spec, data_path="three_sites/test", output_directory=tmp_path / "sweep")
+    selected = sageflex.sweep(
+        spec, test_data_path="three_sites/test", output_directory=tmp_path / "sweep"
+    )
+    report = json.loads((tmp_path / "sweep/final_evaluations.json").read_text())
+    assert selected.test.economic_cost_mean == report["aggregate"]["economic_cost_mean"]
+    assert selected.test.economic_cost_std == 0.0
+    evaluation = selected.test.by_seed[13]
+    assert isinstance(evaluation, EvaluationResult)
+    assert evaluation.aggregate.economic_cost_mean == selected.test.economic_cost_mean
+    assert evaluation.aggregate.episode_count == report["runs"][0]["episode_count"]
+    assert sum(len(trial.episodes) for trial in evaluation.per_seed) == evaluation.aggregate.episode_count
     initial = sageflex.load_config(tmp_path / "sweep/config.py")
     child, = (tmp_path / "sweep/runs").glob("*/config.py")
     assert initial.agent_configs[1]["devices"][0]["capacity"] == 1200.0
@@ -689,7 +701,7 @@ def test_final_adapter_opens_test_only_after_locked_selection(
         return SimpleNamespace(
             aggregate=SimpleNamespace(
                 episode_count=2,
-                economic_cost_mean=3.5,
+                economic_cost_mean=3.5 if len(calls) == 1 else 5.5,
             )
         )
 
@@ -757,7 +769,7 @@ def test_final_adapter_opens_test_only_after_locked_selection(
         execution="sequential",
         final_fit_data=final_fit_data,
     )
-    result = sweep_runner._fit_and_evaluate(
+    directory, test = sweep_runner._fit_and_evaluate(
         sweep,
         spec,
         {
@@ -765,13 +777,17 @@ def test_final_adapter_opens_test_only_after_locked_selection(
             "overrides": overrides,
             "sweep_id": "sweep-1",
         },
-        data_path="winter",
+        test_data_path="winter",
     )
 
     expected_runs = [
         sweep / "final_runs" / f"final-candidate-1-seed-{seed}" for seed in (3, 7)
     ]
-    assert result == expected_runs[0]
+    assert directory == expected_runs[0]
+    assert test.economic_cost_mean == 4.5
+    assert test.economic_cost_std == 1.0
+    assert test.by_seed[3].aggregate.economic_cost_mean == 3.5
+    assert test.by_seed[7].aggregate.economic_cost_mean == 5.5
     assert calls == expected_runs
     assert final_split_calls == [expected_splits] * 2
     assert [config.selection_strategy for config in final_configs] == [

@@ -6,7 +6,7 @@ and still run as a single JAX program.
 
 :::{figure} /_static/paper/training-flow.svg
 :width: 100%
-:class: sf-paper
+:class: sf-paper sf-flow
 :alt: Data and configuration enter the experiment. The learner updates a policy, and evaluation replays a saved policy.
 
 The CPU manages validation and saves metrics, checkpoints and experiment
