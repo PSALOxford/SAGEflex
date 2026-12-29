@@ -809,7 +809,7 @@ def sweep(
     *,
     output_directory: str | PathLike[str] | None = None,
     final_evaluation: bool = True,
-    data_path: str | PathLike[str] | None = None,
+    test_data_path: str | PathLike[str] | None = None,
 ) -> SweepSelection:
     """Compare hyperparameter candidates using validation-selected runs.
 
@@ -828,8 +828,9 @@ def sweep(
         After validation selects a candidate, train fresh final fits and
         evaluate them on test data. ``False`` stops after validation selection
         without opening the evaluation dataset.
-    data_path : str or os.PathLike, optional
-        Dataset for final evaluation. Required when ``final_evaluation=True``.
+    test_data_path : str or os.PathLike, optional
+        Dataset used only for final evaluation. Required when ``final_evaluation=True``.
+        Training and validation use the base configuration's ``data_path``.
 
     Returns
     -------
@@ -860,5 +861,5 @@ def sweep(
         spec_path,
         output_directory=output_directory,
         final_evaluation=final_evaluation,
-        data_path=data_path,
+        test_data_path=test_data_path,
     )

@@ -119,14 +119,14 @@ for an in-sample check. Supply a separate dataset for held-out results.
 
 ```bash
 uv run python ci/prepare_verified_data.py docs/tutorials/examples/ippo_validation_tutorial.py
-uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py --data-path hems
+uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py --test-data-path hems
 ```
 
 The final line prints the sweep directory. To choose a name under
 `results/runs/`, run
 
 ```bash
-uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py --data-path hems \
+uv run sageflex sweep docs/tutorials/examples/ippo_validation_sweep.py --test-data-path hems \
   --name ippo-validation-tutorial
 ```
 
@@ -151,8 +151,9 @@ and infeasible ones by worst violation then cost. Exact ties use candidate ID.
 All declared training seeds must finish. There is no pruning callback or failed
 seed recovery. The runner propagates errors instead of changing the experiment.
 
-The controller locks `selection.json` before opening the evaluation package
-named by `--data-path` (or `sageflex.sweep(spec, data_path="winter")`).
+Training and validation use the base configuration's `data_path`.
+The controller locks `selection.json` before opening the test dataset
+specified by `--test-data-path` or `sageflex.sweep(spec, test_data_path="winter")`.
 It trains a fresh policy for each seed. The default `final_fit_data="train_only"`
 keeps the original training and validation episodes.
 
@@ -167,7 +168,7 @@ alter the already locked candidate.
 
 Each run's `dataset.json` records the episodes used for the final fit.
 Resume reuses those IDs. Evaluation reads the episodes in the specified
-`data_path` and uses the fitted normalization.
+`test_data_path` and uses the fitted normalization.
 
 `final_evaluations.json` links to each run's immutable evaluation report.
 It records the mean and population standard deviation of economic cost

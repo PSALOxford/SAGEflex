@@ -321,10 +321,15 @@ def test_sweep_command_calls_the_standard_experiment_adapter(monkeypatch, tmp_pa
             str(spec),
             {
                 "output_directory": tmp_path / "results/runs/example",
-                "final_evaluation": False, "data_path": None,
+                "final_evaluation": False, "test_data_path": None,
             },
         )
     ]
+    cli.main(["sweep", str(spec), "--test-data-path", "winter"])
+    assert calls[-1] == (
+        str(spec),
+        {"output_directory": None, "final_evaluation": True, "test_data_path": "winter"},
+    )
     with pytest.raises(SystemExit) as error:
         cli.main(["sweep", str(spec), "--name", "../other"])
     assert error.value.code == 2
@@ -374,7 +379,7 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
         max_episodes=2,
     )
     sageflex.plot_dispatch("runs/example", evaluation_seed=4, episode_index=1)
-    sageflex.sweep("conf/sweep.py", data_path="winter", output_directory="sweeps/example")
+    sageflex.sweep("conf/sweep.py", test_data_path="winter", output_directory="sweeps/example")
 
     assert calls == [
         (
@@ -410,7 +415,7 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
             "conf/sweep.py",
             {
                 "output_directory": "sweeps/example",
-                "final_evaluation": True, "data_path": "winter",
+                "final_evaluation": True, "test_data_path": "winter",
             },
         ),
     ]

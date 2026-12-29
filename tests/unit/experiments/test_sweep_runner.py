@@ -151,9 +151,11 @@ def test_notebook_sweep_replays_edited_nested_device_settings(tmp_path, monkeypa
         train_seeds=(13,), seed_aggregation="mean", candidate_count=1,
         sampler_seed=0, execution="sequential",
     )
-    with pytest.raises(ValueError, match="data_path"):
+    with pytest.raises(ValueError, match="test_data_path"):
         sageflex.sweep(spec, output_directory=tmp_path / "sweep")
-    selected = sageflex.sweep(spec, data_path="three_sites/test", output_directory=tmp_path / "sweep")
+    selected = sageflex.sweep(
+        spec, test_data_path="three_sites/test", output_directory=tmp_path / "sweep"
+    )
     initial = sageflex.load_config(tmp_path / "sweep/config.py")
     child, = (tmp_path / "sweep/runs").glob("*/config.py")
     assert initial.agent_configs[1]["devices"][0]["capacity"] == 1200.0
@@ -765,7 +767,7 @@ def test_final_adapter_opens_test_only_after_locked_selection(
             "overrides": overrides,
             "sweep_id": "sweep-1",
         },
-        data_path="winter",
+        test_data_path="winter",
     )
 
     expected_runs = [

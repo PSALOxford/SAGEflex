@@ -14,7 +14,7 @@ uv run sageflex evaluate results/runs/<run> --data-path charging/test
 
 Replace `<run>` with the name printed by training. To try MAPPO, train
 `conf/mappo.py`. For a four-point MADDPG sweep, run
-`uv run sageflex sweep conf/sweeps/maddpg.py --data-path charging/test`.
+`uv run sageflex sweep conf/sweeps/maddpg.py --test-data-path charging/test`.
 
 The preparation script writes the hourly CSVs directly. It verifies the
 first nine days in `data/charging/train` and the final three in

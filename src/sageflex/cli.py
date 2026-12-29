@@ -171,12 +171,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Save this sweep in results/runs/NAME within the project.",
     )
     sweep_parser.add_argument(
-        "--data-path", help="Evaluation dataset, required unless --no-final-evaluation is set."
+        "--test-data-path",
+        help="Dataset for final evaluation only. Required unless --no-final-evaluation is set.",
     )
     sweep_parser.add_argument(
         "--no-final-evaluation",
         action="store_true",
-        help="Lock validation selection without opening selected test splits.",
+        help="Stop after validation selects a candidate.",
     )
 
     return parser
@@ -242,7 +243,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             args.spec,
             output_directory=project_root(args.spec) / "results/runs" / args.name if args.name else None,
             final_evaluation=not args.no_final_evaluation,
-            data_path=args.data_path,
+            test_data_path=args.test_data_path,
         )
         return
 
