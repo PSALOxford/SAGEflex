@@ -835,8 +835,12 @@ def sweep(
     Returns
     -------
     selection : SweepSelection
-        Sweep/candidate IDs, applied overrides, aggregate validation value and
-        violation, feasibility, and the optional final-fit run directory.
+        Selected settings and validation metrics. After final evaluation,
+        ``selection.test`` gives the mean and population standard deviation of
+        test costs across training seeds. ``selection.test.by_seed[seed]`` returns
+        the same ``EvaluationResult`` type as ``sageflex.evaluate()`` for the
+        policy trained with that seed.
+        With ``final_evaluation=False``, ``selection.test`` is ``None``.
 
     Notes
     -----

@@ -100,6 +100,8 @@ persistent experiment record.
 
 .. autoclass:: sageflex.algorithm_tools.sweeps.SweepSelection
 
+.. autoclass:: sageflex.algorithm_tools.sweeps.SweepTestResult
+
 Related functions
 -----------------
 

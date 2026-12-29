@@ -137,5 +137,6 @@ def test_tuning_notebook_uses_one_sweep_for_selection_and_test():
     compile(code, str(NOTEBOOK), "exec")
     assert code.count("sageflex.sweep(") == 1
     assert "candidates.jsonl" in code
-    assert "final_evaluations.json" in code
+    assert "selection.test.by_seed[base.seed]" in code
+    assert "evaluation.aggregate.economic_cost_mean" in code
     assert "sageflex.evaluate(" not in code
