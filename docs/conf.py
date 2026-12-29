@@ -31,9 +31,11 @@ exclude_patterns = [
 ]
 
 html_theme = "pydata_sphinx_theme"
+html_context = {"default_mode": "light"}
 html_static_path = ["_static"]
 html_css_files = ["sageflex.css"]
 html_favicon = "_static/brand/sageflex-favicon.png"
+html_logo = "_static/brand/sageflex-logo-light.svg"
 
 html_sidebars = {"**": ["sidebar-nav-bs"]}
 
@@ -43,11 +45,8 @@ html_theme_options = {
     "show_nav_level": 1,
     "navigation_with_keys": False,
     "navbar_persistent": ["search-button-field"],
-    "logo": {
-        "image_light": "_static/brand/sageflex-logo-light.svg",
-        "image_dark": "_static/brand/sageflex-logo-dark.svg",
-        "alt_text": "SAGEflex",
-    },
+    "navbar_end": ["navbar-icon-links"],
+    "logo": {"alt_text": "SAGEflex"},
 }
 
 # The website renders only the notebook outputs saved in the repository.
@@ -122,6 +121,12 @@ def add_tutorial_downloads(app, doctree, docname):
 
 
 def setup(app):
+    # PyData restores a saved mode before applying the site default.
+    app.add_js_file(
+        None,
+        body='document.documentElement.dataset.mode = document.documentElement.dataset.theme = "light";',
+        priority=100,
+    )
     app.connect("html-page-context", add_installation_selector)
     app.connect("doctree-resolved", add_tutorial_downloads)
     app.connect("build-finished", build_downloads)

@@ -7,7 +7,7 @@ same device models across different problem scales.
 
 :::{figure} /_static/paper/modules.svg
 :width: 100%
-:class: sf-paper
+:class: sf-paper sf-diagram
 :alt: SAGEflex modules and their dependencies, from devices and networks to training, evaluation and visualisation.
 
 The environment connects the physical model to the learner. You can also

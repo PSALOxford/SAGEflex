@@ -12,7 +12,7 @@ the median batch time by the batch size to obtain the time per instance.
 
 :::{figure} /_static/paper/sparse-ac-power-flow.png
 :width: 100%
-:class: sf-paper
+:class: sf-paper sf-column-plot
 :alt: Per-instance solution times by network size for distribution and transmission grids, with single and batched inputs.
 
 AC power flow time per instance for distribution networks (left) and

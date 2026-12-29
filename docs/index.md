@@ -18,7 +18,7 @@ for the devices it manages. The power network couples their decisions.
 :::
 ::::
 
-:::{figure} /_static/gallery/million_agents_topology.png
+:::{figure} /_static/gallery/million_agents_topology_portrait.png
 :class: sf-topology
 :alt: 120 IEEE8500 distribution networks share a high voltage bus. The inset shows one distribution network.
 :width: 100%

@@ -6,7 +6,7 @@ networks. The three built-in environments differ in how the network couples
 the agents' decisions.
 
 :::{figure} /_static/paper/grid-scales.svg
-:class: sf-paper
+:class: sf-paper sf-diagram
 :width: 100%
 :alt: Devices share a site connection. Sites share a distribution network. Distribution networks share a transmission network.
 
@@ -56,7 +56,7 @@ In this experiment, three agents each control one battery. The network
 constraints lead to different dispatch patterns across the three environments.
 
 :::{figure} /_static/paper/battery-dispatch.png
-:class: sf-paper
+:class: sf-paper sf-column-plot
 :width: 100%
 :alt: The batteries respond similarly in HEMS, by different amounts in DistNetEnv and in opposite directions in TransDistNetEnv.
 
