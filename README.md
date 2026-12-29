@@ -37,7 +37,7 @@ networks. Each agent controls one or more devices. At a charging station,
 for example, several agents can schedule charging under a shared import limit.
 
 <p align="center">
-  <img src="docs/_static/paper/grid-scales.svg" width="540" alt="Devices share a site connection. Sites share a distribution network. Distribution networks share a transmission network.">
+  <img src="docs/_static/paper/grid-scales.svg" width="820" alt="Devices share a site connection. Sites share a distribution network. Distribution networks share a transmission network.">
 </p>
 
 | Environment | What couples the agents? |
