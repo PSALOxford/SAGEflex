@@ -39,7 +39,6 @@ from sageflex.algorithm_tools.artifacts import (
     read_metrics,
     replace_evaluation_metrics,
     resolve_run_artifact,
-    without_wall_times,
     write_json_document,
 )
 from sageflex.algorithm_tools.provenance import (
@@ -176,7 +175,10 @@ def run_evaluation(
     immutable_report = bundle.path / report_relative_path
     if immutable_report.is_file():
         existing_report = json.loads(immutable_report.read_text(encoding="utf-8"))
-        if without_wall_times(existing_report) != without_wall_times(report):
+        if (
+            existing_report.get("evaluation_id") != evaluation_id
+            or evaluation_report_fingerprint(existing_report) != evaluation_id
+        ):
             raise ValueError(
                 "Existing immutable evaluation report differs from its "
                 "content identity."
