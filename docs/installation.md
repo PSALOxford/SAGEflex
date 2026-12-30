@@ -1,29 +1,14 @@
 # Installation
 
-Install SAGEflex in a Python 3.12 or newer environment. The commands use the
-**1.0.0 wheel** supplied with a release candidate. You can use the library
-and the [standalone tutorials](tutorials/index.md) without a source checkout.
-
-## Get the wheel
-
-Put `sageflex-1.0.0-py3-none-any.whl` in an empty working directory. If you
-already have the wheel, continue to [Choose a backend](#choose-a-backend).
-Before the public release, you can also build it from an authorised checkout
-using [uv](https://docs.astral.sh/uv/getting-started/installation/).
-
-```shell
-git clone https://github.com/PSALOxford/SAGEflex
-cd SAGEflex
-uv build --wheel --out-dir ../sageflex-install
-cd ../sageflex-install
-```
+Use Python 3.12 or newer. The commands below install SAGEflex directly from
+GitHub at the same commit as the [Colab tutorials](tutorials/index.md).
 
 ## Choose a backend
 
-Run the commands from the directory containing the wheel. With uv, create
-a virtual environment once with `uv venv --python 3.12`. With pip, activate
-a fresh Python environment first. Choose the intended compute device and the
-CPU architecture of the host that runs Python.
+Choose your compute device, operating system and CPU architecture.
+With [uv](https://docs.astral.sh/uv/getting-started/installation/), create
+a virtual environment with `uv venv --python 3.12`. With pip, activate
+a fresh virtual environment before running the commands.
 
 <div class="sf-install">
 
@@ -34,7 +19,7 @@ CPU architecture of the host that runs Python.
 <div class="sf-uv">
 
 ```shell
-uv pip install "./sageflex-1.0.0-py3-none-any.whl"
+uv pip install "sageflex @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip"
 ```
 
 </div>
@@ -42,7 +27,7 @@ uv pip install "./sageflex-1.0.0-py3-none-any.whl"
 <div class="sf-pip">
 
 ```shell
-python -m pip install "./sageflex-1.0.0-py3-none-any.whl"
+python -m pip install "sageflex @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip"
 ```
 
 </div>
@@ -58,7 +43,7 @@ The prebuilt `sparsax` package requires macOS 15 or later.
 <div class="sf-uv">
 
 ```shell
-uv pip install "./sageflex-1.0.0-py3-none-any.whl"
+uv pip install "sageflex @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip"
 ```
 
 </div>
@@ -66,7 +51,7 @@ uv pip install "./sageflex-1.0.0-py3-none-any.whl"
 <div class="sf-pip">
 
 ```shell
-python -m pip install "./sageflex-1.0.0-py3-none-any.whl"
+python -m pip install "sageflex @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip"
 ```
 
 </div>
@@ -84,7 +69,7 @@ let you compile PyMetis from source with MSVC. JAX on Windows is experimental.
 <div class="sf-uv">
 
 ```powershell
-uv pip install "./sageflex-1.0.0-py3-none-any.whl[metis]" `
+uv pip install "sageflex[metis] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip" `
   --config-settings-package pymetis:setup-args=--vsenv `
   --config-settings-package 'pymetis:setup-args=-Dc_args=/DWIN32 /DUSE_GKREGEX /FImath.h /D__thread=__declspec(thread)'
 ```
@@ -97,7 +82,7 @@ uv pip install "./sageflex-1.0.0-py3-none-any.whl[metis]" `
 python -m pip install "pymetis>=2025.2.2" `
   --config-settings=setup-args=--vsenv `
   --config-settings='setup-args=-Dc_args=/DWIN32 /DUSE_GKREGEX /FImath.h /D__thread=__declspec(thread)'
-python -m pip install "./sageflex-1.0.0-py3-none-any.whl[metis]"
+python -m pip install "sageflex[metis] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip"
 ```
 
 </div>
@@ -113,7 +98,7 @@ Install C and C++ compilers to build PyMetis from source.
 <div class="sf-uv">
 
 ```shell
-uv pip install "./sageflex-1.0.0-py3-none-any.whl[metis]"
+uv pip install "sageflex[metis] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip"
 ```
 
 </div>
@@ -121,7 +106,7 @@ uv pip install "./sageflex-1.0.0-py3-none-any.whl[metis]"
 <div class="sf-pip">
 
 ```shell
-python -m pip install "./sageflex-1.0.0-py3-none-any.whl[metis]"
+python -m pip install "sageflex[metis] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip"
 ```
 
 </div>
@@ -135,7 +120,7 @@ python -m pip install "./sageflex-1.0.0-py3-none-any.whl[metis]"
 <div class="sf-uv">
 
 ```shell
-uv pip install "./sageflex-1.0.0-py3-none-any.whl[cuda12]"
+uv pip install "sageflex[cuda12] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip"
 ```
 
 </div>
@@ -143,7 +128,7 @@ uv pip install "./sageflex-1.0.0-py3-none-any.whl[cuda12]"
 <div class="sf-pip">
 
 ```shell
-python -m pip install "./sageflex-1.0.0-py3-none-any.whl[cuda12]"
+python -m pip install "sageflex[cuda12] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip"
 ```
 
 </div>
@@ -159,7 +144,7 @@ Install C and C++ compilers for PyMetis.
 <div class="sf-uv">
 
 ```shell
-uv pip install "./sageflex-1.0.0-py3-none-any.whl[metis,cuda12]"
+uv pip install "sageflex[metis,cuda12] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip"
 ```
 
 </div>
@@ -167,7 +152,7 @@ uv pip install "./sageflex-1.0.0-py3-none-any.whl[metis,cuda12]"
 <div class="sf-pip">
 
 ```shell
-python -m pip install "./sageflex-1.0.0-py3-none-any.whl[metis,cuda12]"
+python -m pip install "sageflex[metis,cuda12] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip"
 ```
 
 </div>
@@ -181,7 +166,7 @@ python -m pip install "./sageflex-1.0.0-py3-none-any.whl[metis,cuda12]"
 <div class="sf-uv">
 
 ```shell
-uv pip install "./sageflex-1.0.0-py3-none-any.whl" "jax[cuda13]==0.11.1"
+uv pip install "sageflex @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip" "jax[cuda13]==0.11.1"
 ```
 
 </div>
@@ -189,7 +174,7 @@ uv pip install "./sageflex-1.0.0-py3-none-any.whl" "jax[cuda13]==0.11.1"
 <div class="sf-pip">
 
 ```shell
-python -m pip install "./sageflex-1.0.0-py3-none-any.whl" "jax[cuda13]==0.11.1"
+python -m pip install "sageflex @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip" "jax[cuda13]==0.11.1"
 ```
 
 </div>
@@ -205,7 +190,7 @@ Load C and C++ compilers for PyMetis on ARM64 hosts such as NVIDIA GH200.
 <div class="sf-uv">
 
 ```shell
-uv pip install "./sageflex-1.0.0-py3-none-any.whl[metis]" "jax[cuda13]==0.11.1"
+uv pip install "sageflex[metis] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip" "jax[cuda13]==0.11.1"
 ```
 
 </div>
@@ -213,7 +198,7 @@ uv pip install "./sageflex-1.0.0-py3-none-any.whl[metis]" "jax[cuda13]==0.11.1"
 <div class="sf-pip">
 
 ```shell
-python -m pip install "./sageflex-1.0.0-py3-none-any.whl[metis]" "jax[cuda13]==0.11.1"
+python -m pip install "sageflex[metis] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip" "jax[cuda13]==0.11.1"
 ```
 
 </div>
@@ -233,7 +218,7 @@ SpineAX requires an NVIDIA GPU of the Turing generation or newer.
 <div class="sf-uv">
 
 ```shell
-uv pip install "./sageflex-1.0.0-py3-none-any.whl[cuda13-spineax]"
+uv pip install "sageflex[cuda13-spineax] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip"
 ```
 
 </div>
@@ -241,7 +226,7 @@ uv pip install "./sageflex-1.0.0-py3-none-any.whl[cuda13-spineax]"
 <div class="sf-pip">
 
 ```shell
-python -m pip install "./sageflex-1.0.0-py3-none-any.whl[cuda13-spineax]"
+python -m pip install "sageflex[cuda13-spineax] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip"
 ```
 
 </div>
@@ -266,7 +251,7 @@ Build SpineAX 0.0.5 from source with cuDSS 0.8.0.10. It links to
 <div class="sf-uv">
 
 ```shell
-uv pip install "./sageflex-1.0.0-py3-none-any.whl[metis]" "jax[cuda13]==0.11.1" "nvidia-cudss-cu13==0.8.0.10" nvidia-cusparse
+uv pip install "sageflex[metis] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip" "jax[cuda13]==0.11.1" "nvidia-cudss-cu13==0.8.0.10" nvidia-cusparse
 uv pip install "cmake>=3.26" ninja scikit-build-core nanobind
 uv pip install --no-build-isolation \
   "spineax @ git+https://github.com/johnviljoen/spineax.git@v0.0.5"
@@ -277,7 +262,7 @@ uv pip install --no-build-isolation \
 <div class="sf-pip">
 
 ```shell
-python -m pip install "./sageflex-1.0.0-py3-none-any.whl[metis]" "jax[cuda13]==0.11.1" "nvidia-cudss-cu13==0.8.0.10" nvidia-cusparse
+python -m pip install "sageflex[metis] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip" "jax[cuda13]==0.11.1" "nvidia-cudss-cu13==0.8.0.10" nvidia-cusparse
 python -m pip install "cmake>=3.26" ninja scikit-build-core nanobind
 python -m pip install --no-build-isolation \
   "spineax @ git+https://github.com/johnviljoen/spineax.git@v0.0.5"
@@ -300,7 +285,7 @@ for your GPU first. The commands below install the matching JAX plugin.
 <div class="sf-uv">
 
 ```shell
-uv pip install "./sageflex-1.0.0-py3-none-any.whl" "jax[rocm7-local]==0.11.1"
+uv pip install "sageflex @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip" "jax[rocm7-local]==0.11.1"
 ```
 
 </div>
@@ -308,7 +293,7 @@ uv pip install "./sageflex-1.0.0-py3-none-any.whl" "jax[rocm7-local]==0.11.1"
 <div class="sf-pip">
 
 ```shell
-python -m pip install "./sageflex-1.0.0-py3-none-any.whl" "jax[rocm7-local]==0.11.1"
+python -m pip install "sageflex @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip" "jax[rocm7-local]==0.11.1"
 ```
 
 </div>
@@ -326,7 +311,7 @@ before running AC power flow.
 <div class="sf-uv">
 
 ```shell
-uv pip install "./sageflex-1.0.0-py3-none-any.whl[tpu]"
+uv pip install "sageflex[tpu] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip"
 ```
 
 </div>
@@ -334,7 +319,7 @@ uv pip install "./sageflex-1.0.0-py3-none-any.whl[tpu]"
 <div class="sf-pip">
 
 ```shell
-python -m pip install "./sageflex-1.0.0-py3-none-any.whl[tpu]"
+python -m pip install "sageflex[tpu] @ https://github.com/PSALOxford/SAGEflex/archive/0a4811e2331272d336232af8a621ae34b86a32c3.zip"
 ```
 
 </div>
@@ -362,9 +347,8 @@ python -c "import jax, pymetis; print(jax.devices())"
 
 All options above include PyMetis for [sparse transmission ordering](reference/networks.md).
 On Windows or Linux ARM64 without a compiler, omit the `metis` extra and
-PyMetis build options to use the CPU solver with greedy ordering. For example,
-run `python -m pip install "./sageflex-1.0.0-py3-none-any.whl"`.
-Omit `, pymetis` from the check above in that case.
+PyMetis build options to use the CPU solver with greedy ordering. In that case,
+replace `sageflex[metis]` with `sageflex` and omit `, pymetis` from the check above.
 
 ### Windows paths with pip
 
@@ -372,7 +356,7 @@ If pip reports `WinError 206` or a missing file inside `orbax/checkpoint`,
 use the uv recipe in a fresh environment. On Windows with long paths disabled,
 even a short environment name can exceed the path limit for Orbax test files.
 To stay with pip, activate a fresh virtual environment and run this PowerShell
-command before the wheel installation above. It sets an extended path for
+command before installing SAGEflex. It sets an extended path for
 Orbax alone. The SAGEflex installation resolves the dependencies.
 
 ```powershell
@@ -404,8 +388,8 @@ or [import a balanced AC network from pandapower](how-to/solve-power-flow.md#use
 sageflex --help
 ```
 
-For optional W&B tracking, add `tracking` to the wheel extras. For example,
-run `uv pip install "./sageflex-1.0.0-py3-none-any.whl[tracking]"` for a CPU installation.
+For W&B tracking, add `tracking` to the extras before `@` in the install command.
+For example, use `sageflex[tracking]` or `sageflex[cuda12,tracking]`.
 
 ## Run a tutorial or start a project
 
