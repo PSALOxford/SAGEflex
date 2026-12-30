@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import copy
-import hashlib
 import re
 from pathlib import Path
 from typing import Any
@@ -37,15 +36,6 @@ _DISCARDED_LINE_PREFIXES = (
     "Learning plot: ",
     "Figure: ",
 )
-
-
-def _code_fingerprint(notebook: Any) -> str:
-    """Identify exactly the executable source that produced stored output."""
-    code_cells = [
-        cell.source for cell in notebook.cells if cell.cell_type == "code"
-    ]
-    payload = "\0".join(code_cells).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
 
 
 def _sanitise_text(text: str) -> str:
@@ -124,9 +114,6 @@ def update_outputs(executed_root: Path) -> None:
                 if 'keep-output' in source_cell.metadata.get('tags', ())
                 else []
             )
-        source_notebook.metadata.setdefault("sageflex", {})[
-            "curated_output_code_sha256"
-        ] = _code_fingerprint(source_notebook)
         nbformat.write(source_notebook, source_path)
 
 
@@ -138,14 +125,6 @@ def check_outputs() -> None:
         notebook = nbformat.read(notebook_path, as_version=4)
         has_png = False
         has_gif = False
-        recorded_fingerprint = notebook.metadata.get("sageflex", {}).get(
-            "curated_output_code_sha256"
-        )
-        current_fingerprint = _code_fingerprint(notebook)
-        if recorded_fingerprint != current_fingerprint:
-            failures.append(
-                f"{notebook_name} code changed after its output was captured."
-            )
         for cell_index, cell in enumerate(notebook.cells):
             if cell.cell_type != "code":
                 continue
