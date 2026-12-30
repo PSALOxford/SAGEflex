@@ -5,9 +5,9 @@ from hashlib import file_digest
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZipFile
 
-from package_benchmarks import verified_profile_files
+from package_benchmarks import add_archive_member, verified_profile_files
 from sageflex.project import DEMOS, DIRECTORIES, PAPER_DATASETS, copy_demo, copy_paper_inputs
 
 
@@ -30,12 +30,12 @@ def package_demo(name: str, destination: Path, *, include_inputs: bool) -> None:
             for path in folder.rglob("*"):
                 if path.is_file() and path not in allowed:
                     raise ValueError(f"Unexpected paper input in {name}: {path.relative_to(folder)}")
-        with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=3) as bundle:
+        with ZipFile(archive, "w") as bundle:
             for path in sorted(project.rglob("*")):
                 relative = path.relative_to(project)
                 if "__pycache__" in relative.parts:
                     continue
-                bundle.write(path, relative)
+                add_archive_member(bundle, path, relative)
     with archive.open("rb") as stream:
         digest = file_digest(stream, "sha256").hexdigest()
     archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii", newline="\n")

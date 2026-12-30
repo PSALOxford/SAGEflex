@@ -1,5 +1,5 @@
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZIP_BZIP2, ZipFile
 
 import pytest
 
@@ -97,6 +97,39 @@ def test_download_paper_profiles_from_inside_a_project(tmp_path, monkeypatch, in
         cli.main(["download", "policy_gallery"])
     assert (installed / "demand.csv").read_bytes() == demand
     assert json.loads((installed / "verification.json").read_text()) == record
+
+
+def test_cs4_profiles_use_bzip2_and_install_unchanged(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from importlib.metadata import version
+    import json
+    import subprocess
+    import sys
+
+    import sageflex
+    from sageflex.project import PAPER_DATASETS
+
+    dataset = PAPER_DATASETS["case_study_4"]
+    solar = b"time_idx,device_id,solar__unitless\n0,pv0000,0.25\n"
+    for split in ("train", "test"):
+        folder = tmp_path / dataset / split
+        folder.mkdir(parents=True)
+        (folder / "solar.csv").write_bytes(solar)
+        record = {"files": {"solar.csv": sha256(solar).hexdigest()}}
+        (folder / "verification.json").write_text(json.dumps(record))
+
+    subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "ci/package_benchmarks.py"), "--dataset", dataset],
+        cwd=tmp_path, check=True,
+    )
+    archive = tmp_path / f"sageflex-profiles-{dataset}-{version('sageflex')}.zip"
+    with ZipFile(archive) as bundle:
+        assert bundle.getinfo(f"{dataset}/train/solar.csv").compress_type == ZIP_BZIP2
+    monkeypatch.setenv("SAGEFLEX_RESOURCES", str(tmp_path))
+    monkeypatch.chdir(sageflex.init_project(tmp_path / "study"))
+    installed = sageflex.download_dataset(dataset)
+    for split in ("train", "test"):
+        assert (installed / split / "solar.csv").read_bytes() == solar
 
 
 def test_three_site_tutorials_load_without_a_demo_project(tmp_path, monkeypatch):
