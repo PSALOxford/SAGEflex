@@ -1,6 +1,6 @@
 {
   "description": "Million-agent training and evaluation on Isambard-AI. The topology illustration is unchanged.",
-  "revision": "59fb7be5a1728ec65b082152fbbbc0d291f0f860",
+  "revision": "a81836294afaa18732a4c20dcc401d6cc7ea5d84",
   "training": {
     "algorithm": "GradMAP with primal-dual updates",
     "seed": 42,
