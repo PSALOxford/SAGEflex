@@ -9,7 +9,7 @@ the software version or commit you used.
 
 **SAGEflex: A Platform for Scalable Agent-based Grid-Edge Flexibility**
 
-Yihong Zhou, Dylan Cope, Hongtai Zeng, Abhishek Dasgupta, James Briant,
+[Yihong Zhou](https://yihong-zhou.github.io/), Dylan Cope, Hongtai Zeng, Abhishek Dasgupta, James Briant,
 Jakob Foerster and Thomas Morstyn.
 
 ## BibTeX
