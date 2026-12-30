@@ -1,3 +1,9 @@
+<!--
+Use [Type] scope: description, e.g. [Fix] networks: Handle single-phase loads
+Types: Feat, Fix, Refactor, Perf, Doc, Test, CI, Chore, Misc
+An optional hardware tag goes after the type, e.g. [Perf] [AMD] networks: Reduce solve time
+-->
+
 ## Research change
 
 Describe the experiment capability, numerical correction, or simplification.

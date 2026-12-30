@@ -1,0 +1,45 @@
+name: PR title
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: Check PR title
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Validate the current PR title
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: python
+        run: |
+          import os
+          import re
+          import subprocess
+
+          endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/pulls/{os.environ['PR_NUMBER']}"
+          title = subprocess.check_output(
+              ["gh", "api", endpoint, "--jq", ".title"], text=True
+          ).rstrip("\n")
+          pattern = (
+              r"\[(?:Feat|Fix|Refactor|Perf|Doc|Test|CI|Chore|Misc)\] "
+              r"(?:\[(?:Intel|Apple|Huawei|Ascend|[A-Z0-9][A-Z0-9._+-]*)\] )?"
+              r"[A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*: \S(?:.*\S)?"
+          )
+          if not re.fullmatch(pattern, title) and not re.fullmatch(r'Revert "\S(?:.*\S)?"', title):
+              raise SystemExit(
+                  "Use [Type] scope: description, e.g. [Fix] networks: Handle single-phase loads. "
+                  "Types: Feat, Fix, Refactor, Perf, Doc, Test, CI, Chore, Misc. "
+                  "Optional hardware tag: [Perf] [AMD] networks: Reduce solve time."
+              )
