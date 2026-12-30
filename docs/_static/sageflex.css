@@ -379,7 +379,7 @@ html {
   font-weight: 600;
 }
 
-.sf-actions a:first-child {
+.sf-actions p > a:first-child {
   background: #086999;
   color: white;
   padding: 0.6rem 1.3rem;
@@ -387,7 +387,7 @@ html {
   text-decoration: none;
 }
 
-.sf-actions a:first-child:hover {
+.sf-actions p > a:first-child:hover {
   background: #084d76;
 }
 
@@ -411,7 +411,7 @@ html {
   padding: 0.5rem 1rem;
 }
 
-.sf-downloads p > a:first-child::before {
+.sf-downloads p > a[download]:first-child::before {
   content: "↓";
   font-size: 1.18em;
   line-height: 1;

@@ -1,14 +1,17 @@
 # Tutorials
 
-Choose any notebook and run it in a fresh kernel with
-[SAGEflex](../installation.md#choose-a-backend) and Jupyter installed.
-The second part of Tutorial 1 also needs [HEDGE](https://github.com/floracharbo/hedge).
-Each notebook includes the results of a full run. You can download one
-from its page or get all 16 in a single ZIP.
+Choose **Open in Colab** to run a notebook in your browser. The first code
+cell installs SAGEflex from GitHub. For training and tuning, you can request
+a GPU under **Runtime → Change runtime type** before selecting **Run all**.
+To check which device JAX uses, run `import jax` and `jax.devices()` after setup.
 
-Start in any empty folder. The notebooks prepare their inputs and write
-outputs locally. For a project with
-custom Python modules, follow the [EV charging guide](4_customisation.md).
+To run locally, [install SAGEflex](../installation.md#choose-a-backend)
+and Jupyter. Download a notebook or get all 16 in one ZIP. Start in an
+empty folder with a fresh kernel. Each notebook includes the results of
+a full run.
+
+Tutorial 1 includes setup instructions for [HEDGE](https://github.com/floracharbo/hedge).
+For a project with custom Python modules, follow the [EV charging guide](4_customisation.md).
 
 ## 1. Prepare data
 
