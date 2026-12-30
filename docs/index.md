@@ -186,4 +186,6 @@ Fundamentals <concepts/representative-environments>
 Tutorials <tutorials/index>
 API reference <reference/index>
 Benchmarks <reproducibility/index>
+Contributors <contributors>
+Citing SAGEflex <citing>
 ```

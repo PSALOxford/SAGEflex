@@ -9,8 +9,11 @@ from sphinx.util.osutil import relative_uri
 
 
 project = "SAGEflex"
-copyright = "2026 University of Oxford"
-author = "Yihong Zhou, Dylan Cope, Hongtai Zeng, James Briant, Abhishek Dasgupta, Thomas Morstyn"
+author = (
+    "Yihong Zhou, Dylan Cope, Hongtai Zeng, Abhishek Dasgupta, "
+    "James Briant, Jakob Foerster and Thomas Morstyn"
+)
+copyright = f"2026 {author}"
 release = "1.0.0"
 
 extensions = [
@@ -43,6 +46,7 @@ html_theme_options = {
     "github_url": "https://github.com/PSALOxford/SAGEflex",
     "secondary_sidebar_items": ["page-toc"],
     "show_nav_level": 1,
+    "header_links_before_dropdown": 7,
     "navigation_with_keys": False,
     "navbar_persistent": ["search-button-field"],
     "navbar_end": ["navbar-icon-links"],
