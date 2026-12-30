@@ -208,7 +208,7 @@ final segment. `replay_size` counts occupied slots, not valid transitions.
 
 ## GradMA
 
-GradMA is described in Section III of [Zhou](https://yihong-zhou.github.io/) et al. [(2026)](#gradmap-paper).
+GradMA is described in Section III of [Zhou et al. (2026)](#gradmap-paper).
 It uses independent, exact-shape Gaussian policies. For agent {math}`i`,
 
 ```{math}
@@ -238,7 +238,7 @@ one copy of each global violation.
 
 ## GradMAP
 
-GradMAP is described in Section IV of [Zhou](https://yihong-zhou.github.io/) et al. [(2026)](#gradmap-paper).
+GradMAP is described in Section IV of [Zhou et al. (2026)](#gradmap-paper).
 It differentiates a rollout as GradMA does, then reuses the resulting
 output-space gradients for `proximal_updates` policy steps. For
 new and rollout policy outputs, its local surrogate is
@@ -427,7 +427,7 @@ implements MADDPG in `algorithms/maddpg.py`.
 (gradmap-paper)=
 ### GradMA and GradMAP
 
-[Zhou, Y.](https://yihong-zhou.github.io/), Zeng, H., and Morstyn, T. (2026).
+Zhou, Y., Zeng, H., and Morstyn, T. (2026).
 [GradMAP: Gradient-Based Multi-Agent Proximal Learning for Grid-Edge Flexibility](https://arxiv.org/abs/2604.24549v2).
 arXiv:2604.24549v2. Section III defines GradMA; Section IV defines GradMAP.
 
