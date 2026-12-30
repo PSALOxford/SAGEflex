@@ -16,10 +16,10 @@
 </p>
 
 <p align="center">
-  <a href="docs/index.md">Documentation</a> ·
-  <a href="docs/installation.md">Installation</a> ·
-  <a href="docs/tutorials/index.md">Tutorials</a> ·
-  <a href="docs/reference/index.md">API reference</a> ·
+  <a href="https://sageflex.readthedocs.io/">Documentation</a> ·
+  <a href="https://sageflex.readthedocs.io/en/latest/installation/">Installation</a> ·
+  <a href="https://sageflex.readthedocs.io/en/latest/tutorials/">Tutorials</a> ·
+  <a href="https://sageflex.readthedocs.io/en/latest/reference/">API reference</a> ·
   <a href="demonstration_projects/PAPER.md">Paper experiments</a>
 </p>
 
@@ -46,15 +46,15 @@ for example, several agents can schedule charging under a shared import limit.
 | `DistNetEnv` | Node voltage limits along a distribution network. |
 | `TransDistNetEnv` | Distribution and transmission voltage limits and transmission line flow limits. |
 
-[Compare battery dispatch across scales](docs/concepts/representative-environments.md#battery-dispatch)
-or [define a device, environment and learning algorithm](docs/tutorials/4_customisation.md).
+[Compare battery dispatch across scales](https://sageflex.readthedocs.io/en/latest/concepts/representative-environments/#battery-dispatch)
+or [define a device, environment and learning algorithm](https://sageflex.readthedocs.io/en/latest/tutorials/4_customisation/).
 
 ### End-to-end GPU JIT
 
 Jointly compiling simulation and learning increases GPU throughput by up to
 **14.2×**. With 3,000 agents, SAGEflex achieves **626.3–818.9×** the throughput
 of EPyMARL with 100 persistent CPU workers.
-[Training throughput](docs/reproducibility/index.md#training-throughput)
+[Training throughput](https://sageflex.readthedocs.io/en/latest/reproducibility/#training-throughput)
 
 ### JAX-native sparse AC power flow
 
@@ -68,7 +68,7 @@ and **1.26×** for transmission and distribution, respectively.
 
 At batch size 100, backpropagation of the exact AC power flow adds **15.6%** and **48.9%** to the
 forward solve times on the 70,000-bus and 853,503-node networks, respectively.
-[Power flow and gradient measurements](docs/reproducibility/power-flow-solvers.md)
+[Power flow and gradient measurements](https://sageflex.readthedocs.io/en/latest/reproducibility/power-flow-solvers/)
 
 ## Training a million agents on a million-node network
 
@@ -93,7 +93,7 @@ normalised constraint violation fell by **88.34%** relative to the naive baselin
 
 ## Quickstart
 
-[Install SAGEflex](docs/installation.md) for your CPU, NVIDIA GPU, AMD GPU or Google TPU.
+[Install SAGEflex](https://sageflex.readthedocs.io/en/latest/installation/) for your CPU, NVIDIA GPU, AMD GPU or Google TPU.
 
 ### Solve IEEE13 and differentiate slack power
 
@@ -126,7 +126,7 @@ Increasing all loads by 1% raises imports by approximately
 
 ### Train and evaluate a policy
 
-After [installing SAGEflex](docs/installation.md), run this example in an
+After [installing SAGEflex](https://sageflex.readthedocs.io/en/latest/installation/), run this example in an
 empty directory. The example creates the profiles and saves a configuration
 for evaluation and checkpoint resume.
 
@@ -151,7 +151,7 @@ with one command. The time step `dt` is in hours.
 sageflex verify-data data --dt 0.25
 ```
 
-[Prepare the CSV files](docs/how-to/manage-data.md) · [Data format](docs/reference/data.md)
+[Prepare the CSV files](https://sageflex.readthedocs.io/en/latest/how-to/manage-data/) · [Data format](https://sageflex.readthedocs.io/en/latest/reference/data/)
 
 ### Start a research project
 
@@ -170,10 +170,10 @@ Each command below works independently.
 | Command | What it does |
 | --- | --- |
 | `sageflex init --list-demos` | Lists available examples without creating any files. |
-| `sageflex init my-study --demo ev_charging` | Creates the [EV charging project](docs/tutorials/4_customisation.md) in `my-study/`. |
+| `sageflex init my-study --demo ev_charging` | Creates the [EV charging project](https://sageflex.readthedocs.io/en/latest/tutorials/4_customisation/) in `my-study/`. |
 | `sageflex init paper --demos` | Creates all six demonstration projects under `paper/`, each in its own directory. |
 
-[Project structure](docs/reference/cli.md#project-structure) ·
+[Project structure](https://sageflex.readthedocs.io/en/latest/reference/cli/#project-structure) ·
 [Reproduce the paper figures](demonstration_projects/PAPER.md)
 
 ## Policy visualisation
@@ -187,8 +187,8 @@ loading relative to the current rating.
 [HEMS](docs/_static/gallery/hems.gif) ·
 [IEEE123](docs/_static/gallery/ieee123.gif) ·
 [Transmission and distribution](docs/_static/gallery/transdistnet.gif) ·
-[Gallery settings and interpretation](docs/reproducibility/policy-gallery.md) ·
-[Render a dispatch GIF](docs/evaluation.md#animate-a-saved-policy)
+[Gallery settings and interpretation](https://sageflex.readthedocs.io/en/latest/reproducibility/policy-gallery/) ·
+[Render a dispatch GIF](https://sageflex.readthedocs.io/en/latest/evaluation/#animate-a-saved-policy)
 
 The training tutorials and gallery use the same SAGEflex animation API.
 For a compatible run, use
@@ -201,11 +201,11 @@ animation = sageflex.animate_run("results/runs/<run>", save_path="dispatch.gif")
 
 ## Tutorials
 
-1. [Plot and verify the default dataset and generate profiles with HEDGE](docs/tutorials/1_dataset.ipynb).
-2. [Train IPPO, MAPPO, QMIX or GradMAP](docs/tutorials/index.md#2-train-a-policy) and [compare parameter sharing strategies](docs/tutorials/2_09_training_distnet_mappo_heterogeneous.ipynb).
-3. [Tune MAPPO's learning rate, minibatch size and entropy coefficient](docs/tutorials/3_tuning_distnet_mappo.ipynb).
-4. [Build an EV charging experiment with MADDPG](docs/tutorials/4_customisation.md) in the [EV charging project](demonstration_projects/ev_charging/README.md).
-5. [Batch power flows and gradients for distribution and transmission grids](docs/tutorials/5_standalone_power_flow.ipynb).
+1. [Plot and verify the default dataset and generate profiles with HEDGE](https://sageflex.readthedocs.io/en/latest/tutorials/1_dataset/).
+2. [Train IPPO, MAPPO, QMIX or GradMAP](https://sageflex.readthedocs.io/en/latest/tutorials/#train-a-policy) and [compare parameter sharing strategies](https://sageflex.readthedocs.io/en/latest/tutorials/2_09_training_distnet_mappo_heterogeneous/).
+3. [Tune MAPPO's learning rate, minibatch size and entropy coefficient](https://sageflex.readthedocs.io/en/latest/tutorials/3_tuning_distnet_mappo/).
+4. [Build an EV charging experiment with MADDPG](https://sageflex.readthedocs.io/en/latest/tutorials/4_customisation/) in the [EV charging project](demonstration_projects/ev_charging/README.md).
+5. [Batch power flows and gradients for distribution and transmission grids](https://sageflex.readthedocs.io/en/latest/tutorials/5_standalone_power_flow/).
 
 ## Citation
 
@@ -224,7 +224,7 @@ for the citation metadata.
 
 ## Contributing
 
-See the [developer guide](docs/contributing.md) for tests, documentation
+See the [developer guide](https://sageflex.readthedocs.io/en/latest/contributing/) for tests, documentation
 builds and contribution guidelines.
 
 ## Licence
