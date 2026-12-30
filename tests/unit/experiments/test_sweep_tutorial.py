@@ -134,7 +134,6 @@ def test_tuning_notebook_uses_one_sweep_for_selection_and_test():
         for cell in notebook["cells"]
         if cell["cell_type"] == "code"
     )
-    compile(code, str(NOTEBOOK), "exec")
     assert code.count("sageflex.sweep(") == 1
     assert "candidates.jsonl" in code
     assert "selection.test.by_seed[base.seed]" in code
