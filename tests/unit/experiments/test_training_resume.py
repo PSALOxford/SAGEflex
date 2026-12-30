@@ -463,6 +463,12 @@ def test_evaluation_uses_named_profiles_and_saved_training_statistics(tmp_path, 
     held_out = sageflex.evaluate(run, data_path="three_sites/test")
     assert held_out.aggregate.episode_count == 3
     second = json.loads((run / "evaluation.json").read_text())
+    report = run / "evaluations" / f"{second['evaluation_id']}.json"
+    original = report.read_bytes()
+    repeated = sageflex.evaluate(run, data_path="three_sites/test")
+    assert repeated.aggregate.economic_cost_mean == held_out.aggregate.economic_cost_mean
+    assert report.read_bytes() == original
+    assert json.loads((run / "evaluation.json").read_text()) == second
     assert first["protocol"]["dataset_fingerprint"] != second["protocol"]["dataset_fingerprint"]
     assert (run / "evaluations" / f"{first['evaluation_id']}.json").is_file()
     recorded = json.loads((run / "metadata.json").read_text())["normalization"]

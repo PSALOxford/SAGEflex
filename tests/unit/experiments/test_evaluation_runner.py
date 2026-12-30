@@ -308,6 +308,18 @@ def test_metric_records_preserve_each_seed_operation_duration(
     }
 
 
+def test_repeating_evaluation_rejects_a_modified_report(tmp_path, monkeypatch):
+    run, *_ = _prepare_evaluation_shell(tmp_path, monkeypatch)
+    evaluation.run_evaluation(run, data_path="profiles", evaluation_seeds=(3,))
+    report = json.loads((run / "evaluation.json").read_text())
+    path = run / "evaluations" / f"{report['evaluation_id']}.json"
+    report["economic_cost_mean"] = 999.0
+    path.write_text(json.dumps(report))
+
+    with pytest.raises(ValueError, match="immutable evaluation report"):
+        evaluation.run_evaluation(run, data_path="profiles", evaluation_seeds=(3,))
+
+
 def test_distinct_protocols_coexist_and_same_protocol_is_idempotent(
     tmp_path, monkeypatch
 ) -> None:

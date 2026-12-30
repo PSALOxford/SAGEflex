@@ -6,7 +6,7 @@ from importlib.metadata import version
 import json
 import shutil
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZipFile
 
 from sageflex.project import PAPER_DATASETS
 
@@ -116,11 +116,19 @@ def split_paper_data(source: Path, destination: Path) -> None:
     verify_data(destination, config=config)
 
 
+def add_archive_member(bundle: ZipFile, path: Path, name: str | Path) -> None:
+    """Compress CS4 profiles with bzip2 to fit GitHub's 2 GiB release asset limit."""
+    if PAPER_DATASETS["case_study_4"] in Path(name).parts:
+        bundle.write(path, name, compress_type=ZIP_BZIP2, compresslevel=9)
+    else:
+        bundle.write(path, name, compress_type=ZIP_DEFLATED, compresslevel=3)
+
+
 def write_archive(stem: str, inputs: dict[str, Path]) -> None:
     archive = Path(f"sageflex-{stem}-{version('sageflex')}.zip")
-    with ZipFile(archive, "x", compression=ZIP_DEFLATED, compresslevel=3) as bundle:
+    with ZipFile(archive, "x") as bundle:
         for name, path in inputs.items():
-            bundle.write(path, name)
+            add_archive_member(bundle, path, name)
     with archive.open("rb") as stream:
         digest = file_digest(stream, "sha256").hexdigest()
     archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii", newline="\n")
