@@ -7,7 +7,7 @@ html_theme.sidebar_secondary.remove: true
 ## SAGEflex 1.0
 
 The authors of the [SAGEflex paper](citing.md) are
-Yihong Zhou, Dylan Cope, Hongtai Zeng, Abhishek Dasgupta, James Briant,
+[Yihong Zhou](https://yihong-zhou.github.io/), Dylan Cope, Hongtai Zeng, Abhishek Dasgupta, James Briant,
 Jakob Foerster and Thomas Morstyn.
 
 ## Research groups

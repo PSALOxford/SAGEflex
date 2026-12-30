@@ -5,6 +5,7 @@ import shutil
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from docutils import nodes
+from markupsafe import Markup
 from sphinx.util.osutil import relative_uri
 
 
@@ -34,7 +35,12 @@ exclude_patterns = [
 ]
 
 html_theme = "pydata_sphinx_theme"
-html_context = {"default_mode": "light"}
+html_context = {
+    "default_mode": "light",
+    "copyright": Markup.escape(copyright).replace(
+        "Yihong Zhou", Markup('<a href="https://yihong-zhou.github.io/">Yihong Zhou</a>')
+    ),
+}
 html_static_path = ["_static"]
 html_css_files = ["sageflex.css"]
 html_favicon = "_static/brand/sageflex-favicon.png"
