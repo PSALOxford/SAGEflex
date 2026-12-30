@@ -101,20 +101,25 @@ def add_tutorial_downloads(app, doctree, docname):
     page = app.builder.get_target_uri(docname)
     directory = relative_uri(page, "_downloads/tutorials/")
     all_notebooks = f'<a download href="{directory}sageflex-tutorials.zip">Download all notebooks (.zip)</a>'
+    colab = "https://colab.research.google.com/github/PSALOxford/SAGEflex/blob/main/docs/tutorials/"
     if docname == "tutorials/index":
         links = []
         for notebook in sorted((Path(app.srcdir) / "tutorials").glob("[0-9]*.ipynb")):
             title = app.env.titles[f"tutorials/{notebook.stem}"].astext()
-            links.append(f'<li><a download href="{directory}{notebook.name}">{escape(title)}</a></li>')
+            links.append(
+                f'<li><a download href="{directory}{notebook.name}">{escape(title)}</a>'
+                f' · <a href="{colab}{notebook.name}">Open in Colab</a></li>'
+            )
         actions = (
             f"<p>{all_notebooks}</p>"
-            "<details><summary>Download one notebook (.ipynb)</summary>"
+            "<details><summary>Open or download a notebook (.ipynb)</summary>"
             f"<ul>{''.join(links)}</ul></details>"
         )
     elif Path(app.env.doc2path(docname)).suffix == ".ipynb":
         filename = Path(docname).name + ".ipynb"
         actions = (
-            f'<p><a download href="{directory}{filename}">Download notebook (.ipynb)</a>'
+            f'<p><a href="{colab}{filename}">Open in Colab</a>'
+            f' <a download href="{directory}{filename}">Download notebook (.ipynb)</a>'
             f" {all_notebooks}</p>"
         )
     else:
