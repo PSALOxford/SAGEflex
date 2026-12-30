@@ -66,7 +66,7 @@ and **1.26×** for transmission and distribution, respectively.
 
 ### Sparse implicit differentiation
 
-At batch size 100, backpropagation adds **15.6%** and **48.9%** to the
+At batch size 100, backpropagation of the exact AC power flow adds **15.6%** and **48.9%** to the
 forward solve times on the 70,000-bus and 853,503-node networks, respectively.
 [Power flow and gradient measurements](docs/reproducibility/power-flow-solvers.md)
 
