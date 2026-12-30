@@ -1,8 +1,13 @@
 # Tutorials
 
-Choose **Open in Colab** to run a notebook in your browser. The first code
-cell installs SAGEflex from GitHub. For training and tuning, you can request
-a GPU under **Runtime → Change runtime type** before selecting **Run all**.
+Choose **Open in Colab** to run a notebook in your browser. The first
+code cell uses the CPU installation command by default.
+
+To use a GPU or TPU, select **Runtime → Change runtime type** in Colab.
+In the [installation guide](../installation.md#choose-a-backend), choose the
+same backend, **Linux**, **x86-64** and **pip**. Replace the command after
+`!` in the first code cell, then select **Run all**.
+
 To check which device JAX uses, run `import jax` and `jax.devices()` after setup.
 
 To run locally, [install SAGEflex](../installation.md#choose-a-backend)
